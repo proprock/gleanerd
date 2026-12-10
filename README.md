@@ -40,6 +40,23 @@ Run the command from the project directory. Application data goes to
 publisher is unavailable, the cycle imports any items already cached and
 reports the source key on standard error.
 
+For live Telegram input, choose broadcast channels under `sources` with
+`kind = "telegram"`. Use a public username, a numeric Bot API channel ID,
+or a private post link. The user account must already have joined the channels,
+and private channels must be known to the Telethon session.
+
+Set `TELEGRAM_API_ID` and `TELEGRAM_API_HASH` in the environment. Place an
+existing signed-in user session at `.local/telegram.session` with permissions
+`0600`. Then run:
+
+```sh
+uv run --locked gleanerd --config .local/config.toml --listen-telegram
+```
+
+The listener stores new text posts, captions and edits. It skips any channel
+configured as an export destination, even if an input refers to it by another
+name or by ID.
+
 Run the development checks with:
 
 ```sh

@@ -62,6 +62,13 @@ original link, publisher-supplied publication time, and reader's retrieval
 time. A missing publication date stays unknown. Replaying a cached entry
 does not count as a newly received item unless its text changed.
 
+The Telegram adapter listens for new messages and edits in selected broadcast
+channels through an existing user session. Links refer to the channel that
+posted the item. When a forward identifies another channel and message ID,
+the adapter stores that reference separately from the posting channel's own
+text and link. The listener excludes configured export channels by resolved ID
+and active usernames.
+
 The first storage schema lives in `gleanerd.storage`. Register each source
 before saving its publications. A source key is bound to its original kind and
 native identity. A source and native item ID identify a single row. Replaying the same text preserves the stored row and its processing

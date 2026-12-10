@@ -1,5 +1,6 @@
 import re
 import tomllib
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -12,7 +13,8 @@ _MAX_CHANNEL_ID = 997_852_516_352
 _PRIVATE_POST = re.compile(
     r"https://t\.me/c/([1-9][0-9]{0,11})(?:/[1-9][0-9]*){1,2}/?(?:\?[^\s#]*)?"
 )
-_PUBLIC_CHANNEL = re.compile(r"https://t\.me/([A-Za-z][A-Za-z0-9_]{3,31})/?")
+_USERNAME = re.compile(r"[A-Za-z][A-Za-z0-9_]{3,31}")
+_PUBLIC_CHANNEL = re.compile(rf"https://t\.me/({_USERNAME.pattern})/?")
 
 
 class ConfigError(ValueError):
@@ -26,6 +28,7 @@ class Config:
     interests: dict[str, object] = field(default_factory=dict)
     model: dict[str, object] = field(default_factory=dict)
     destinations: dict[str, Destination] = field(default_factory=dict)
+    export_channels: frozenset[Destination] = frozenset()
 
 
 def load_config(path: Path) -> Config:
@@ -42,6 +45,7 @@ def load_config(path: Path) -> Config:
     telegram = _table(export, "telegram")
     channels = _table(telegram, "channels")
     destinations = {}
+    export_channels = set()
 
     for topic in topics:
         if not _CONFIG_KEY.fullmatch(topic):
@@ -56,6 +60,7 @@ def load_config(path: Path) -> Config:
             raise ConfigError(f"Topic '{topic}' is missing a Telegram destination.")
         if topic in channels:
             destination = _normalize_destination(topic, channels[topic])
+            export_channels.add(destination)
             if enabled:
                 destinations[topic] = destination
 
@@ -68,26 +73,13 @@ def load_config(path: Path) -> Config:
         interests=_table(data, "interests"),
         model=_table(data, "model"),
         destinations=destinations,
+        export_channels=frozenset(export_channels),
     )
 
 
 def rss_sources(config: Config) -> dict[str, str]:
     feeds = {}
-    for source_id in config.sources:
-        if not _CONFIG_KEY.fullmatch(source_id):
-            raise ConfigError(
-                "Source keys must use letters, digits, underscores or hyphens."
-            )
-        settings = _table(config.sources, source_id)
-        if settings.get("kind") != "rss":
-            continue
-        enabled = settings.get("enabled", True)
-        if not isinstance(enabled, bool):
-            raise ConfigError(
-                f"Source '{source_id}' requires a boolean enabled setting."
-            )
-        if not enabled:
-            continue
+    for source_id, settings in _enabled_sources(config, "rss"):
         url = settings.get("url")
         if not isinstance(url, str) or not _is_http_url(url):
             raise ConfigError(
@@ -95,6 +87,44 @@ def rss_sources(config: Config) -> dict[str, str]:
             )
         feeds[source_id] = url
     return feeds
+
+
+def telegram_sources(config: Config) -> dict[str, Destination]:
+    channels = {}
+    for source_id, settings in _enabled_sources(config, "telegram"):
+        reference = settings.get("channel")
+        if isinstance(reference, str) and _USERNAME.fullmatch(
+            reference.removeprefix("@")
+        ):
+            reference = f"https://t.me/{reference.removeprefix('@')}"
+        try:
+            channels[source_id] = _channel_destination(reference)
+        except ValueError:
+            raise ConfigError(
+                f"Source '{source_id}' requires a Telegram channel username, "
+                "numeric channel ID, or channel post link."
+            ) from None
+    return channels
+
+
+def _enabled_sources(
+    config: Config, kind: str
+) -> Iterator[tuple[str, dict[str, object]]]:
+    for source_id in config.sources:
+        if not _CONFIG_KEY.fullmatch(source_id):
+            raise ConfigError(
+                "Source keys must use letters, digits, underscores or hyphens."
+            )
+        settings = _table(config.sources, source_id)
+        if settings.get("kind") != kind:
+            continue
+        enabled = settings.get("enabled", True)
+        if not isinstance(enabled, bool):
+            raise ConfigError(
+                f"Source '{source_id}' requires a boolean enabled setting."
+            )
+        if enabled:
+            yield source_id, settings
 
 
 def _is_http_url(value: str) -> bool:
@@ -113,6 +143,16 @@ def _table(data: dict[str, object], key: str) -> dict[str, object]:
 
 
 def _normalize_destination(topic: str, value: object) -> Destination:
+    try:
+        return _channel_destination(value)
+    except ValueError:
+        raise ConfigError(
+            f"Topic '{topic}' has an invalid Telegram destination. "
+            "Use a numeric channel ID, a private post link, or a public channel link."
+        ) from None
+
+
+def _channel_destination(value: object) -> Destination:
     if type(value) is int and 1 <= -value - _CHANNEL_ID_OFFSET <= _MAX_CHANNEL_ID:
         return value
     if isinstance(value, str):
@@ -122,7 +162,4 @@ def _normalize_destination(topic: str, value: object) -> Destination:
                 return -(_CHANNEL_ID_OFFSET + channel_id)
         if public_channel := _PUBLIC_CHANNEL.fullmatch(value):
             return f"@{public_channel[1].lower()}"
-    raise ConfigError(
-        f"Topic '{topic}' has an invalid Telegram destination. "
-        "Use a numeric channel ID, a private post link, or a public channel link."
-    )
+    raise ValueError("Invalid Telegram channel reference.")
