@@ -1,4 +1,6 @@
 import sqlite3
+from collections.abc import Generator, Iterable
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from hashlib import sha256
@@ -30,6 +32,7 @@ CREATE TABLE IF NOT EXISTS publications (
     text_hash TEXT NOT NULL,
     language TEXT,
     forward_reference TEXT,
+    source_updated_at TEXT,
     revision INTEGER NOT NULL DEFAULT 1,
     processing_state TEXT NOT NULL DEFAULT 'pending'
         CHECK (processing_state IN ('pending', 'processed')),
@@ -65,7 +68,7 @@ CREATE TABLE IF NOT EXISTS deliveries (
     PRIMARY KEY (destination, delivery_key)
 );
 
-PRAGMA user_version = 1;
+PRAGMA user_version = 2;
 COMMIT;
 """
 
@@ -105,7 +108,14 @@ def open_database(path: Path) -> sqlite3.Connection:
         version = db.execute("PRAGMA user_version").fetchone()[0]
         if version == 0:
             db.executescript(_SCHEMA)
-        elif version != 1:
+        elif version == 1:
+            with _write_transaction(db):
+                if db.execute("PRAGMA user_version").fetchone()[0] == 1:
+                    db.execute(
+                        "ALTER TABLE publications ADD COLUMN source_updated_at TEXT"
+                    )
+                    db.execute("PRAGMA user_version = 2")
+        elif version != 2:
             raise sqlite3.DatabaseError(
                 f"Unsupported database schema version {version}. "
                 "Use a compatible version of gleanerd."
@@ -123,8 +133,8 @@ def save_source(db: sqlite3.Connection, source: Source) -> None:
         VALUES (?, ?, ?, ?, ?, ?)
         ON CONFLICT (id) DO UPDATE SET
             enabled = excluded.enabled,
-            cursor = excluded.cursor,
-            last_successful_fetch = excluded.last_successful_fetch
+            cursor = COALESCE(excluded.cursor, sources.cursor),
+            last_successful_fetch = COALESCE(excluded.last_successful_fetch, sources.last_successful_fetch)
         WHERE sources.kind = excluded.kind AND sources.native_identity = excluded.native_identity
         """,
         (
@@ -144,12 +154,13 @@ def save_source(db: sqlite3.Connection, source: Source) -> None:
 
 def save_publication(db: sqlite3.Connection, publication: Publication) -> bool:
     """Store an incoming item and report whether it is new or changed."""
+    updated_at = _as_utc(publication.source_updated_at)
     written = db.execute(
         """
         INSERT INTO publications (
             source_id, native_id, original_url, published_at, retrieved_at,
-            text, text_hash, language, forward_reference
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            text, text_hash, language, forward_reference, source_updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT (source_id, native_id) DO UPDATE SET
             original_url = excluded.original_url,
             published_at = excluded.published_at,
@@ -158,9 +169,12 @@ def save_publication(db: sqlite3.Connection, publication: Publication) -> bool:
             text_hash = excluded.text_hash,
             language = excluded.language,
             forward_reference = excluded.forward_reference,
+            source_updated_at = excluded.source_updated_at,
             revision = publications.revision + 1,
             processing_state = 'pending'
         WHERE publications.text <> excluded.text
+          AND (publications.source_updated_at IS NULL
+               OR excluded.source_updated_at >= publications.source_updated_at)
         """,
         (
             publication.source_id,
@@ -172,8 +186,24 @@ def save_publication(db: sqlite3.Connection, publication: Publication) -> bool:
             sha256(publication.text.encode()).hexdigest(),
             publication.language,
             publication.forward_reference,
+            updated_at,
         ),
     ).rowcount
+    if not written and updated_at is not None:
+        db.execute(
+            """
+            UPDATE publications SET source_updated_at = ?
+            WHERE source_id = ? AND native_id = ? AND text = ?
+              AND (source_updated_at IS NULL OR source_updated_at < ?)
+            """,
+            (
+                updated_at,
+                publication.source_id,
+                publication.native_id,
+                publication.text,
+                updated_at,
+            ),
+        )
     return written == 1
 
 
@@ -203,6 +233,11 @@ def pending_publications(
                 retrieved_at=datetime.fromisoformat(row["retrieved_at"]),
                 language=row["language"],
                 forward_reference=row["forward_reference"],
+                source_updated_at=(
+                    datetime.fromisoformat(row["source_updated_at"])
+                    if row["source_updated_at"] is not None
+                    else None
+                ),
             ),
         )
         for row in rows
@@ -217,8 +252,7 @@ def save_processing_result(
     contribution: str,
 ) -> bool:
     """Commit a computed result, returning False if its pending revision changed."""
-    db.execute("BEGIN IMMEDIATE")
-    try:
+    with _write_transaction(db):
         processed = db.execute(
             """
             UPDATE publications SET processing_state = 'processed'
@@ -227,7 +261,6 @@ def save_processing_result(
             (item.id, item.revision),
         ).rowcount
         if not processed:
-            db.execute("ROLLBACK")
             return False
 
         db.execute(
@@ -257,12 +290,54 @@ def save_processing_result(
             """,
             (item.id, story.id, contribution),
         )
+    return True
+
+
+def read_history_cursor(db: sqlite3.Connection, source_id: str) -> int | None:
+    row = db.execute(
+        "SELECT cursor FROM sources WHERE id = ? AND kind = 'telegram'", (source_id,)
+    ).fetchone()
+    if row is None:
+        raise ValueError(
+            f"Register Telegram source '{source_id}' before recovering its history."
+        )
+    return int(row["cursor"]) if row["cursor"] is not None else None
+
+
+def store_history_page(
+    db: sqlite3.Connection,
+    source_id: str,
+    *,
+    previous: int | None,
+    covered_through: int,
+    publications: Iterable[Publication],
+) -> int:
+    with _write_transaction(db):
+        changed = db.execute(
+            "UPDATE sources SET cursor = ? WHERE id = ? AND kind = 'telegram' AND cursor IS ?",
+            (
+                str(covered_through),
+                source_id,
+                str(previous) if previous is not None else None,
+            ),
+        ).rowcount
+        if not changed:
+            raise RuntimeError(
+                f"History cursor for '{source_id}' changed. Restart recovery."
+            )
+        return sum(save_publication(db, item) for item in publications)
+
+
+@contextmanager
+def _write_transaction(db: sqlite3.Connection) -> Generator[None]:
+    db.execute("BEGIN IMMEDIATE")
+    try:
+        yield
         db.execute("COMMIT")
     except BaseException:
         if db.in_transaction:
             db.execute("ROLLBACK")
         raise
-    return True
 
 
 def _as_utc(value: datetime | None) -> str | None:

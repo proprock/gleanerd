@@ -84,7 +84,12 @@ same transaction. The schema also defines the delivery records for later export.
 
 Persist a story change and the publication's processed state in one transaction. Keep network calls outside write transactions. Use a single application writer and bounded work batches. Compare against a configurable recent window. Expire old content in batches and keep delivery keys at least as long as replay is possible.
 
-After downtime, reconcile selected Telegram channel history with the last saved cursor in bounded pages. Honor server-requested waits. RSS recovery is best effort from the feed and local cache. If an entry vanished before polling, accept the gap. Limit retrospective imports on first startup.
+On startup, the Telegram listener recovers selected channel history in pages
+of 50. A channel with no cursor starts with the latest page. The application
+stores each page and advances its cursor in one transaction. Live events
+leave that cursor untouched. A server-requested wait delays the same page
+before retrying it. Compare Telegram's edit timestamp before replacing stored
+text so an older history result cannot undo a live edit. RSS recovery is best effort from the feed and local cache. If an entry vanished before polling, accept the gap. Limit retrospective imports on first startup.
 
 For export, use a unique local delivery key per destination and payload part. Retry definite transient failures with backoff. A timeout after transmission or a crash during send leaves an uncertain delivery. Flag it and skip automatic resend by default. This can miss one part but avoids repeatedly posting it. Report counts for received, pending, grouped, selected, sent and uncertain items.
 

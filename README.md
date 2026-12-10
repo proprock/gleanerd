@@ -53,7 +53,9 @@ existing signed-in user session at `.local/telegram.session` with permissions
 uv run --locked gleanerd --config .local/config.toml --listen-telegram
 ```
 
-The listener stores new text posts, captions and edits. It skips any channel
+At startup, the listener imports up to 50 recent posts per newly configured
+channel. On later starts it recovers newer history in pages of 50 from the
+saved channel cursor. It also stores live posts, captions and edits. It skips any channel
 configured as an export destination, even if an input refers to it by another
 name or by ID.
 

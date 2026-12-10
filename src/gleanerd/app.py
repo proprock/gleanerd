@@ -17,6 +17,7 @@ from gleanerd.sources.rss import cached_publications, open_feed_cache, refresh_f
 from gleanerd.sources.telegram import (
     TelegramSourceError,
     open_user_client,
+    reconcile_history,
     register_updates,
     resolve_channels,
 )
@@ -65,6 +66,8 @@ async def listen_telegram(config: Config, *, data_dir: Path = Path(".local")) ->
             for source_id, channel in channels.items():
                 save_source(db, Source(source_id, "telegram", str(channel.id)))
             register_updates(client, channels, lambda item: save_publication(db, item))
+            for source_id, channel in channels.items():
+                await reconcile_history(client, db, source_id, channel)
             await client.run_until_disconnected()
 
 

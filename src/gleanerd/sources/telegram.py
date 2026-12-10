@@ -1,18 +1,28 @@
 import logging
 import os
-from collections.abc import AsyncGenerator, Callable, Mapping
+from asyncio import sleep
+from collections.abc import AsyncGenerator, Callable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
+from sqlite3 import Connection
+from sqlite3 import Error as DatabaseError
 from typing import Protocol
 
 from telethon import TelegramClient, events, utils
-from telethon.errors import RPCError
-from telethon.tl.types import Channel, Message, PeerChannel
+from telethon.errors import FloodWaitError, RPCError
+from telethon.tl.types import (
+    Channel,
+    Message,
+    MessageEmpty,
+    MessageService,
+    PeerChannel,
+)
 
 from gleanerd.config import Destination
 from gleanerd.publications import Publication
+from gleanerd.storage import read_history_cursor, store_history_page
 
 _logger = logging.getLogger(__name__)
 
@@ -23,6 +33,12 @@ class TelegramSourceError(RuntimeError):
 
 class EntityClient(Protocol):
     async def get_entity(self, reference: Destination, /) -> object: ...
+
+
+class HistoryClient(Protocol):
+    async def get_messages(
+        self, channel: Channel, /, *, limit: int, min_id: int, reverse: bool
+    ) -> object: ...
 
 
 @asynccontextmanager
@@ -41,7 +57,9 @@ async def open_user_client(session: Path) -> AsyncGenerator[TelegramClient]:
         )
 
     logging.getLogger("telethon").propagate = False
-    client = TelegramClient(str(session), api_id, api_hash, sequential_updates=True)
+    client = TelegramClient(
+        str(session), api_id, api_hash, sequential_updates=True, flood_sleep_threshold=0
+    )
     try:
         await client.connect()
         if not await client.is_user_authorized() or await client.is_bot():
@@ -127,6 +145,7 @@ def publication_from_message(
         published_at=message.date,
         original_url=f"https://t.me/{original}/{message.id}",
         forward_reference=forward_reference,
+        source_updated_at=message.edit_date or message.date,
     )
 
 
@@ -135,8 +154,6 @@ def register_updates(
     channels: Mapping[str, Channel],
     persist: Callable[[Publication], object],
 ) -> None:
-    from sqlite3 import Error as DatabaseError
-
     by_id = {
         channel.id: (source_id, channel) for source_id, channel in channels.items()
     }
@@ -166,3 +183,64 @@ def register_updates(
     peers = [utils.get_peer_id(channel) for channel in channels.values()]
     client.add_event_handler(receive, events.NewMessage(chats=peers))
     client.add_event_handler(receive, events.MessageEdited(chats=peers))
+
+
+async def reconcile_history(
+    client: HistoryClient,
+    db: Connection,
+    source_id: str,
+    channel: Channel,
+    *,
+    page_size: int = 50,
+) -> int:
+    if not 1 <= page_size <= 100:
+        raise ValueError("Telegram history page size must be between 1 and 100.")
+
+    cursor = read_history_cursor(db, source_id)
+    received = 0
+    while True:
+        try:
+            page = await client.get_messages(
+                channel, limit=page_size, min_id=cursor or 0, reverse=cursor is not None
+            )
+        except FloodWaitError as error:
+            await sleep(error.seconds)
+            continue
+
+        if not isinstance(page, Sequence):
+            raise TelegramSourceError(
+                f"Telegram did not return a history page for '{source_id}'."
+            )
+        highest_id = max(
+            (
+                message.id
+                for message in page
+                if isinstance(message, (Message, MessageService, MessageEmpty))
+            ),
+            default=cursor or 0,
+        )
+        if cursor is not None and highest_id <= cursor:
+            return received
+        retrieved_at = datetime.now(UTC)
+        publications = (
+            publication
+            for message in page
+            if isinstance(message, Message)
+            and (cursor is None or message.id > cursor)
+            and (
+                publication := publication_from_message(
+                    source_id, channel, message, retrieved_at
+                )
+            )
+            is not None
+        )
+        received += store_history_page(
+            db,
+            source_id,
+            previous=cursor,
+            covered_through=highest_id,
+            publications=publications,
+        )
+        if cursor is None or len(page) < page_size:
+            return received
+        cursor = highest_id

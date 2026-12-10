@@ -166,6 +166,12 @@ def test_cli_listener_registers_new_messages_and_edits(tmp_path, monkeypatch):
         def add_event_handler(self, handler, builder):
             handlers.append((handler, builder))
 
+        async def get_messages(self, channel, *, limit, min_id, reverse):
+            assert min_id == 0 and not reverse
+            assert channel.id == 1234
+            assert limit == 50
+            return []
+
         async def run_until_disconnected(self):
             assert type(handlers[0][1]) is events.NewMessage
             assert type(handlers[1][1]) is events.MessageEdited
