@@ -16,6 +16,7 @@ from gleanerd.config import (
     telegram_sources,
 )
 from gleanerd.model import configured_model
+from gleanerd.preferences import select_stories
 from gleanerd.processing.pipeline import process_batch
 from gleanerd.processing.repeats import group_exact_copies
 from gleanerd.sources.rss import cached_publications, open_feed_cache, refresh_feed
@@ -74,15 +75,17 @@ def run_cycle(
         pending = pending_publications(db, limit=_PENDING_BATCH)
         groups = group_exact_copies(pending)
         result = replace(result, exact_repeats=len(pending) - len(groups))
+        client = configured_model(config)
         if process_pending is not None:
             process_pending(db)
-        elif client := configured_model(config):
+        elif client:
             processed = process_batch(
                 db, config, client, now=clock(), limit=_PENDING_BATCH
             )
             result = replace(
                 result, processed=processed.processed, deferred=processed.deferred
             )
+        select_stories(db, config, client=client, limit=_PENDING_BATCH)
     return result
 
 

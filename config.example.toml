@@ -13,15 +13,17 @@ processing = "local"
 [topics.technology]
 enabled = true
 priority = 2
+terms = ["operating system", "pricing change", "software"]
 
 [topics.science]
 enabled = true
 priority = 1
+terms = ["astronomy", "telescope"]
 
 [interests]
-include = ["Operating system releases", "Astronomy research"]
-exclude = ["Product advertising"]
-exceptions = ["Include pricing changes even in product announcements"]
+include = ["operating system", "astronomy research"]
+exclude = ["advertising"]
+exceptions = ["pricing change", "pricing changes"]
 
 [processing]
 lookback_hours = 168

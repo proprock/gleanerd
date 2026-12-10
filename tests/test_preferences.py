@@ -1,0 +1,65 @@
+from contextlib import closing
+from datetime import UTC, datetime
+
+from gleanerd.config import load_config
+from gleanerd.model import ModelClient, ModelSettings
+from gleanerd.processing.pipeline import process_batch
+from gleanerd.publications import Publication
+from gleanerd.storage import Source, open_database, save_publication, save_source
+
+_NOW = datetime(2026, 12, 10, 10, tzinfo=UTC)
+
+
+def test_profile_exception_and_topic_priority_change_saved_selection(tmp_path):
+    from gleanerd.preferences import select_stories
+    from gleanerd.storage import story_selections
+
+    profile_path = tmp_path / "profile.toml"
+    rules = """
+        [topics.tech]
+        priority = 2
+        terms = ["operating system", "pricing change"]
+        [topics.business]
+        priority = 1
+        terms = ["operating system", "pricing change"]
+        [interests]
+        include = ["operating system"]
+        exclude = ["advertising"]
+        exceptions = ["pricing change"]
+        [export.telegram.channels]
+        tech = -1001234567890
+        business = -1001234567891
+    """
+    profile_path.write_text(rules)
+    config = load_config(profile_path)
+    with closing(open_database(tmp_path / "test.sqlite3")) as db:
+        save_source(db, Source("news", "rss", "https://news.example.org/feed.xml"))
+        for index, text in enumerate(
+            (
+                "Fabrikam announced an operating system.",
+                "Fabrikam is advertising a game console and free stickers.",
+                "Fabrikam advertising mentions a pricing change.",
+            ),
+            start=1,
+        ):
+            save_publication(db, Publication("news", str(index), text, _NOW))
+        # With no sources permitted for inference, the pipeline keeps each ambiguous item separate.
+        client = ModelClient(ModelSettings("http://127.0.0.1:8080/v1", "fixture"))
+        assert process_batch(db, config, client, now=_NOW, limit=10).processed == 3
+
+        assert select_stories(db, config, client=None, limit=10) == 3
+        first, ad, exception = story_selections(db)
+        assert first.primary_topic == "tech"
+        assert first.secondary_tags == ("business",)
+        assert ad.primary_topic is None and ad.relevance == 0
+        assert exception.primary_topic == "tech"
+        assert "pricing change" in exception.reason
+
+        profile_path.write_text(
+            rules.replace('exceptions = ["pricing change"]', "exceptions = []")
+        )
+        assert select_stories(db, load_config(profile_path), client=None, limit=10) == 3
+        first, ad, exception = story_selections(db)
+        assert first.primary_topic == "tech"
+        assert ad.relevance == exception.relevance == 0
+        assert "advertising" in exception.reason

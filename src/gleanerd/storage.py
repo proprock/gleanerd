@@ -1,3 +1,4 @@
+import json
 import sqlite3
 from collections.abc import Generator, Iterable, Iterator
 from contextlib import contextmanager
@@ -25,6 +26,15 @@ CREATE TABLE IF NOT EXISTS story_updates (
     contribution TEXT NOT NULL,
     shown_at TEXT,
     PRIMARY KEY (story_id, number)
+)
+"""
+_STORY_SELECTIONS = """
+CREATE TABLE IF NOT EXISTS story_selections (
+    story_id TEXT PRIMARY KEY NOT NULL REFERENCES stories(id),
+    update_number INTEGER NOT NULL,
+    profile_key TEXT NOT NULL,
+    secondary_tags TEXT NOT NULL,
+    reason TEXT NOT NULL
 )
 """
 _SCHEMA = f"""
@@ -89,7 +99,8 @@ CREATE TABLE IF NOT EXISTS deliveries (
 
 {_FETCH_FAILURES};
 {_STORY_UPDATES};
-PRAGMA user_version = 4;
+{_STORY_SELECTIONS};
+PRAGMA user_version = 5;
 COMMIT;
 """
 
@@ -128,6 +139,87 @@ class Story:
     topic: str
     relevance: float
     update_number: int
+
+
+@dataclass(frozen=True)
+class StorySelection:
+    story_id: str
+    primary_topic: str | None
+    secondary_tags: tuple[str, ...]
+    relevance: float
+    reason: str
+
+
+def stories_for_selection(
+    db: sqlite3.Connection, profile_key: str, *, limit: int
+) -> list[tuple[str, int, str]]:
+    return [
+        (row["id"], row["update_number"], row["description"])
+        for row in db.execute(
+            """
+            SELECT stories.id, stories.update_number, stories.description FROM stories
+            LEFT JOIN story_selections ON story_selections.story_id = stories.id
+            WHERE story_selections.story_id IS NULL OR profile_key <> ?
+               OR story_selections.update_number <> stories.update_number
+            ORDER BY stories.rowid LIMIT ?
+            """,
+            (profile_key, limit),
+        )
+    ]
+
+
+def save_story_selection(
+    db: sqlite3.Connection, selection: StorySelection, *, number: int, profile_key: str
+) -> bool:
+    with _write_transaction(db):
+        changed = db.execute(
+            "UPDATE stories SET topic = ?, relevance = ? WHERE id = ? AND update_number = ?",
+            (
+                selection.primary_topic or "",
+                selection.relevance,
+                selection.story_id,
+                number,
+            ),
+        ).rowcount
+        if not changed:
+            return False
+        db.execute(
+            """
+            INSERT INTO story_selections (story_id, update_number, profile_key, secondary_tags, reason)
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT (story_id) DO UPDATE SET update_number = excluded.update_number,
+                profile_key = excluded.profile_key, secondary_tags = excluded.secondary_tags,
+                reason = excluded.reason
+            """,
+            (
+                selection.story_id,
+                number,
+                profile_key,
+                json.dumps(selection.secondary_tags),
+                selection.reason,
+            ),
+        )
+    return True
+
+
+def story_selections(db: sqlite3.Connection) -> list[StorySelection]:
+    return [
+        StorySelection(
+            row["id"],
+            row["topic"] or None,
+            tuple(json.loads(row["secondary_tags"])),
+            row["relevance"],
+            row["reason"],
+        )
+        for row in db.execute(
+            """
+            SELECT stories.id, topic, relevance, secondary_tags, reason
+            FROM stories JOIN story_selections ON story_selections.story_id = stories.id
+            WHERE stories.update_number = story_selections.update_number
+            ORDER BY stories.rowid
+            """
+        )
+    ]
 
 
 @dataclass(frozen=True)
@@ -213,7 +305,7 @@ def open_database(path: Path) -> sqlite3.Connection:
         version = db.execute("PRAGMA user_version").fetchone()[0]
         if version == 0:
             db.executescript(_SCHEMA)
-        elif version in {1, 2, 3}:
+        elif version in {1, 2, 3, 4}:
             with _write_transaction(db):
                 current = db.execute("PRAGMA user_version").fetchone()[0]
                 if current == 1:
@@ -224,8 +316,10 @@ def open_database(path: Path) -> sqlite3.Connection:
                     db.execute(_FETCH_FAILURES)
                 if current in {1, 2, 3}:
                     db.execute(_STORY_UPDATES)
-                    db.execute("PRAGMA user_version = 4")
-        elif version != 4:
+                if current in {1, 2, 3, 4}:
+                    db.execute(_STORY_SELECTIONS)
+                    db.execute("PRAGMA user_version = 5")
+        elif version != 5:
             raise sqlite3.DatabaseError(
                 f"Unsupported database schema version {version}. "
                 "Use a compatible version of gleanerd."

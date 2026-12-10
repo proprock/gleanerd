@@ -70,6 +70,12 @@ first later cycle at least five minutes after the error. A Telegram channel
 retries independently while the listener is running. Telegram can request a
 longer wait. Cached RSS entries remain available during the retry delay.
 
+Set `model.name` to enable grouping and comparison at the configured model
+endpoint. Use a literal loopback address for local-only sources. To update
+selection, edit `interests.include`, `interests.exclude`, `interests.exceptions`
+or the topic terms and priorities, then run another cycle. Selection records
+the rule or model reason for inspection.
+
 Run the development checks with:
 
 ```sh

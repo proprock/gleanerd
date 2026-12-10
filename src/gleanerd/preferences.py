@@ -1,0 +1,153 @@
+import json
+import re
+from dataclasses import asdict, dataclass
+from hashlib import sha256
+from sqlite3 import Connection
+
+from gleanerd.config import Config, ConfigError, source_processing
+from gleanerd.model import ModelClient, ModelError, ModelSource
+from gleanerd.storage import (
+    StorySelection,
+    latest_story_update,
+    save_story_selection,
+    stories_for_selection,
+)
+
+_WORD = re.compile(r"[^\W_]+", re.UNICODE)
+
+
+@dataclass(frozen=True)
+class TopicRule:
+    key: str
+    priority: int
+    terms: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class InterestProfile:
+    include: tuple[str, ...]
+    exclude: tuple[str, ...]
+    exceptions: tuple[str, ...]
+    topics: tuple[TopicRule, ...]
+
+
+def load_profile(config: Config) -> InterestProfile:
+    topics = []
+    for key, raw in config.topics.items():
+        if not isinstance(raw, dict):
+            raise ConfigError(f"Topic '{key}' requires a configuration table.")
+        if not raw.get("enabled", True):
+            continue
+        priority = raw.get("priority", 0)
+        if type(priority) is not int:
+            raise ConfigError(f"Topic '{key}' requires an integer priority.")
+        default_terms = [key.replace("_", " ").replace("-", " ")]
+        topics.append(
+            TopicRule(
+                key, priority, _rules(raw.get("terms", default_terms), f"{key}.terms")
+            )
+        )
+    return InterestProfile(
+        _rules(config.interests.get("include", []), "interests.include"),
+        _rules(config.interests.get("exclude", []), "interests.exclude"),
+        _rules(config.interests.get("exceptions", []), "interests.exceptions"),
+        tuple(sorted(topics, key=lambda rule: (-rule.priority, rule.key))),
+    )
+
+
+def _rules(value: object, key: str) -> tuple[str, ...]:
+    if not isinstance(value, list) or not all(
+        isinstance(rule, str) and rule.strip() for rule in value
+    ):
+        raise ConfigError(f"'{key}' requires a list of nonempty text rules.")
+    return tuple(value)
+
+
+def _phrase(text: str) -> str:
+    return " ".join(_WORD.findall(text.casefold()))
+
+
+def _matching(text: str, rules: tuple[str, ...]) -> str | None:
+    for rule in rules:
+        phrase = _phrase(rule)
+        if phrase and f" {phrase} " in text:
+            return rule
+    return None
+
+
+def _local_selection(
+    story_id: str, text: str, profile: InterestProfile
+) -> StorySelection:
+    body = f" {_phrase(text)} "
+    exception = _matching(body, profile.exceptions)
+    exclusion = _matching(body, profile.exclude)
+    inclusion = _matching(body, profile.include)
+    if exclusion and not exception:
+        return StorySelection(story_id, None, (), 0.0, f"Excluded by '{exclusion}'.")
+
+    topics = tuple(rule.key for rule in profile.topics if _matching(body, rule.terms))
+    if not topics:
+        return StorySelection(story_id, None, (), 0.0, "No enabled topic matched.")
+    if profile.include and not inclusion and not exception:
+        return StorySelection(story_id, None, (), 0.0, "No inclusion rule matched.")
+    if exception:
+        reason = f"Included by exception '{exception}'."
+    elif inclusion:
+        reason = f"Included by '{inclusion}'."
+    else:
+        reason = f"Matched topic '{topics[0]}'."
+    return StorySelection(story_id, topics[0], topics[1:], 1.0, reason)
+
+
+def select_stories(
+    db: Connection, config: Config, *, client: ModelClient | None, limit: int
+) -> int:
+    if limit < 1:
+        raise ValueError("The story selection limit must be positive.")
+    profile = load_profile(config)
+    profile_data = asdict(profile)
+    if not profile.topics and not config.topics:
+        return 0
+    privacy = {key: source_processing(config, key) for key in config.sources}
+    semantic_model = client.settings.name if client and client.settings.local else None
+    state = {
+        "profile": profile_data,
+        "inference": semantic_model,
+        "permissions": privacy,
+    }
+    profile_key = sha256(
+        json.dumps(state, ensure_ascii=False, sort_keys=True).encode()
+    ).hexdigest()
+    count = 0
+    for story_id, number, excerpt in stories_for_selection(
+        db, profile_key, limit=limit
+    ):
+        selection = _local_selection(story_id, excerpt, profile)
+        if (
+            client
+            and client.settings.local
+            and profile.topics
+            and not selection.primary_topic
+            and (profile.exceptions or selection.reason.startswith("No "))
+            and (update := latest_story_update(db, story_id))
+            and client.allows(permission := source_processing(config, update.source_id))
+        ):
+            try:
+                result = client.select(
+                    ModelSource(update.publication_id, excerpt, permission),
+                    profile_data,
+                    tuple(rule.key for rule in profile.topics),
+                )
+            except ModelError:
+                continue
+            selection = StorySelection(
+                story_id,
+                result.primary_topic,
+                result.secondary_tags,
+                result.relevance,
+                result.reason,
+            )
+        count += save_story_selection(
+            db, selection, number=number, profile_key=profile_key
+        )
+    return count

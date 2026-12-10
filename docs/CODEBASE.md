@@ -56,6 +56,14 @@ and previously shown facts. Uncertain decisions and distinct opinions become
 separate stories. A failed comparison leaves its publication pending while
 other groups can proceed.
 
+Selection stores relevance, one primary topic, secondary tags and a short
+reason. The local rules match phrases in the story excerpt with case and
+punctuation normalized. Exceptions take precedence over exclusions, and
+topic priority breaks ties between matching topics. An authorized loopback
+model can interpret unmatched free-text rules. Profiles stay local. Editing
+the profile makes existing selections eligible for reevaluation on the next
+cycle.
+
 ## Topic channels and languages
 
 The owner creates private Telegram channels, grants the export bot posting access, and maps each enabled topic key to a Telegram destination in local configuration. Validate that mapping before export. Send each story to its primary topic only. Secondary tags remain available for classification.
