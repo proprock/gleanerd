@@ -55,6 +55,19 @@ Use a local application SQLite database. Keep reader's feed cache and Telethon's
 | Delivery | Destination, edition or story update key, rendered payload, status and returned message ID |
 | Feedback (later) | Story ID and explicit user judgement |
 
+The first storage schema lives in `gleanerd.storage`. Register each source
+before saving its publications. A source key is bound to its original kind and
+native identity. A source and native item ID identify a single row. Replaying the same text preserves the stored row and its processing
+state. Changed text replaces the previous content and metadata, increments
+the revision and makes the row pending. Timestamps supplied to storage must
+include a time zone and are stored in UTC.
+
+Read pending publications in bounded batches. Compute the result outside
+SQLite, then save it with the pending revision that was read. The save returns
+false if that revision has been replaced or processed. A successful save updates
+the story, the publication's contribution and the processing state in the
+same transaction. The schema also defines the delivery records for later export.
+
 Persist a story change and the publication's processed state in one transaction. Keep network calls outside write transactions. Use a single application writer and bounded work batches. Compare against a configurable recent window. Expire old content in batches and keep delivery keys at least as long as replay is possible.
 
 After downtime, reconcile selected Telegram channel history with the last saved cursor in bounded pages. Honor server-requested waits. RSS recovery is best effort from the feed and local cache. If an entry vanished before polling, accept the gap. Limit retrospective imports on first startup.

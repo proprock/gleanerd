@@ -11,7 +11,7 @@ The design targets one user, Python with uv, local SQLite storage, embedded sour
 
 ## Run locally
 
-Use Python 3.15 and uv 0.13.10 or newer. From a fresh checkout with those tools
+Use Python 3.15 and uv 0.13.10 through 0.13.x. From a fresh checkout with those tools
 installed, run an empty cycle without network access:
 
 ```sh
