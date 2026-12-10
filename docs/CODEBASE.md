@@ -64,6 +64,17 @@ model can interpret unmatched free-text rules. Profiles stay local. Editing
 the profile makes existing selections eligible for reevaluation on the next
 cycle.
 
+Digest entries use a bounded extract from the corresponding material
+update. The adapter verifies the cited publication ID and requires complete
+sentences in the original wording before accepting model output. Unusable
+output falls back to an attributed excerpt. The renderer resolves links from
+stored publication IDs. For corrections, the correction's text and link come
+first, while earlier coverage remains available through its stored links.
+
+A failed comparison or semantic selection yields its turn to unattempted
+work in the next bounded batch. A Telegram forward can match the canonical
+channel-and-post ID even if the original link uses a public username.
+
 ## Topic channels and languages
 
 The owner creates private Telegram channels, grants the export bot posting access, and maps each enabled topic key to a Telegram destination in local configuration. Validate that mapping before export. Send each story to its primary topic only. Secondary tags remain available for classification.

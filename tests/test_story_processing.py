@@ -6,7 +6,13 @@ from datetime import UTC, datetime
 from gleanerd.config import Config
 from gleanerd.model import ModelClient, ModelSettings
 from gleanerd.publications import Publication
-from gleanerd.storage import Source, open_database, save_publication, save_source
+from gleanerd.storage import (
+    Source,
+    open_database,
+    pending_publications,
+    save_publication,
+    save_source,
+)
 
 _NOW = datetime(2026, 12, 10, 10, tzinfo=UTC)
 
@@ -127,3 +133,93 @@ def test_exact_repeat_attaches_link_without_inference(tmp_path):
             == 2
         )
     assert endpoint.payloads == []
+
+
+def test_deferred_publication_does_not_starve_new_work_at_batch_limit(tmp_path):
+    from gleanerd.processing.pipeline import process_batch
+
+    class TimeoutEndpoint:
+        def open(self, request, *, timeout):
+            raise TimeoutError
+
+    model = ModelClient(
+        ModelSettings("http://127.0.0.1:8080/v1", "fixture"), opener=TimeoutEndpoint()
+    )
+    config = Config(sources={"news": {"processing": "local"}})
+    with closing(open_database(tmp_path / "test.sqlite3")) as db:
+        save_source(db, Source("news", "rss", "https://news.example.org/feed.xml"))
+        save_publication(
+            db, Publication("news", "1", "Acme reported 25 in ACME-314.", _NOW)
+        )
+        assert process_batch(db, config, model, now=_NOW, limit=1).processed == 1
+        save_publication(
+            db, Publication("news", "2", "Acme corrected ACME-314 to 52.", _NOW)
+        )
+        save_publication(
+            db, Publication("news", "3", "An unrelated comet appeared.", _NOW)
+        )
+
+        assert process_batch(db, config, model, now=_NOW, limit=1).deferred == 1
+        assert process_batch(db, config, model, now=_NOW, limit=1).processed == 1
+
+
+def test_exact_batch_copy_retains_its_separate_prior_story_for_correction(tmp_path):
+    from gleanerd.processing.pipeline import process_batch
+    from gleanerd.storage import Story, eligible_story_updates, save_processing_result
+
+    corrected = "Acme reported 52 in ACME-314."
+
+    class CorrectionEndpoint:
+        def open(self, request, *, timeout):
+            data = json.loads(json.loads(request.data)["messages"][1]["content"])
+            prior = data["candidates"][0]
+            assert prior["story_id"] == "prior"
+            reply = {
+                "decision": "correction",
+                "story_id": "prior",
+                "publication_ids": sorted(
+                    {data["incoming"]["publication_id"], prior["publication_id"]}
+                ),
+            }
+            return io.BytesIO(
+                json.dumps(
+                    {"choices": [{"message": {"content": json.dumps(reply)}}]}
+                ).encode()
+            )
+
+    client = ModelClient(
+        ModelSettings("http://127.0.0.1:8080/v1", "fixture"),
+        opener=CorrectionEndpoint(),
+    )
+    config = Config(sources={"news": {"processing": "local"}})
+    with closing(open_database(tmp_path / "test.sqlite3")) as db:
+        save_source(db, Source("news", "rss", "https://news.example.org/feed.xml"))
+
+        def ingest(number, text):
+            save_publication(db, Publication("news", str(number), text, _NOW))
+
+        ingest(1, corrected)
+        ingest(2, corrected)
+        primary_other = pending_publications(db, limit=10)[-1]
+        assert save_processing_result(
+            db,
+            primary_other,
+            Story("other", corrected, "", 0, 1),
+            contribution="original",
+            record_update=True,
+        )
+        ingest(3, "Acme reported 25 in ACME-314.")
+        primary_prior = pending_publications(db, limit=10)[-1]
+        assert save_processing_result(
+            db,
+            primary_prior,
+            Story("prior", primary_prior.publication.text, "", 0, 1),
+            contribution="original",
+            record_update=True,
+        )
+        ingest(3, corrected)
+
+        assert process_batch(db, config, client, now=_NOW, limit=10).processed == 2
+        correction = eligible_story_updates(db)[-1]
+        assert correction.story_id == "prior"
+        assert correction.contribution == "correction"

@@ -8,6 +8,7 @@ from gleanerd.config import Config, ConfigError, source_processing
 from gleanerd.model import ModelClient, ModelError, ModelSource
 from gleanerd.storage import (
     StorySelection,
+    defer_story_selection,
     latest_story_update,
     save_story_selection,
     stories_for_selection,
@@ -99,6 +100,25 @@ def _local_selection(
     return StorySelection(story_id, topics[0], topics[1:], 1.0, reason)
 
 
+def _selection_key(
+    config: Config, profile_data: object, client: ModelClient | None
+) -> str:
+    privacy = {key: source_processing(config, key) for key in config.sources}
+    semantic_model = client.settings.name if client and client.settings.local else None
+    state = {
+        "profile": profile_data,
+        "inference": semantic_model,
+        "permissions": privacy,
+    }
+    return sha256(
+        json.dumps(state, ensure_ascii=False, sort_keys=True).encode()
+    ).hexdigest()
+
+
+def selection_profile_key(config: Config, client: ModelClient | None) -> str:
+    return _selection_key(config, asdict(load_profile(config)), client)
+
+
 def select_stories(
     db: Connection, config: Config, *, client: ModelClient | None, limit: int
 ) -> int:
@@ -108,16 +128,7 @@ def select_stories(
     profile_data = asdict(profile)
     if not profile.topics and not config.topics:
         return 0
-    privacy = {key: source_processing(config, key) for key in config.sources}
-    semantic_model = client.settings.name if client and client.settings.local else None
-    state = {
-        "profile": profile_data,
-        "inference": semantic_model,
-        "permissions": privacy,
-    }
-    profile_key = sha256(
-        json.dumps(state, ensure_ascii=False, sort_keys=True).encode()
-    ).hexdigest()
+    profile_key = _selection_key(config, profile_data, client)
     count = 0
     for story_id, number, excerpt in stories_for_selection(
         db, profile_key, limit=limit
@@ -139,6 +150,7 @@ def select_stories(
                     tuple(rule.key for rule in profile.topics),
                 )
             except ModelError:
+                defer_story_selection(db, story_id, number)
                 continue
             selection = StorySelection(
                 story_id,

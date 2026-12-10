@@ -5,7 +5,12 @@ from sqlite3 import Connection
 
 from gleanerd.config import ComparisonSettings
 from gleanerd.publications import Publication
-from gleanerd.storage import PendingPublication, Story, recent_story_publications
+from gleanerd.storage import (
+    PendingPublication,
+    Story,
+    recent_story_publications,
+    telegram_channel_ids,
+)
 
 _LINK = re.compile(r"""https?://[^\s<>"']+""", re.IGNORECASE)
 _NAME = re.compile(r"\b[A-ZА-ЯЁ][^\W\d_]+\b")
@@ -104,13 +109,15 @@ class _Signals:
     words: set[str]
 
 
-def _signals(publication: Publication) -> _Signals:
+def _signals(publication: Publication, channel_ids: dict[str, str]) -> _Signals:
     text = publication.text
     links = {link.rstrip(".,;:!?)]}") for link in _LINK.findall(text)}
     if publication.original_url:
         links.add(publication.original_url)
     if publication.forward_reference:
         links.add(publication.forward_reference)
+    if channel := channel_ids.get(publication.source_id):
+        links.add(f"https://t.me/c/{channel}/{publication.native_id}")
     body = _LINK.sub("", text)
     dates = set()
     for token in _DATE.findall(body):
@@ -141,11 +148,12 @@ def find_candidates(
     settings: ComparisonSettings,
 ) -> list[StoryCandidate]:
     """Return one ranked result per recent story without changing publication state."""
-    incoming = _signals(publication)
+    channel_ids = telegram_channel_ids(db)
+    incoming = _signals(publication, channel_ids)
     since = now - timedelta(hours=settings.lookback_hours)
     best: dict[str, StoryCandidate] = {}
     for story, item in recent_story_publications(db, since=since):
-        recent = _signals(item.publication)
+        recent = _signals(item.publication, channel_ids)
         evidence = MatchEvidence(
             links=tuple(sorted(incoming.links & recent.links)),
             names=tuple(sorted(incoming.names & recent.names)),

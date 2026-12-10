@@ -15,6 +15,7 @@ from gleanerd.processing.repeats import comparison_key, group_exact_copies
 from gleanerd.storage import (
     PendingPublication,
     Story,
+    defer_publication,
     get_publication,
     latest_story_update,
     pending_publications,
@@ -41,27 +42,44 @@ def process_batch(
     """Assign a bounded pending batch to stories without keeping model I/O in SQLite transactions."""
     processed = deferred = 0
     for primary, *copies in group_exact_copies(pending_publications(db, limit=limit)):
-        try:
-            story = _process_publication(db, config, client, primary, now)
-        except ModelError:
-            deferred += 1 + len(copies)
-            continue
+        story = _try_process(db, config, client, primary, now)
         if story is None:
+            for item in (primary, *copies):
+                defer_publication(db, item)
             deferred += 1 + len(copies)
             continue
         processed += 1
         for copy in copies:
-            if save_processing_result(
-                db,
-                copy,
-                story,
-                contribution="repeat",
-                expected_story_update=story.update_number,
-            ):
+            prior = story_for_publication(db, copy.id)
+            if prior and prior.id != story.id:
+                saved = _try_process(db, config, client, copy, now) is not None
+            else:
+                saved = save_processing_result(
+                    db,
+                    copy,
+                    story,
+                    contribution="repeat",
+                    expected_story_update=story.update_number,
+                )
+            if saved:
                 processed += 1
             else:
+                defer_publication(db, copy)
                 deferred += 1
     return ProcessingResult(processed, deferred)
+
+
+def _try_process(
+    db: Connection,
+    config: Config,
+    client: ModelClient,
+    item: PendingPublication,
+    now: datetime,
+) -> Story | None:
+    try:
+        return _process_publication(db, config, client, item, now)
+    except ModelError:
+        return None
 
 
 def _process_publication(

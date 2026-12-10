@@ -107,3 +107,30 @@ def test_normalized_dates_and_names_are_visible_in_match_evidence(tmp_path):
 
     assert match.evidence.names == ("acme",)
     assert match.evidence.dates == ("2026-12-10",)
+
+
+def test_forward_commentary_matches_public_origin_by_native_channel_id(tmp_path):
+    from gleanerd.config import ComparisonSettings
+    from gleanerd.processing.candidates import find_candidates
+
+    with closing(open_database(tmp_path / "stories.sqlite3")) as db:
+        save_source(db, Source("source", "telegram", "1234"))
+        _stored_story(
+            db,
+            "5",
+            "The telescope found a new galaxy.",
+            url="https://t.me/observatory/5",
+        )
+        incoming = Publication(
+            "other", "1", "I disagree.", _NOW, forward_reference="https://t.me/c/1234/5"
+        )
+        (match,) = find_candidates(
+            db, incoming, now=_NOW, settings=ComparisonSettings()
+        )
+
+    assert match.story.id == "5"
+    assert match.evidence.links == ("https://t.me/c/1234/5",)
+    assert (
+        match.supporting_publication.publication.original_url
+        == "https://t.me/observatory/5"
+    )

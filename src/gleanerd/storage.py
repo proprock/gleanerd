@@ -63,6 +63,7 @@ CREATE TABLE IF NOT EXISTS publications (
     forward_reference TEXT,
     source_updated_at TEXT,
     revision INTEGER NOT NULL DEFAULT 1,
+    processing_attempts INTEGER NOT NULL DEFAULT 0,
     processing_state TEXT NOT NULL DEFAULT 'pending'
         CHECK (processing_state IN ('pending', 'processed')),
     UNIQUE (source_id, native_id)
@@ -76,7 +77,8 @@ CREATE TABLE IF NOT EXISTS stories (
     description TEXT NOT NULL,
     topic TEXT NOT NULL,
     relevance REAL NOT NULL,
-    update_number INTEGER NOT NULL CHECK (update_number > 0)
+    update_number INTEGER NOT NULL CHECK (update_number > 0),
+    selection_attempts INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS story_sources (
@@ -100,7 +102,7 @@ CREATE TABLE IF NOT EXISTS deliveries (
 {_FETCH_FAILURES};
 {_STORY_UPDATES};
 {_STORY_SELECTIONS};
-PRAGMA user_version = 5;
+PRAGMA user_version = 6;
 COMMIT;
 """
 
@@ -161,7 +163,7 @@ def stories_for_selection(
             LEFT JOIN story_selections ON story_selections.story_id = stories.id
             WHERE story_selections.story_id IS NULL OR profile_key <> ?
                OR story_selections.update_number <> stories.update_number
-            ORDER BY stories.rowid LIMIT ?
+            ORDER BY stories.selection_attempts, stories.rowid LIMIT ?
             """,
             (profile_key, limit),
         )
@@ -173,7 +175,7 @@ def save_story_selection(
 ) -> bool:
     with _write_transaction(db):
         changed = db.execute(
-            "UPDATE stories SET topic = ?, relevance = ? WHERE id = ? AND update_number = ?",
+            "UPDATE stories SET topic = ?, relevance = ?, selection_attempts = 0 WHERE id = ? AND update_number = ?",
             (
                 selection.primary_topic or "",
                 selection.relevance,
@@ -200,6 +202,16 @@ def save_story_selection(
             ),
         )
     return True
+
+
+def defer_story_selection(db: sqlite3.Connection, story_id: str, number: int) -> None:
+    db.execute(
+        """
+        UPDATE stories SET selection_attempts = selection_attempts + 1
+        WHERE id = ? AND update_number = ?
+        """,
+        (story_id, number),
+    )
 
 
 def story_selections(db: sqlite3.Connection) -> list[StorySelection]:
@@ -258,6 +270,54 @@ def eligible_story_updates(db: sqlite3.Connection) -> list[StoryUpdate]:
     )
 
 
+def selected_story_updates(
+    db: sqlite3.Connection, profile_key: str, *, limit: int
+) -> Iterator[tuple[str, StoryUpdate]]:
+    rows = db.execute(
+        """
+        SELECT story_updates.*, publications.source_id, stories.topic
+        FROM story_updates
+        JOIN publications ON publications.id = publication_id
+        JOIN stories ON stories.id = story_updates.story_id
+        JOIN story_selections ON story_selections.story_id = stories.id
+        WHERE shown_at IS NULL AND topic <> '' AND relevance > 0
+          AND story_selections.update_number = stories.update_number AND profile_key = ?
+        ORDER BY story_updates.rowid LIMIT ?
+        """,
+        (profile_key, limit),
+    )
+    for row in rows:
+        yield (
+            row["topic"],
+            StoryUpdate(
+                row["story_id"],
+                row["number"],
+                row["publication_id"],
+                row["excerpt"],
+                row["contribution"],
+                row["source_id"],
+            ),
+        )
+
+
+def story_publications(
+    db: sqlite3.Connection, story_id: str
+) -> Iterator[tuple[PendingPublication, str]]:
+    rows = db.execute(
+        """
+        SELECT publications.*, story_sources.contribution FROM publications
+        JOIN story_sources ON story_sources.publication_id = publications.id
+        WHERE story_id = ? ORDER BY publications.id
+        """,
+        (story_id,),
+    )
+    for row in rows:
+        yield (
+            PendingPublication(row["id"], row["revision"], _publication(row)),
+            row["contribution"],
+        )
+
+
 def shown_story_updates(
     db: sqlite3.Connection, story_id: str, *, limit: int
 ) -> list[StoryUpdate]:
@@ -305,7 +365,7 @@ def open_database(path: Path) -> sqlite3.Connection:
         version = db.execute("PRAGMA user_version").fetchone()[0]
         if version == 0:
             db.executescript(_SCHEMA)
-        elif version in {1, 2, 3, 4}:
+        elif version in {1, 2, 3, 4, 5}:
             with _write_transaction(db):
                 current = db.execute("PRAGMA user_version").fetchone()[0]
                 if current == 1:
@@ -318,8 +378,15 @@ def open_database(path: Path) -> sqlite3.Connection:
                     db.execute(_STORY_UPDATES)
                 if current in {1, 2, 3, 4}:
                     db.execute(_STORY_SELECTIONS)
-                    db.execute("PRAGMA user_version = 5")
-        elif version != 5:
+                if current in {1, 2, 3, 4, 5}:
+                    db.execute(
+                        "ALTER TABLE publications ADD COLUMN processing_attempts INTEGER NOT NULL DEFAULT 0"
+                    )
+                    db.execute(
+                        "ALTER TABLE stories ADD COLUMN selection_attempts INTEGER NOT NULL DEFAULT 0"
+                    )
+                    db.execute("PRAGMA user_version = 6")
+        elif version != 6:
             raise sqlite3.DatabaseError(
                 f"Unsupported database schema version {version}. "
                 "Use a compatible version of gleanerd."
@@ -446,6 +513,7 @@ def save_publication(db: sqlite3.Connection, publication: Publication) -> bool:
             forward_reference = excluded.forward_reference,
             source_updated_at = excluded.source_updated_at,
             revision = publications.revision + 1,
+            processing_attempts = 0,
             processing_state = 'pending'
         WHERE publications.text <> excluded.text
           AND (publications.source_updated_at IS NULL
@@ -488,13 +556,23 @@ def pending_publications(
     if limit < 1:
         raise ValueError("The pending publication limit must be positive.")
     rows = db.execute(
-        "SELECT * FROM publications WHERE processing_state = 'pending' ORDER BY id LIMIT ?",
+        "SELECT * FROM publications WHERE processing_state = 'pending' ORDER BY processing_attempts, id LIMIT ?",
         (limit,),
     )
     return [
         PendingPublication(row["id"], row["revision"], _publication(row))
         for row in rows
     ]
+
+
+def defer_publication(db: sqlite3.Connection, item: PendingPublication) -> None:
+    db.execute(
+        """
+        UPDATE publications SET processing_attempts = processing_attempts + 1
+        WHERE id = ? AND revision = ? AND processing_state = 'pending'
+        """,
+        (item.id, item.revision),
+    )
 
 
 def _publication(row: sqlite3.Row) -> Publication:
@@ -601,6 +679,8 @@ def save_processing_result(
                 description = excluded.description,
                 topic = excluded.topic,
                 relevance = excluded.relevance,
+                selection_attempts = CASE WHEN stories.update_number <> excluded.update_number
+                    THEN 0 ELSE stories.selection_attempts END,
                 update_number = excluded.update_number
             """,
             (
@@ -635,6 +715,12 @@ def save_processing_result(
                 ),
             )
     return True
+
+
+def telegram_channel_ids(db: sqlite3.Connection) -> dict[str, str]:
+    return dict(
+        db.execute("SELECT id, native_identity FROM sources WHERE kind = 'telegram'")
+    )
 
 
 def read_history_cursor(db: sqlite3.Connection, source_id: str) -> int | None:

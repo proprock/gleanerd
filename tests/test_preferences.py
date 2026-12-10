@@ -63,3 +63,45 @@ def test_profile_exception_and_topic_priority_change_saved_selection(tmp_path):
         assert first.primary_topic == "tech"
         assert ad.relevance == exception.relevance == 0
         assert "advertising" in exception.reason
+
+
+def test_deferred_semantic_selection_does_not_block_local_selection(tmp_path):
+    from gleanerd.config import Config
+    from gleanerd.preferences import select_stories
+    from gleanerd.storage import (
+        Story,
+        pending_publications,
+        save_processing_result,
+        story_selections,
+    )
+
+    class TimeoutEndpoint:
+        def open(self, request, *, timeout):
+            raise TimeoutError
+
+    model = ModelClient(
+        ModelSettings("http://127.0.0.1:8080/v1", "fixture"), opener=TimeoutEndpoint()
+    )
+    config = Config(
+        sources={"news": {"processing": "local"}},
+        topics={"science": {"terms": ["telescope"]}},
+    )
+    with closing(open_database(tmp_path / "test.sqlite3")) as db:
+        save_source(db, Source("news", "rss", "https://news.example.org/feed.xml"))
+        for number, body in enumerate(
+            ("A new observation", "A new telescope"), start=1
+        ):
+            save_publication(db, Publication("news", str(number), body, _NOW))
+            (item,) = pending_publications(db, limit=1)
+            assert save_processing_result(
+                db,
+                item,
+                Story(str(number), body, "", 0, 1),
+                contribution="original",
+                record_update=True,
+            )
+
+        assert select_stories(db, config, client=model, limit=1) == 0
+        assert select_stories(db, config, client=model, limit=1) == 1
+        (selection,) = story_selections(db)
+        assert selection.story_id == "2" and selection.primary_topic == "science"

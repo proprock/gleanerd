@@ -15,6 +15,7 @@ from gleanerd.config import (
     rss_sources,
     telegram_sources,
 )
+from gleanerd.digest import DigestEntry, build_digest_entries
 from gleanerd.model import configured_model
 from gleanerd.preferences import select_stories
 from gleanerd.processing.pipeline import process_batch
@@ -118,6 +119,16 @@ def _import_feeds(
     return CycleResult(received, tuple(unavailable_feeds))
 
 
+def preview_digest(
+    config: Config, *, data_dir: Path = Path(".local")
+) -> list[DigestEntry]:
+    database = data_dir / "gleanerd.sqlite3"
+    if not database.exists():
+        return []
+    with closing(open_database(database)) as db:
+        return build_digest_entries(db, config, client=configured_model(config))
+
+
 def operator_status(data_dir: Path = Path(".local")) -> list[SourceHealth]:
     database = data_dir / "gleanerd.sqlite3"
     if not database.exists():
@@ -191,10 +202,19 @@ def main(argv: Sequence[str] | None = None) -> int:
     mode.add_argument(
         "--status", action="store_true", help="Show source health and pending counts."
     )
+    mode.add_argument(
+        "--preview-digest",
+        action="store_true",
+        help="Print selected source-language entries.",
+    )
     args = parser.parse_args(argv)
 
     try:
         config = load_config(args.config)
+        if args.preview_digest:
+            for entry in preview_digest(config):
+                print(entry.render_text(), end="\n\n")
+            return 0
         if args.status:
             _print_status()
             return 0

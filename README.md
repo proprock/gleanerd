@@ -76,6 +76,15 @@ selection, edit `interests.include`, `interests.exclude`, `interests.exceptions`
 or the topic terms and priorities, then run another cycle. Selection records
 the rule or model reason for inspection.
 
+Preview selected entries as plain text with their stored source links:
+
+```sh
+uv run --locked gleanerd --config .local/config.toml --preview-digest
+```
+
+The preview keeps each contribution in its source language. When an extract
+from the model is unavailable, it displays a short source excerpt.
+
 Run the development checks with:
 
 ```sh
