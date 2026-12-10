@@ -16,6 +16,7 @@ from gleanerd.config import (
     telegram_sources,
 )
 from gleanerd.digest import DigestEntry, build_digest_entries
+from gleanerd.export.telegram import render_topic_parts
 from gleanerd.model import configured_model
 from gleanerd.preferences import select_stories
 from gleanerd.processing.pipeline import process_batch
@@ -205,15 +206,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     mode.add_argument(
         "--preview-digest",
         action="store_true",
-        help="Print selected source-language entries.",
+        help="Print Telegram destinations and rendered digest parts.",
     )
     args = parser.parse_args(argv)
 
     try:
         config = load_config(args.config)
         if args.preview_digest:
-            for entry in preview_digest(config):
-                print(entry.render_text(), end="\n\n")
+            for part in render_topic_parts(preview_digest(config), config.destinations):
+                print(f"{part.topic} → {part.destination}")
+                print(part.html, end="\n\n")
             return 0
         if args.status:
             _print_status()

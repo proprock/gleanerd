@@ -76,7 +76,7 @@ selection, edit `interests.include`, `interests.exclude`, `interests.exceptions`
 or the topic terms and priorities, then run another cycle. Selection records
 the rule or model reason for inspection.
 
-Preview selected entries as plain text with their stored source links:
+Preview Telegram destinations and the rendered HTML parts with their stored source links:
 
 ```sh
 uv run --locked gleanerd --config .local/config.toml --preview-digest

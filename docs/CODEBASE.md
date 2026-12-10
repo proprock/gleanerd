@@ -91,6 +91,11 @@ Use a numeric Bot API chat ID for a private channel. For convenience, also accep
 
 Process incoming Russian and English texts directly. Keep each digest entry in the language of its supporting publication. A topic channel can contain both languages. For a cross-language repeat, retain the selected original and link the other coverage. If another source adds a material fact or correction, summarize that contribution in its own language and attach its link.
 
+The export formatter builds one sequence of Telegram HTML parts per primary
+topic. It escapes publication text and link attributes, splits between
+entries and shortens oversized entries while retaining the representative
+source link. Secondary topics do not add destinations.
+
 ## Persistence and recovery
 
 Use a local application SQLite database. Keep reader's feed cache and Telethon's session under their own libraries' control. Import cached feed entries idempotently so a crash between cache update and import is recoverable. Suggested application records:

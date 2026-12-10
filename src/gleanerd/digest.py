@@ -102,7 +102,7 @@ def _links(
     links = []
     for item, contribution in sources:
         url = item.publication.original_url
-        if url and url not in urls and _is_source_url(url):
+        if url and url not in urls and is_source_url(url):
             urls.add(url)
             links.append(
                 SourceLink(item.id, item.publication.source_id, url, contribution)
@@ -110,7 +110,7 @@ def _links(
     return tuple(links)
 
 
-def _is_source_url(url: str) -> bool:
+def is_source_url(url: str) -> bool:
     if any(character.isspace() or ord(character) < 32 for character in url):
         return False
     try:
