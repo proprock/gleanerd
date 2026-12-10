@@ -29,6 +29,9 @@ candidate_limit = 5
 
 [model]
 endpoint = "http://127.0.0.1:8080/v1"
+# Set name to the identifier reported by your local server to enable inference.
+# name = "example-local-model"
+timeout_seconds = 20
 
 [export.telegram.channels]
 technology = "https://t.me/c/1234567890/42"

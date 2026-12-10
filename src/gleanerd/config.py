@@ -3,9 +3,11 @@ import tomllib
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Literal
 from urllib.parse import urlsplit
 
 type Destination = int | str
+type ProcessingPermission = Literal["local", "external", "disabled"]
 
 _CONFIG_KEY = re.compile(r"[A-Za-z0-9_-]+")
 _CHANNEL_ID_OFFSET = 1_000_000_000_000
@@ -100,6 +102,23 @@ def load_config(path: Path) -> Config:
         export_channels=frozenset(export_channels),
         comparison=ComparisonSettings(lookback, limit),
     )
+
+
+def source_processing(config: Config, source_id: str) -> ProcessingPermission:
+    if source_id not in config.sources:
+        return "disabled"
+    policy = _table(config.sources, source_id).get("processing", "local")
+    match policy:
+        case "local":
+            return "local"
+        case "external":
+            return "external"
+        case "disabled":
+            return "disabled"
+        case _:
+            raise ConfigError(
+                f"Source '{source_id}' requires processing = local, external, or disabled."
+            )
 
 
 def rss_sources(config: Config) -> dict[str, str]:

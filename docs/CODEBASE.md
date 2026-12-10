@@ -38,6 +38,16 @@ The lookback is measured from when the application retrieved the publication.
 caps the shortlist. A match carries the shared links, names, dates, identifiers
 and words as evidence. Retrieving a candidate leaves the publication pending.
 
+Model requests use the configured Chat Completions endpoint. A model name is
+required to enable inference. The adapter sends one request at a time, with up
+to five comparison candidates and up to 3,000 characters per publication.
+`model.timeout_seconds` controls network timeout. Local inference accepts
+literal loopback addresses. Non-loopback endpoints require HTTPS and explicit
+`processing = "external"` permission for every publication sent. The adapter
+uses no proxy or redirect. Disabled and unknown sources do not enter inference.
+An unavailable endpoint or invalid output leaves stored pending work ready
+for retry.
+
 ## Topic channels and languages
 
 The owner creates private Telegram channels, grants the export bot posting access, and maps each enabled topic key to a Telegram destination in local configuration. Validate that mapping before export. Send each story to its primary topic only. Secondary tags remain available for classification.
