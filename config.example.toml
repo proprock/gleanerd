@@ -1,0 +1,31 @@
+[sources.example_rss]
+kind = "rss"
+url = "https://news.example.org/feed.xml"
+enabled = false
+processing = "local"
+
+[sources.example_telegram]
+kind = "telegram"
+channel = "example_input"
+enabled = false
+processing = "local"
+
+[topics.technology]
+enabled = true
+priority = 2
+
+[topics.science]
+enabled = true
+priority = 1
+
+[interests]
+include = ["Operating system releases", "Astronomy research"]
+exclude = ["Product advertising"]
+exceptions = ["Include pricing changes even in product announcements"]
+
+[model]
+endpoint = "http://127.0.0.1:8080/v1"
+
+[export.telegram.channels]
+technology = "https://t.me/c/1234567890/42"
+science = "https://t.me/example_science"

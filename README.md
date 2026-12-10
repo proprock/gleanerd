@@ -5,7 +5,7 @@ gleanerd is a proposed personal news daemon for a Mac mini M1. It collects selec
 The design targets one user, Python with uv, local SQLite storage, embedded source adapters and a local OpenAI-compatible model endpoint. The local CLI currently supports a single application cycle.
 
 - [Architecture and data flow](docs/CODEBASE.md)
-- [Staged implementation tasks](TODO.md)
+- [Staged implementation tasks](TODO.md) and [completed tasks](DONE.md)
 - [Project constraints for contributors and agents](AGENTS.md)
 - [License](LICENSE)
 
@@ -22,6 +22,16 @@ rm "$config"
 
 The command prints `Received 0 items.` and exits successfully. Python callers
 can use `gleanerd.app.run_cycle`.
+
+Copy [config.example.toml](config.example.toml) to `.local/config.toml` for a
+private configuration. Keep credentials, session files and databases under
+`.local/`. The example uses synthetic sources and destinations.
+
+A topic is enabled unless its `enabled` setting is false. Every enabled topic
+needs a destination in `export.telegram.channels`. Use a numeric Bot API
+channel ID, a private `https://t.me/c/<channel>/<post>` link, or a public
+`https://t.me/<username>` link. Invite links are rejected. The CLI validates
+the configuration locally before running the cycle.
 
 Run the development checks with:
 

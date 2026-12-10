@@ -2,3 +2,12 @@
 __pycache__/
 .pytest_cache/
 .ruff_cache/
+.local/
+.env
+.env.*
+*.session
+*.session-*
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*

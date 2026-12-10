@@ -1,8 +1,9 @@
 import argparse
-import tomllib
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
+
+from gleanerd.config import Config, ConfigError, load_config
 
 
 @dataclass(frozen=True)
@@ -10,7 +11,7 @@ class CycleResult:
     received: int
 
 
-def run_cycle(config: Mapping[str, object]) -> CycleResult:
+def run_cycle(config: Config) -> CycleResult:
     """Run one application cycle."""
     return CycleResult(received=0)
 
@@ -23,12 +24,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     try:
-        with args.config.open("rb") as file:
-            config = tomllib.load(file)
-    except OSError as error:
-        parser.error(f"Cannot read configuration: {error.strerror}")
-    except UnicodeError, tomllib.TOMLDecodeError:
-        parser.error("Configuration must be a valid UTF-8 TOML file.")
+        config = load_config(args.config)
+    except ConfigError as error:
+        parser.error(str(error))
 
     result = run_cycle(config)
     print(f"Received {result.received} items.")

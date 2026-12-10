@@ -21,8 +21,9 @@ def test_empty_configuration_runs_one_cycle_without_network(
 
 def test_cycle_is_callable_from_python():
     from gleanerd.app import run_cycle
+    from gleanerd.config import Config
 
-    assert run_cycle({}).received == 0
+    assert run_cycle(Config()).received == 0
 
 
 def test_missing_configuration_exits_with_an_operator_error(tmp_path, capsys):
