@@ -26,6 +26,12 @@ The source interface accepts partial metadata. A future Reddit or Threads adapte
 6. Apply the editable interest profile. Select one main section to avoid duplicate delivery of a multi-topic story. Generate a short description grounded in the supplied text. Resolve source IDs to stored links in application code. If output is unusable, show an original excerpt with its link.
 7. Save the selected content before export. Delivery runs independently of ingestion. A model outage leaves pending work available for retry.
 
+Within a pending batch, exact-copy groups use a nonempty comparison key
+formed by collapsing whitespace. A plain forward can join its original
+when their stored text has the same key. Changes to numbers, units, negation
+or commentary leave separate inputs for comparison. Each member keeps its
+own publication ID, original text and source link.
+
 ## Topic channels and languages
 
 The owner creates private Telegram channels, grants the export bot posting access, and maps each enabled topic key to a Telegram destination in local configuration. Validate that mapping before export. Send each story to its primary topic only. Secondary tags remain available for classification.

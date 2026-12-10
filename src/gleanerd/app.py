@@ -3,7 +3,7 @@ import asyncio
 import sys
 from collections.abc import Callable, Sequence
 from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from sqlite3 import Connection
@@ -15,6 +15,7 @@ from gleanerd.config import (
     rss_sources,
     telegram_sources,
 )
+from gleanerd.processing.repeats import group_exact_copies
 from gleanerd.sources.rss import cached_publications, open_feed_cache, refresh_feed
 from gleanerd.sources.telegram import (
     TelegramSourceError,
@@ -26,6 +27,7 @@ from gleanerd.storage import (
     Source,
     SourceHealth,
     open_database,
+    pending_publications,
     record_fetch_failure,
     record_fetch_success,
     save_publication,
@@ -35,12 +37,14 @@ from gleanerd.storage import (
 )
 
 _RETRY_DELAY = timedelta(minutes=5)
+_PENDING_BATCH = 100
 
 
 @dataclass(frozen=True)
 class CycleResult:
     received: int
     unavailable_feeds: tuple[str, ...] = ()
+    exact_repeats: int = 0
 
 
 def _utc_now() -> datetime:
@@ -57,12 +61,15 @@ def run_cycle(
     """Poll available feeds, import cached entries and then run pending work."""
     feeds = rss_sources(config)
     database = data_dir / "gleanerd.sqlite3"
-    if not feeds and (process_pending is None or not database.exists()):
+    if not feeds and not database.exists():
         return CycleResult(received=0)
 
     data_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     with closing(open_database(database)) as db:
         result = _import_feeds(db, data_dir, feeds, clock) if feeds else CycleResult(0)
+        pending = pending_publications(db, limit=_PENDING_BATCH)
+        groups = group_exact_copies(pending)
+        result = replace(result, exact_repeats=len(pending) - len(groups))
         if process_pending is not None:
             process_pending(db)
     return result
@@ -185,6 +192,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.error(str(error))
 
     print(f"Received {result.received} items.")
+    if result.exact_repeats:
+        print(f"Found {result.exact_repeats} exact repeats in the pending batch.")
     for source_id in result.unavailable_feeds:
         print(
             f"Feed '{source_id}' is unavailable. Imported available cached items. See --status.",
