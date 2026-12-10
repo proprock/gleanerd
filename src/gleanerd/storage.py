@@ -8,7 +8,15 @@ from pathlib import Path
 
 from gleanerd.publications import Publication
 
-_SCHEMA = """
+_FETCH_FAILURES = """
+CREATE TABLE IF NOT EXISTS fetch_failures (
+    source_id TEXT PRIMARY KEY NOT NULL,
+    kind TEXT NOT NULL,
+    error TEXT NOT NULL,
+    retry_at TEXT NOT NULL
+)
+"""
+_SCHEMA = f"""
 BEGIN IMMEDIATE;
 
 CREATE TABLE IF NOT EXISTS sources (
@@ -68,7 +76,8 @@ CREATE TABLE IF NOT EXISTS deliveries (
     PRIMARY KEY (destination, delivery_key)
 );
 
-PRAGMA user_version = 2;
+{_FETCH_FAILURES};
+PRAGMA user_version = 3;
 COMMIT;
 """
 
@@ -81,6 +90,16 @@ class Source:
     enabled: bool = True
     cursor: str | None = None
     last_successful_fetch: datetime | None = None
+
+
+@dataclass(frozen=True)
+class SourceHealth:
+    id: str
+    kind: str
+    last_successful_fetch: datetime | None
+    error: str | None
+    retry_at: datetime | None
+    pending: int
 
 
 @dataclass(frozen=True)
@@ -108,14 +127,17 @@ def open_database(path: Path) -> sqlite3.Connection:
         version = db.execute("PRAGMA user_version").fetchone()[0]
         if version == 0:
             db.executescript(_SCHEMA)
-        elif version == 1:
+        elif version in {1, 2}:
             with _write_transaction(db):
-                if db.execute("PRAGMA user_version").fetchone()[0] == 1:
+                current = db.execute("PRAGMA user_version").fetchone()[0]
+                if current == 1:
                     db.execute(
                         "ALTER TABLE publications ADD COLUMN source_updated_at TEXT"
                     )
-                    db.execute("PRAGMA user_version = 2")
-        elif version != 2:
+                if current in {1, 2}:
+                    db.execute(_FETCH_FAILURES)
+                    db.execute("PRAGMA user_version = 3")
+        elif version != 3:
             raise sqlite3.DatabaseError(
                 f"Unsupported database schema version {version}. "
                 "Use a compatible version of gleanerd."
@@ -150,6 +172,77 @@ def save_source(db: sqlite3.Connection, source: Source) -> None:
         raise ValueError(
             "To change a source's kind or native identity, use a new source key."
         )
+
+
+def record_fetch_success(
+    db: sqlite3.Connection, source_id: str, fetched_at: datetime
+) -> None:
+    with _write_transaction(db):
+        db.execute(
+            "UPDATE sources SET last_successful_fetch = ? WHERE id = ?",
+            (_as_utc(fetched_at), source_id),
+        )
+        clear_fetch_failure(db, source_id)
+
+
+def record_fetch_failure(
+    db: sqlite3.Connection, source_id: str, *, kind: str, error: str, retry_at: datetime
+) -> None:
+    db.execute(
+        """
+        INSERT INTO fetch_failures (source_id, kind, error, retry_at)
+        VALUES (?, ?, ?, ?)
+        ON CONFLICT (source_id) DO UPDATE SET
+            kind = excluded.kind, error = excluded.error, retry_at = excluded.retry_at
+        """,
+        (source_id, kind, error, _as_utc(retry_at)),
+    )
+
+
+def clear_fetch_failure(db: sqlite3.Connection, source_id: str) -> None:
+    db.execute("DELETE FROM fetch_failures WHERE source_id = ?", (source_id,))
+
+
+def source_retry_at(db: sqlite3.Connection, source_id: str) -> datetime | None:
+    row = db.execute(
+        "SELECT retry_at FROM fetch_failures WHERE source_id = ?", (source_id,)
+    ).fetchone()
+    return _parse_time(row["retry_at"]) if row else None
+
+
+def source_health(db: sqlite3.Connection) -> list[SourceHealth]:
+    rows = db.execute(
+        """
+        WITH keys AS (
+            SELECT id FROM sources UNION SELECT source_id FROM fetch_failures
+        )
+        SELECT keys.id, COALESCE(sources.kind, fetch_failures.kind) AS kind,
+               sources.last_successful_fetch, fetch_failures.error, fetch_failures.retry_at,
+               COUNT(publications.id) AS pending
+        FROM keys
+        LEFT JOIN sources ON sources.id = keys.id
+        LEFT JOIN fetch_failures ON fetch_failures.source_id = keys.id
+        LEFT JOIN publications
+            ON publications.source_id = keys.id AND publications.processing_state = 'pending'
+        GROUP BY keys.id
+        ORDER BY keys.id
+        """
+    )
+    return [
+        SourceHealth(
+            id=row["id"],
+            kind=row["kind"],
+            last_successful_fetch=_parse_time(row["last_successful_fetch"]),
+            error=row["error"],
+            retry_at=_parse_time(row["retry_at"]),
+            pending=row["pending"],
+        )
+        for row in rows
+    ]
+
+
+def _parse_time(value: str | None) -> datetime | None:
+    return datetime.fromisoformat(value) if value is not None else None
 
 
 def save_publication(db: sqlite3.Connection, publication: Publication) -> bool:
@@ -225,19 +318,11 @@ def pending_publications(
                 native_id=row["native_id"],
                 text=row["text"],
                 original_url=row["original_url"],
-                published_at=(
-                    datetime.fromisoformat(row["published_at"])
-                    if row["published_at"] is not None
-                    else None
-                ),
+                published_at=_parse_time(row["published_at"]),
                 retrieved_at=datetime.fromisoformat(row["retrieved_at"]),
                 language=row["language"],
                 forward_reference=row["forward_reference"],
-                source_updated_at=(
-                    datetime.fromisoformat(row["source_updated_at"])
-                    if row["source_updated_at"] is not None
-                    else None
-                ),
+                source_updated_at=_parse_time(row["source_updated_at"]),
             ),
         )
         for row in rows

@@ -1,12 +1,12 @@
 import logging
 import os
 from asyncio import sleep
-from collections.abc import AsyncGenerator, Callable, Mapping, Sequence
+from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from sqlite3 import Connection
+from sqlite3 import Connection, IntegrityError
 from sqlite3 import Error as DatabaseError
 from typing import Protocol
 
@@ -22,7 +22,17 @@ from telethon.tl.types import (
 
 from gleanerd.config import Destination
 from gleanerd.publications import Publication
-from gleanerd.storage import read_history_cursor, store_history_page
+from gleanerd.storage import (
+    Source,
+    clear_fetch_failure,
+    read_history_cursor,
+    record_fetch_failure,
+    record_fetch_success,
+    save_publication,
+    save_source,
+    source_retry_at,
+    store_history_page,
+)
 
 _logger = logging.getLogger(__name__)
 
@@ -39,6 +49,15 @@ class HistoryClient(Protocol):
     async def get_messages(
         self, channel: Channel, /, *, limit: int, min_id: int, reverse: bool
     ) -> object: ...
+
+
+class ChannelClient(EntityClient, HistoryClient, Protocol):
+    def add_event_handler(
+        self,
+        callback: Callable[[events.NewMessage.Event], Awaitable[None]],
+        event: events.NewMessage | events.MessageEdited,
+        /,
+    ) -> None: ...
 
 
 @asynccontextmanager
@@ -73,6 +92,14 @@ async def open_user_client(session: Path) -> AsyncGenerator[TelegramClient]:
         ) from None
     finally:
         await client.disconnect()
+
+
+async def wait_for_disconnect(client: TelegramClient) -> bool:
+    try:
+        await client.run_until_disconnected()
+    except OSError, RPCError:
+        return False
+    return True
 
 
 async def resolve_channels(
@@ -150,7 +177,7 @@ def publication_from_message(
 
 
 def register_updates(
-    client: TelegramClient,
+    client: ChannelClient,
     channels: Mapping[str, Channel],
     persist: Callable[[Publication], object],
 ) -> None:
@@ -244,3 +271,73 @@ async def reconcile_history(
         if cursor is None or len(page) < page_size:
             return received
         cursor = highest_id
+
+
+async def watch_channel(
+    client: ChannelClient,
+    db: Connection,
+    source_id: str,
+    reference: Destination,
+    outputs: AbstractSet[Destination],
+    claimed_channels: set[int],
+    retry_delay: timedelta,
+) -> None:
+    channel = None
+    while True:
+        retry_at = source_retry_at(db, source_id)
+        now = datetime.now(UTC)
+        if retry_at is not None and retry_at > now:
+            await sleep((retry_at - now).total_seconds())
+
+        try:
+            if channel is None:
+                selected = await resolve_channels(
+                    client, {source_id: reference}, outputs
+                )
+                resolved = selected.get(source_id)
+                if resolved is None:
+                    clear_fetch_failure(db, source_id)
+                    return
+                if resolved.id in claimed_channels:
+                    raise TelegramSourceError(
+                        "Telegram channel is already configured under another source key."
+                    )
+                try:
+                    save_source(db, Source(source_id, "telegram", str(resolved.id)))
+                except ValueError as error:
+                    raise TelegramSourceError(str(error)) from None
+                except IntegrityError:
+                    raise TelegramSourceError(
+                        "Telegram channel is already registered. Keep its original source key."
+                    ) from None
+                claimed_channels.add(resolved.id)
+                register_updates(
+                    client, selected, lambda item: save_publication(db, item)
+                )
+                channel = resolved
+            await reconcile_history(client, db, source_id, channel)
+        except FloodWaitError as error:
+            record_fetch_failure(
+                db,
+                source_id,
+                kind="telegram",
+                error="Telegram requested a delay.",
+                retry_at=datetime.now(UTC)
+                + max(retry_delay, timedelta(seconds=error.seconds)),
+            )
+        except (OSError, RPCError, TelegramSourceError) as error:
+            message = (
+                str(error)
+                if isinstance(error, TelegramSourceError)
+                else "Telegram fetch failed."
+            )
+            record_fetch_failure(
+                db,
+                source_id,
+                kind="telegram",
+                error=message,
+                retry_at=datetime.now(UTC) + retry_delay,
+            )
+        else:
+            record_fetch_success(db, source_id, datetime.now(UTC))
+            return

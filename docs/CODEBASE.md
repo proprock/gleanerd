@@ -91,6 +91,12 @@ leave that cursor untouched. A server-requested wait delays the same page
 before retrying it. Compare Telegram's edit timestamp before replacing stored
 text so an older history result cannot undo a live edit. RSS recovery is best effort from the feed and local cache. If an entry vanished before polling, accept the gap. Limit retrospective imports on first startup.
 
+Each source records successful fetch time separately from the current error
+and retry deadline. The operator status reports these fields and pending
+counts without contacting publishers. Failed RSS refreshes still allow
+cached imports and the pending processing step. Telegram channel resolution
+and history retries run independently within the authenticated listener.
+
 For export, use a unique local delivery key per destination and payload part. Retry definite transient failures with backoff. A timeout after transmission or a crash during send leaves an uncertain delivery. Flag it and skip automatic resend by default. This can miss one part but avoids repeatedly posting it. Report counts for received, pending, grouped, selected, sent and uncertain items.
 
 ## Operational scope

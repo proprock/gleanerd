@@ -59,6 +59,17 @@ saved channel cursor. It also stores live posts, captions and edits. It skips an
 configured as an export destination, even if an input refers to it by another
 name or by ID.
 
+Show registered source health and pending publication counts without polling:
+
+```sh
+uv run --locked gleanerd --config .local/config.toml --status
+```
+
+Source errors preserve the last successful fetch. RSS polling retries on the
+first later cycle at least five minutes after the error. A Telegram channel
+retries independently while the listener is running. Telegram can request a
+longer wait. Cached RSS entries remain available during the retry delay.
+
 Run the development checks with:
 
 ```sh

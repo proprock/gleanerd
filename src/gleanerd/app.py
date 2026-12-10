@@ -1,10 +1,12 @@
 import argparse
 import asyncio
 import sys
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from contextlib import closing
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from sqlite3 import Connection
 
 from gleanerd.config import (
     Config,
@@ -17,11 +19,22 @@ from gleanerd.sources.rss import cached_publications, open_feed_cache, refresh_f
 from gleanerd.sources.telegram import (
     TelegramSourceError,
     open_user_client,
-    reconcile_history,
-    register_updates,
-    resolve_channels,
+    wait_for_disconnect,
+    watch_channel,
 )
-from gleanerd.storage import Source, open_database, save_publication, save_source
+from gleanerd.storage import (
+    Source,
+    SourceHealth,
+    open_database,
+    record_fetch_failure,
+    record_fetch_success,
+    save_publication,
+    save_source,
+    source_health,
+    source_retry_at,
+)
+
+_RETRY_DELAY = timedelta(minutes=5)
 
 
 @dataclass(frozen=True)
@@ -30,27 +43,83 @@ class CycleResult:
     unavailable_feeds: tuple[str, ...] = ()
 
 
-def run_cycle(config: Config, *, data_dir: Path = Path(".local")) -> CycleResult:
-    """Refresh configured feeds and import their cached publications."""
+def _utc_now() -> datetime:
+    return datetime.now(UTC)
+
+
+def run_cycle(
+    config: Config,
+    *,
+    data_dir: Path = Path(".local"),
+    clock: Callable[[], datetime] = _utc_now,
+    process_pending: Callable[[Connection], None] | None = None,
+) -> CycleResult:
+    """Poll available feeds, import cached entries and then run pending work."""
     feeds = rss_sources(config)
-    if not feeds:
+    database = data_dir / "gleanerd.sqlite3"
+    if not feeds and (process_pending is None or not database.exists()):
         return CycleResult(received=0)
 
     data_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with closing(open_database(database)) as db:
+        result = _import_feeds(db, data_dir, feeds, clock) if feeds else CycleResult(0)
+        if process_pending is not None:
+            process_pending(db)
+    return result
+
+
+def _import_feeds(
+    db: Connection, data_dir: Path, feeds: dict[str, str], clock: Callable[[], datetime]
+) -> CycleResult:
     received = 0
     unavailable_feeds = []
-    with (
-        closing(open_database(data_dir / "gleanerd.sqlite3")) as db,
-        closing(open_feed_cache(data_dir / "feeds.sqlite3")) as cache,
-    ):
+    with closing(open_feed_cache(data_dir / "feeds.sqlite3")) as cache:
         for source_id, url in feeds.items():
             save_source(db, Source(source_id, "rss", url))
-            if not refresh_feed(cache, url):
+            retry_at = source_retry_at(db, source_id)
+            if retry_at is not None and clock() < retry_at:
                 unavailable_feeds.append(source_id)
+            elif refresh_feed(cache, url):
+                record_fetch_success(db, source_id, clock())
+            else:
+                unavailable_feeds.append(source_id)
+                record_fetch_failure(
+                    db,
+                    source_id,
+                    kind="rss",
+                    error="Feed refresh failed.",
+                    retry_at=clock() + _RETRY_DELAY,
+                )
+
             for publication in cached_publications(cache, source_id=source_id, url=url):
                 received += save_publication(db, publication)
 
     return CycleResult(received, tuple(unavailable_feeds))
+
+
+def operator_status(data_dir: Path = Path(".local")) -> list[SourceHealth]:
+    database = data_dir / "gleanerd.sqlite3"
+    if not database.exists():
+        return []
+    with closing(open_database(database)) as db:
+        return source_health(db)
+
+
+def _print_status() -> None:
+    statuses = operator_status()
+    print(f"Pending publications: {sum(item.pending for item in statuses)}")
+    for item in statuses:
+        last_fetch = (
+            item.last_successful_fetch.isoformat(timespec="seconds")
+            if item.last_successful_fetch
+            else "never"
+        )
+        line = f"{item.id} ({item.kind}): pending {item.pending}, last successful fetch {last_fetch}"
+        if item.error:
+            line += f", {item.error}"
+        if item.retry_at:
+            line += f" Next retry {item.retry_at.isoformat(timespec='seconds')}."
+        print(line)
 
 
 async def listen_telegram(config: Config, *, data_dir: Path = Path(".local")) -> None:
@@ -59,16 +128,32 @@ async def listen_telegram(config: Config, *, data_dir: Path = Path(".local")) ->
         return
     outputs = config.export_channels.union(config.destinations.values())
     async with open_user_client(data_dir / "telegram.session") as client:
-        channels = await resolve_channels(client, inputs, outputs)
-        if not channels:
-            return
         with closing(open_database(data_dir / "gleanerd.sqlite3")) as db:
-            for source_id, channel in channels.items():
-                save_source(db, Source(source_id, "telegram", str(channel.id)))
-            register_updates(client, channels, lambda item: save_publication(db, item))
-            for source_id, channel in channels.items():
-                await reconcile_history(client, db, source_id, channel)
-            await client.run_until_disconnected()
+            claimed_channels: set[int] = set()
+            async with asyncio.TaskGroup() as tasks:
+                recoveries = [
+                    tasks.create_task(
+                        watch_channel(
+                            client,
+                            db,
+                            source_id,
+                            reference,
+                            outputs,
+                            claimed_channels,
+                            _RETRY_DELAY,
+                        )
+                    )
+                    for source_id, reference in inputs.items()
+                ]
+                try:
+                    disconnected_cleanly = await wait_for_disconnect(client)
+                finally:
+                    for recovery in recoveries:
+                        recovery.cancel()
+            if not disconnected_cleanly:
+                raise TelegramSourceError(
+                    "The Telegram listener lost its connection. Restart it to recover history."
+                )
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -76,15 +161,22 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--config", required=True, type=Path, help="Path to a TOML file."
     )
-    parser.add_argument(
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
         "--listen-telegram",
         action="store_true",
         help="Listen for Telegram posts and edits.",
+    )
+    mode.add_argument(
+        "--status", action="store_true", help="Show source health and pending counts."
     )
     args = parser.parse_args(argv)
 
     try:
         config = load_config(args.config)
+        if args.status:
+            _print_status()
+            return 0
         if args.listen_telegram:
             asyncio.run(listen_telegram(config))
             return 0
@@ -95,7 +187,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     print(f"Received {result.received} items.")
     for source_id in result.unavailable_feeds:
         print(
-            f"Feed '{source_id}' could not be refreshed. Imported available cached items.",
+            f"Feed '{source_id}' is unavailable. Imported available cached items. See --status.",
             file=sys.stderr,
         )
     return int(bool(result.unavailable_feeds))

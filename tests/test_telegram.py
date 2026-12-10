@@ -173,6 +173,7 @@ def test_cli_listener_registers_new_messages_and_edits(tmp_path, monkeypatch):
             return []
 
         async def run_until_disconnected(self):
+            await asyncio.sleep(0)
             assert type(handlers[0][1]) is events.NewMessage
             assert type(handlers[1][1]) is events.MessageEdited
             for (handler, _), body in zip(
