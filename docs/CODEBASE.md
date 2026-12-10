@@ -48,6 +48,14 @@ uses no proxy or redirect. Disabled and unknown sources do not enter inference.
 An unavailable endpoint or invalid output leaves stored pending work ready
 for retry.
 
+Pending batches are assigned to stories when inference is enabled. Exact
+repeats attach their source without opening another story update. A material
+update or correction adds an eligible version with its contributing
+publication and a bounded excerpt. The model sees authorized current excerpts
+and previously shown facts. Uncertain decisions and distinct opinions become
+separate stories. A failed comparison leaves its publication pending while
+other groups can proceed.
+
 ## Topic channels and languages
 
 The owner creates private Telegram channels, grants the export bot posting access, and maps each enabled topic key to a Telegram destination in local configuration. Validate that mapping before export. Send each story to its primary topic only. Secondary tags remain available for classification.

@@ -15,6 +15,8 @@ from gleanerd.config import (
     rss_sources,
     telegram_sources,
 )
+from gleanerd.model import configured_model
+from gleanerd.processing.pipeline import process_batch
 from gleanerd.processing.repeats import group_exact_copies
 from gleanerd.sources.rss import cached_publications, open_feed_cache, refresh_feed
 from gleanerd.sources.telegram import (
@@ -45,6 +47,8 @@ class CycleResult:
     received: int
     unavailable_feeds: tuple[str, ...] = ()
     exact_repeats: int = 0
+    processed: int = 0
+    deferred: int = 0
 
 
 def _utc_now() -> datetime:
@@ -72,6 +76,13 @@ def run_cycle(
         result = replace(result, exact_repeats=len(pending) - len(groups))
         if process_pending is not None:
             process_pending(db)
+        elif client := configured_model(config):
+            processed = process_batch(
+                db, config, client, now=clock(), limit=_PENDING_BATCH
+            )
+            result = replace(
+                result, processed=processed.processed, deferred=processed.deferred
+            )
     return result
 
 
@@ -194,6 +205,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     print(f"Received {result.received} items.")
     if result.exact_repeats:
         print(f"Found {result.exact_repeats} exact repeats in the pending batch.")
+    if result.processed or result.deferred:
+        print(f"Processed {result.processed} publications. Deferred {result.deferred}.")
     for source_id in result.unavailable_feeds:
         print(
             f"Feed '{source_id}' is unavailable. Imported available cached items. See --status.",

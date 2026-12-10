@@ -1,6 +1,6 @@
 import json
 import os
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from ipaddress import ip_address
@@ -24,7 +24,8 @@ correction or conflicting claim, opinion for a distinct interpretation, unrelate
 for a separate event, and uncertain when the evidence is insufficient.
 Return only a JSON object with decision, story_id and publication_ids.
 For repeat, update or correction, use a supplied story_id and both publication
-IDs. Otherwise use null for story_id and only the incoming publication ID.
+IDs (list each ID once). Current contains the latest material excerpt.
+Shown excerpts are already presented facts. Otherwise use null for story_id and only the incoming publication ID.
 Preserve amounts, negation, attribution and uncertainty."""
 
 
@@ -146,10 +147,31 @@ class ModelClient:
         )
 
     def compare(
-        self, incoming: ModelSource, candidates: Mapping[str, ModelSource]
+        self,
+        incoming: ModelSource,
+        candidates: Mapping[str, ModelSource],
+        *,
+        shown: Mapping[str, Sequence[ModelSource]] | None = None,
+        current: Mapping[str, ModelSource] | None = None,
     ) -> ModelDecision:
         if len(candidates) > MAX_CANDIDATES:
             raise ValueError("Too many model comparison candidates.")
+        shown = shown or {}
+        current = current or {}
+        if current.keys() - candidates.keys():
+            raise ValueError("Invalid current facts for model comparison.")
+        if any(not self.allows(source.permission) for source in current.values()):
+            raise ModelPolicyError("The configured model cannot process this source.")
+        if any(
+            key not in candidates or len(sources) > 3 for key, sources in shown.items()
+        ):
+            raise ValueError("Invalid history for model comparison.")
+        if any(
+            not self.allows(source.permission)
+            for sources in shown.values()
+            for source in sources
+        ):
+            raise ModelPolicyError("The configured model cannot process this source.")
         if not self.allows(incoming.permission) or any(
             not self.allows(source.permission) for source in candidates.values()
         ):
@@ -157,7 +179,14 @@ class ModelClient:
         data = {
             "incoming": _source_payload(incoming),
             "candidates": [
-                {"story_id": key, **_source_payload(source)}
+                {
+                    "story_id": key,
+                    **_source_payload(source),
+                    "shown": [_source_payload(entry) for entry in shown.get(key, ())],
+                    "current": _source_payload(current[key])
+                    if key in current
+                    else None,
+                }
                 for key, source in candidates.items()
             ],
         }
@@ -238,7 +267,7 @@ def _parse_decision(
                 label in _LINKED_LABELS
                 and isinstance(story_id, str)
                 and story_id in candidates
-                and len(ids) == 2
+                and len(ids) == len(set(ids))
                 and set(ids) == {incoming_id, candidates[story_id].id}
             ):
                 return ModelDecision(label, story_id, tuple(ids))

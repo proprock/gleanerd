@@ -16,6 +16,17 @@ CREATE TABLE IF NOT EXISTS fetch_failures (
     retry_at TEXT NOT NULL
 )
 """
+_STORY_UPDATES = """
+CREATE TABLE IF NOT EXISTS story_updates (
+    story_id TEXT NOT NULL REFERENCES stories(id),
+    number INTEGER NOT NULL,
+    publication_id INTEGER NOT NULL REFERENCES publications(id),
+    excerpt TEXT NOT NULL,
+    contribution TEXT NOT NULL,
+    shown_at TEXT,
+    PRIMARY KEY (story_id, number)
+)
+"""
 _SCHEMA = f"""
 BEGIN IMMEDIATE;
 
@@ -77,7 +88,8 @@ CREATE TABLE IF NOT EXISTS deliveries (
 );
 
 {_FETCH_FAILURES};
-PRAGMA user_version = 3;
+{_STORY_UPDATES};
+PRAGMA user_version = 4;
 COMMIT;
 """
 
@@ -118,6 +130,80 @@ class Story:
     update_number: int
 
 
+@dataclass(frozen=True)
+class StoryUpdate:
+    story_id: str
+    number: int
+    publication_id: int
+    excerpt: str
+    contribution: str
+    source_id: str
+
+
+def _story_updates(rows: Iterable[sqlite3.Row]) -> list[StoryUpdate]:
+    return [
+        StoryUpdate(
+            row["story_id"],
+            row["number"],
+            row["publication_id"],
+            row["excerpt"],
+            row["contribution"],
+            row["source_id"],
+        )
+        for row in rows
+    ]
+
+
+def eligible_story_updates(db: sqlite3.Connection) -> list[StoryUpdate]:
+    return _story_updates(
+        db.execute(
+            """
+        SELECT story_updates.*, publications.source_id
+        FROM story_updates JOIN publications ON publications.id = publication_id
+        WHERE shown_at IS NULL ORDER BY story_updates.rowid
+        """
+        )
+    )
+
+
+def shown_story_updates(
+    db: sqlite3.Connection, story_id: str, *, limit: int
+) -> list[StoryUpdate]:
+    return _story_updates(
+        db.execute(
+            """
+        SELECT story_updates.*, publications.source_id
+        FROM story_updates JOIN publications ON publications.id = publication_id
+        WHERE story_id = ? AND shown_at IS NOT NULL ORDER BY number DESC LIMIT ?
+        """,
+            (story_id, limit),
+        )
+    )
+
+
+def latest_story_update(db: sqlite3.Connection, story_id: str) -> StoryUpdate | None:
+    updates = _story_updates(
+        db.execute(
+            """
+        SELECT story_updates.*, publications.source_id
+        FROM story_updates JOIN publications ON publications.id = publication_id
+        WHERE story_id = ? ORDER BY number DESC LIMIT 1
+        """,
+            (story_id,),
+        )
+    )
+    return updates[0] if updates else None
+
+
+def mark_story_update_shown(
+    db: sqlite3.Connection, story_id: str, number: int, *, shown_at: datetime
+) -> None:
+    db.execute(
+        "UPDATE story_updates SET shown_at = ? WHERE story_id = ? AND number = ? AND shown_at IS NULL",
+        (_as_utc(shown_at), story_id, number),
+    )
+
+
 def open_database(path: Path) -> sqlite3.Connection:
     """Open or initialize the application database; the caller closes it."""
     db = sqlite3.connect(path, autocommit=True)
@@ -127,7 +213,7 @@ def open_database(path: Path) -> sqlite3.Connection:
         version = db.execute("PRAGMA user_version").fetchone()[0]
         if version == 0:
             db.executescript(_SCHEMA)
-        elif version in {1, 2}:
+        elif version in {1, 2, 3}:
             with _write_transaction(db):
                 current = db.execute("PRAGMA user_version").fetchone()[0]
                 if current == 1:
@@ -136,8 +222,10 @@ def open_database(path: Path) -> sqlite3.Connection:
                     )
                 if current in {1, 2}:
                     db.execute(_FETCH_FAILURES)
-                    db.execute("PRAGMA user_version = 3")
-        elif version != 3:
+                if current in {1, 2, 3}:
+                    db.execute(_STORY_UPDATES)
+                    db.execute("PRAGMA user_version = 4")
+        elif version != 4:
             raise sqlite3.DatabaseError(
                 f"Unsupported database schema version {version}. "
                 "Use a compatible version of gleanerd."
@@ -329,6 +417,36 @@ def _publication(row: sqlite3.Row) -> Publication:
     )
 
 
+def get_publication(
+    db: sqlite3.Connection, publication_id: int
+) -> PendingPublication | None:
+    row = db.execute(
+        "SELECT * FROM publications WHERE id = ?", (publication_id,)
+    ).fetchone()
+    if row is None:
+        return None
+    return PendingPublication(row["id"], row["revision"], _publication(row))
+
+
+def story_for_publication(db: sqlite3.Connection, publication_id: int) -> Story | None:
+    row = db.execute(
+        """
+        SELECT stories.* FROM stories JOIN story_sources ON story_sources.story_id = stories.id
+        WHERE story_sources.publication_id = ?
+        """,
+        (publication_id,),
+    ).fetchone()
+    if row is None:
+        return None
+    return Story(
+        row["id"],
+        row["description"],
+        row["topic"],
+        row["relevance"],
+        row["update_number"],
+    )
+
+
 def recent_story_publications(
     db: sqlite3.Connection, *, since: datetime
 ) -> Iterator[tuple[Story, PendingPublication]]:
@@ -360,9 +478,17 @@ def save_processing_result(
     story: Story,
     *,
     contribution: str,
+    record_update: bool = False,
+    expected_story_update: int | None = None,
 ) -> bool:
     """Commit a computed result, returning False if its pending revision changed."""
     with _write_transaction(db):
+        if expected_story_update is not None:
+            current = db.execute(
+                "SELECT update_number FROM stories WHERE id = ?", (story.id,)
+            ).fetchone()
+            if current is None or current["update_number"] != expected_story_update:
+                return False
         processed = db.execute(
             """
             UPDATE publications SET processing_state = 'processed'
@@ -400,6 +526,20 @@ def save_processing_result(
             """,
             (item.id, story.id, contribution),
         )
+        if record_update:
+            db.execute(
+                """
+                INSERT INTO story_updates (story_id, number, publication_id, excerpt, contribution)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (
+                    story.id,
+                    story.update_number,
+                    item.id,
+                    story.description,
+                    contribution,
+                ),
+            )
     return True
 
 
