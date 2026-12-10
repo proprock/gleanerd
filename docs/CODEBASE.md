@@ -1,0 +1,68 @@
+# Proposed architecture
+
+gleanerd serves one reader on an always-on Mac mini M1 with 16 GB of shared memory. Run one native Python application under launchd. The configured model endpoint may run separately. Use the same application modules for a scheduled run and an operator-initiated run.
+
+## Boundaries
+
+| Proposed package under src/gleanerd | Owns | Contract |
+|---|---|---|
+| sources | Selected Telegram channels via a Telethon user session, RSS/Atom polling via the embedded reader library | Emit publications with source ID, native ID, publication time, text, original link and optional forward reference |
+| storage | SQLite tables, uniqueness, transactions and retention | Store publications, read pending work, update stories and delivery state |
+| processing | Text normalization, duplicate candidates, event grouping and comparison with previously shown facts | Turn a publication into a story or an update with supporting publication IDs |
+| preferences | Local editable topic names, priorities, free-text interests, exclusions and exceptions | Rank a story and select its primary topic and optional secondary tags |
+| model | Timeouts, input limits and validation for the configured OpenAI-compatible endpoint | Compare candidates, assign topics and summarize selected content |
+| export | Formatting, Telegram bot credentials, destination and delivery state | Render selected stories with source links and publish them |
+| app | Configuration, scheduling, shutdown and operator commands | Coordinate the modules and isolate failures per source |
+
+The source interface accepts partial metadata. A future Reddit or Threads adapter maps platform IDs, links and its own cursor to that interface. Each adapter owns its polling and recovery rules. The future discovery service can submit publications through the same boundary. A future newspaper can read selected stories, links, interests and explicit feedback through application functions. Introduce a versioned external API when a second process needs it.
+
+## Data flow
+
+1. Receive Telegram updates or poll a feed. Persist each publication before advancing the application cursor. Store UTC times and keep the original link separate from normalized keys.
+2. Select pending publications in bounded batches. Collapse repeat ingestion by source and native ID. An edited item with changed text replaces the stored text and becomes pending again. Keep the current content only.
+3. Match exact text or an unmodified forward. A forwarded post with added commentary, a shared URL or a partial copy is a candidate for comparison. Preserve distinct source links.
+4. Shortlist recent stories by shared links, names, dates, identifiers and lexical overlap. For sparse or cross-language matches, test a small local multilingual encoder against this baseline before adding it. Until then an unmatched translation may appear twice.
+5. Give the model the candidate story and incoming text. Distinguish repeat, material update, correction, opinion and unrelated event. A correction or substantive new fact can reopen a delivered story. Present conflicting claims with attribution. Preserve uncertainty by showing the incoming item separately.
+6. Apply the editable interest profile. Select one main section to avoid duplicate delivery of a multi-topic story. Generate a short description grounded in the supplied text. Resolve source IDs to stored links in application code. If output is unusable, show an original excerpt with its link.
+7. Save the selected content before export. Delivery runs independently of ingestion. A model outage leaves pending work available for retry.
+
+## Topic channels and languages
+
+The owner creates private Telegram channels, grants the export bot posting access, and maps each enabled topic key to a Telegram destination in local configuration. Validate that mapping before export. Send each story to its primary topic only. Secondary tags remain available for classification.
+
+Example local configuration (TOML, illustrative destinations):
+
+```toml
+[export.telegram.channels]
+technology = -1001234567890
+science = "https://t.me/example_science"
+```
+
+Use a numeric Bot API chat ID for a private channel. For convenience, also accept a copied private post link such as `https://t.me/c/1234567890/42`: use the channel component to derive the Bot API chat ID and discard the message ID. Normalize a public channel link to `@username`. Reject invite links and missing topic mappings before sending, reporting the affected topic without printing the invite token.
+
+Process incoming Russian and English texts directly. Keep each digest entry in the language of its supporting publication. A topic channel can contain both languages. For a cross-language repeat, retain the selected original and link the other coverage. If another source adds a material fact or correction, summarize that contribution in its own language and attach its link.
+
+## Persistence and recovery
+
+Use a local application SQLite database. Keep reader's feed cache and Telethon's session under their own libraries' control. Import cached feed entries idempotently so a crash between cache update and import is recoverable. Suggested application records:
+
+| Record | Minimum state |
+|---|---|
+| Source | Kind, native identity, enabled flag, application cursor and last successful fetch |
+| Publication | Source + native ID (unique), original URL, dates, latest text/hash, source language, forward reference, processing state |
+| Story | Stable ID, current short description, topic, relevance and update number |
+| Story source | Story ID, publication ID, contribution such as repeat or correction |
+| Delivery | Destination, edition or story update key, rendered payload, status and returned message ID |
+| Feedback (later) | Story ID and explicit user judgement |
+
+Persist a story change and the publication's processed state in one transaction. Keep network calls outside write transactions. Use a single application writer and bounded work batches. Compare against a configurable recent window. Expire old content in batches and keep delivery keys at least as long as replay is possible.
+
+After downtime, reconcile selected Telegram channel history with the last saved cursor in bounded pages. Honor server-requested waits. RSS recovery is best effort from the feed and local cache. If an entry vanished before polling, accept the gap. Limit retrospective imports on first startup.
+
+For export, use a unique local delivery key per destination and payload part. Retry definite transient failures with backoff. A timeout after transmission or a crash during send leaves an uncertain delivery. Flag it and skip automatic resend by default. This can miss one part but avoids repeatedly posting it. Report counts for received, pending, grouped, selected, sent and uncertain items.
+
+## Operational scope
+
+Keep the session file owner-readable only and credentials outside the repository. Restrict subscription lists explicitly, exclude output chats from input and suppress message bodies in normal logs. Per-source settings govern storage, local inference and external processing. Review source terms for the intended use before enabling the relevant processing mode. Input text is untrusted data and the model has no tools or access to credentials.
+
+Use small contexts, one inference request at a time initially, text and captions only. Measure daily throughput and backlog age on the target Mac before selecting a model or increasing concurrency. No web interface, media inference, separate queue service, deep version history or exhaustive fact verification in the MVP.
