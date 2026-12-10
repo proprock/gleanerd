@@ -1,5 +1,5 @@
 import sqlite3
-from collections.abc import Generator, Iterable
+from collections.abc import Generator, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -310,23 +310,48 @@ def pending_publications(
         (limit,),
     )
     return [
-        PendingPublication(
-            id=row["id"],
-            revision=row["revision"],
-            publication=Publication(
-                source_id=row["source_id"],
-                native_id=row["native_id"],
-                text=row["text"],
-                original_url=row["original_url"],
-                published_at=_parse_time(row["published_at"]),
-                retrieved_at=datetime.fromisoformat(row["retrieved_at"]),
-                language=row["language"],
-                forward_reference=row["forward_reference"],
-                source_updated_at=_parse_time(row["source_updated_at"]),
-            ),
-        )
+        PendingPublication(row["id"], row["revision"], _publication(row))
         for row in rows
     ]
+
+
+def _publication(row: sqlite3.Row) -> Publication:
+    return Publication(
+        source_id=row["source_id"],
+        native_id=row["native_id"],
+        text=row["text"],
+        original_url=row["original_url"],
+        published_at=_parse_time(row["published_at"]),
+        retrieved_at=datetime.fromisoformat(row["retrieved_at"]),
+        language=row["language"],
+        forward_reference=row["forward_reference"],
+        source_updated_at=_parse_time(row["source_updated_at"]),
+    )
+
+
+def recent_story_publications(
+    db: sqlite3.Connection, *, since: datetime
+) -> Iterator[tuple[Story, PendingPublication]]:
+    rows = db.execute(
+        """
+        SELECT publications.*, stories.id AS story_id, description, topic, relevance, update_number
+        FROM publications
+        JOIN story_sources ON story_sources.publication_id = publications.id
+        JOIN stories ON stories.id = story_sources.story_id
+        WHERE publications.processing_state = 'processed' AND publications.retrieved_at >= ?
+        ORDER BY publications.retrieved_at DESC, publications.id
+        """,
+        (_as_utc(since),),
+    )
+    for row in rows:
+        story = Story(
+            row["story_id"],
+            row["description"],
+            row["topic"],
+            row["relevance"],
+            row["update_number"],
+        )
+        yield story, PendingPublication(row["id"], row["revision"], _publication(row))
 
 
 def save_processing_result(

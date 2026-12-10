@@ -32,6 +32,12 @@ when their stored text has the same key. Changes to numbers, units, negation
 or commentary leave separate inputs for comparison. Each member keeps its
 own publication ID, original text and source link.
 
+Candidate retrieval reads processed stories with recent supporting publications.
+The lookback is measured from when the application retrieved the publication.
+`processing.lookback_hours` sets the window and `processing.candidate_limit`
+caps the shortlist. A match carries the shared links, names, dates, identifiers
+and words as evidence. Retrieving a candidate leaves the publication pending.
+
 ## Topic channels and languages
 
 The owner creates private Telegram channels, grants the export bot posting access, and maps each enabled topic key to a Telegram destination in local configuration. Validate that mapping before export. Send each story to its primary topic only. Secondary tags remain available for classification.

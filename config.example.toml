@@ -23,6 +23,10 @@ include = ["Operating system releases", "Astronomy research"]
 exclude = ["Product advertising"]
 exceptions = ["Include pricing changes even in product announcements"]
 
+[processing]
+lookback_hours = 168
+candidate_limit = 5
+
 [model]
 endpoint = "http://127.0.0.1:8080/v1"
 

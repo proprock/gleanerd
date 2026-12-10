@@ -22,6 +22,22 @@ class ConfigError(ValueError):
 
 
 @dataclass(frozen=True)
+class ComparisonSettings:
+    lookback_hours: int = 168
+    candidate_limit: int = 5
+
+    def __post_init__(self) -> None:
+        if type(self.lookback_hours) is not int or not 1 <= self.lookback_hours <= 8760:
+            raise ConfigError(
+                "processing.lookback_hours must be an integer from 1 to 8760."
+            )
+        if type(self.candidate_limit) is not int or not 1 <= self.candidate_limit <= 20:
+            raise ConfigError(
+                "processing.candidate_limit must be an integer from 1 to 20."
+            )
+
+
+@dataclass(frozen=True)
 class Config:
     sources: dict[str, object] = field(default_factory=dict)
     topics: dict[str, object] = field(default_factory=dict)
@@ -29,6 +45,7 @@ class Config:
     model: dict[str, object] = field(default_factory=dict)
     destinations: dict[str, Destination] = field(default_factory=dict)
     export_channels: frozenset[Destination] = frozenset()
+    comparison: ComparisonSettings = field(default_factory=ComparisonSettings)
 
 
 def load_config(path: Path) -> Config:
@@ -67,6 +84,13 @@ def load_config(path: Path) -> Config:
     if channels.keys() - topics.keys():
         raise ConfigError("Telegram destinations must refer to configured topic keys.")
 
+    processing = _table(data, "processing")
+    defaults = ComparisonSettings()
+    lookback = processing.get("lookback_hours", defaults.lookback_hours)
+    limit = processing.get("candidate_limit", defaults.candidate_limit)
+    if type(lookback) is not int or type(limit) is not int:
+        raise ConfigError("Processing lookback and candidate limit must be integers.")
+
     return Config(
         sources=_table(data, "sources"),
         topics=topics,
@@ -74,6 +98,7 @@ def load_config(path: Path) -> Config:
         model=_table(data, "model"),
         destinations=destinations,
         export_channels=frozenset(export_channels),
+        comparison=ComparisonSettings(lookback, limit),
     )
 
 
