@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom" xml:lang="ru">
+  <title>Синтетическая лента</title>
+  <id>urn:example:atom</id>
+  <updated>2020-03-15T10:00:00Z</updated>
+  <entry>
+    <id>urn:example:atom:42</id>
+    <title>Новый обзор</title>
+    <published>2020-03-14T11:00:00+01:00</published>
+    <updated>2020-03-15T10:00:00Z</updated>
+    <link rel="alternate" href="https://atom.example.org/posts/42"/>
+    <content type="text">Опубликован новый обзор.</content>
+  </entry>
+</feed>

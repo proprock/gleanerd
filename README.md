@@ -11,8 +11,9 @@ The design targets one user, Python with uv, local SQLite storage, embedded sour
 
 ## Run locally
 
-Use Python 3.15 and uv 0.13.10 through 0.13.x. From a fresh checkout with those tools
-installed, run an empty cycle without network access:
+Use Python 3.15 and uv 0.13.10 through 0.13.x. From a fresh checkout, install
+the locked runtime dependencies with `uv sync --locked --no-dev`. Then run an
+empty cycle without network access:
 
 ```sh
 config=$(mktemp)
@@ -32,6 +33,12 @@ needs a destination in `export.telegram.channels`. Use a numeric Bot API
 channel ID, a private `https://t.me/c/<channel>/<post>` link, or a public
 `https://t.me/<username>` link. Invite links are rejected. The CLI validates
 the configuration locally before running the cycle.
+
+To poll RSS or Atom, enable a `kind = "rss"` source and set its feed URL.
+Run the command from the project directory. Application data goes to
+`.local/gleanerd.sqlite3`, and reader owns `.local/feeds.sqlite3`. If a
+publisher is unavailable, the cycle imports any items already cached and
+reports the source key on standard error.
 
 Run the development checks with:
 

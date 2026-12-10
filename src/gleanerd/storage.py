@@ -4,6 +4,8 @@ from datetime import UTC, datetime
 from hashlib import sha256
 from pathlib import Path
 
+from gleanerd.publications import Publication
+
 _SCHEMA = """
 BEGIN IMMEDIATE;
 
@@ -79,18 +81,6 @@ class Source:
 
 
 @dataclass(frozen=True)
-class Publication:
-    source_id: str
-    native_id: str
-    text: str
-    retrieved_at: datetime
-    original_url: str | None = None
-    published_at: datetime | None = None
-    language: str | None = None
-    forward_reference: str | None = None
-
-
-@dataclass(frozen=True)
 class PendingPublication:
     id: int
     revision: int
@@ -152,9 +142,9 @@ def save_source(db: sqlite3.Connection, source: Source) -> None:
         )
 
 
-def save_publication(db: sqlite3.Connection, publication: Publication) -> None:
-    """Store an incoming item, preserving state on same-text replays."""
-    db.execute(
+def save_publication(db: sqlite3.Connection, publication: Publication) -> bool:
+    """Store an incoming item and report whether it is new or changed."""
+    written = db.execute(
         """
         INSERT INTO publications (
             source_id, native_id, original_url, published_at, retrieved_at,
@@ -183,7 +173,8 @@ def save_publication(db: sqlite3.Connection, publication: Publication) -> None:
             publication.language,
             publication.forward_reference,
         ),
-    )
+    ).rowcount
+    return written == 1
 
 
 def pending_publications(

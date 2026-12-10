@@ -55,6 +55,13 @@ Use a local application SQLite database. Keep reader's feed cache and Telethon's
 | Delivery | Destination, edition or story update key, rendered payload, status and returned message ID |
 | Feedback (later) | Story ID and explicit user judgement |
 
+The RSS adapter refreshes each enabled feed through reader and then streams
+its cached entries into the application database, even after a failed refresh.
+The shared `gleanerd.publications.Publication` record keeps the feed entry ID,
+original link, publisher-supplied publication time, and reader's retrieval
+time. A missing publication date stays unknown. Replaying a cached entry
+does not count as a newly received item unless its text changed.
+
 The first storage schema lives in `gleanerd.storage`. Register each source
 before saving its publications. A source key is bound to its original kind and
 native identity. A source and native item ID identify a single row. Replaying the same text preserves the stored row and its processing

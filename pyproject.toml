@@ -8,7 +8,9 @@ version = "0.1.0"
 description = "Personal news daemon"
 readme = "README.md"
 requires-python = ">=3.15,<3.16"
-dependencies = []
+dependencies = [
+    "reader>=3.28",
+]
 
 [project.scripts]
 gleanerd = "gleanerd.app:main"

@@ -2,10 +2,11 @@ import re
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import urlsplit
 
 type Destination = int | str
 
-_TOPIC_KEY = re.compile(r"[A-Za-z0-9_-]+")
+_CONFIG_KEY = re.compile(r"[A-Za-z0-9_-]+")
 _CHANNEL_ID_OFFSET = 1_000_000_000_000
 _MAX_CHANNEL_ID = 997_852_516_352
 _PRIVATE_POST = re.compile(
@@ -43,7 +44,7 @@ def load_config(path: Path) -> Config:
     destinations = {}
 
     for topic in topics:
-        if not _TOPIC_KEY.fullmatch(topic):
+        if not _CONFIG_KEY.fullmatch(topic):
             raise ConfigError(
                 "Topic keys must use letters, digits, underscores or hyphens."
             )
@@ -68,6 +69,40 @@ def load_config(path: Path) -> Config:
         model=_table(data, "model"),
         destinations=destinations,
     )
+
+
+def rss_sources(config: Config) -> dict[str, str]:
+    feeds = {}
+    for source_id in config.sources:
+        if not _CONFIG_KEY.fullmatch(source_id):
+            raise ConfigError(
+                "Source keys must use letters, digits, underscores or hyphens."
+            )
+        settings = _table(config.sources, source_id)
+        if settings.get("kind") != "rss":
+            continue
+        enabled = settings.get("enabled", True)
+        if not isinstance(enabled, bool):
+            raise ConfigError(
+                f"Source '{source_id}' requires a boolean enabled setting."
+            )
+        if not enabled:
+            continue
+        url = settings.get("url")
+        if not isinstance(url, str) or not _is_http_url(url):
+            raise ConfigError(
+                f"Source '{source_id}' requires an HTTP or HTTPS feed URL."
+            )
+        feeds[source_id] = url
+    return feeds
+
+
+def _is_http_url(value: str) -> bool:
+    try:
+        url = urlsplit(value)
+        return url.scheme in {"http", "https"} and bool(url.hostname)
+    except ValueError:
+        return False
 
 
 def _table(data: dict[str, object], key: str) -> dict[str, object]:
