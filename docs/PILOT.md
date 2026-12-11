@@ -270,3 +270,30 @@ preview matched the owner's dedicated test channel. Telegram confirmed the
 bot's posting permission and accepted one synthetic part through the export
 pipeline. Repeating that export sent zero additional messages. Scheduled
 delivery was disabled throughout the check.
+
+## Outage rehearsal
+
+The rehearsal ran the application with two synthetic RSS feeds served on
+loopback, a temporary feed cache and a temporary application database. It
+used the pilot's Ollama model and did not connect to Telegram.
+
+- One feed returned HTTP 503. The other feed continued to ingest and process
+  a revised item. Operator status preserved the failed feed's last successful
+  refresh and reported a five-minute retry. After the simulated retry deadline,
+  a successful refresh cleared the error.
+- During that recovery cycle, the model endpoint pointed to a loopback port
+  with no listener. Ingestion saved the revised item and left it pending.
+  With the configured model endpoint restored, the next cycle processed that
+  item without importing it again. The pending count returned to zero, the
+  database held the expected three unique publications, and the integrity
+  check passed.
+- Captured rehearsal logs and status output did not contain the synthetic RSS
+  URL token or article body marker. A point-in-time scan of pilot application
+  logs and the official Ollama server log found none of the checked
+  credentials, encoded session keys or 64-byte prefixes of stored publication
+  bodies. The scan does not check arbitrary excerpts.
+
+The listener and five-minute cycle are active for the two existing pilot
+sources. Daily-volume observation is in progress with scheduled delivery
+disabled. The retention rehearsal remains open until the retention policy is
+selected and implemented.
