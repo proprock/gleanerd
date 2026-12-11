@@ -63,11 +63,13 @@ from gleanerd.storage import (
     pending_publications,
     record_fetch_failure,
     record_fetch_success,
+    reopen_ignored_publications,
     save_publication,
     save_source,
     selected_story_updates,
     source_health,
     source_retry_at,
+    story_publications,
 )
 
 _RETRY_DELAY = timedelta(minutes=5)
@@ -128,6 +130,8 @@ def run_cycle(
             result = replace(
                 result, processed=processed.processed, deferred=processed.deferred
             )
+        elif reopened := reopen_ignored_publications(db, {}):
+            count("early_criteria", reopened=reopened)
         with measure("profile_selection"):
             saved = select_stories(db, config, client=client, limit=_PENDING_BATCH)
         count("profile_selection", saved=saved)
@@ -185,13 +189,25 @@ def _pending_parts(db: Connection, config: Config, draft_key: str) -> list[Diges
     client = configured_model(config)
     profile = selection_profile_key(config, client)
     routes = sorted(config.destinations.items())
-    draft_profile = sha256(
-        json.dumps([profile, routes], separators=(",", ":")).encode()
-    ).hexdigest()
-    eligible = {
+    ordered = [
         (topic, update.story_id, update.number)
         for topic, update in selected_story_updates(db, profile, limit=_PENDING_BATCH)
-    }
+    ]
+    draft_scope: list[object] = [profile, routes]
+    if config.criteria_mode == "apply":
+        # A late highlight can change eligibility, priority, or the attribution links.
+        links = {
+            story: [
+                (item.id, item.revision, kind)
+                for item, kind in story_publications(db, story)
+            ]
+            for story in dict.fromkeys(story for _, story, _ in ordered)
+        }
+        draft_scope.extend((ordered, links))
+    draft_profile = sha256(
+        json.dumps(draft_scope, separators=(",", ":")).encode()
+    ).hexdigest()
+    eligible = set(ordered)
     cached = read_draft(db, draft_key, draft_profile)
     if cached:
         if all(

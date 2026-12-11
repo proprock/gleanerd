@@ -23,6 +23,7 @@ def _stored_story(db, key, text, *, fetched_at=None, url=None):
     (pending,) = pending_publications(db, limit=1)
     story = Story(key, text, "technology", 1.0, 1)
     assert save_processing_result(db, pending, story, contribution="original")
+    return story
 
 
 def test_release_id_shortlists_related_story_while_company_only_stays_separate(
@@ -171,3 +172,75 @@ def test_new_identifier_keeps_candidate_with_shared_event_details(tmp_path):
         matches = find_candidates(db, incoming, now=_NOW, settings=ComparisonSettings())
 
     assert [match.story.id for match in matches] == ["release"]
+
+
+def test_distinct_notice_ids_do_not_match_through_an_unnumbered_retelling(tmp_path):
+    from gleanerd.config import ComparisonSettings
+    from gleanerd.processing.candidates import find_candidates
+
+    original = "Brookmere announced release JT-410 for Juniper Track on 2026-11-18."
+    retelling = "Brookmere's Juniper Track software update helps trail crews export routes offline."
+    different = (
+        "Brookmere announced software update JR-530 for Juniper Radio on 2026-11-18. "
+        "It lets trail crews relay messages between radios."
+    )
+    now = _NOW
+    with closing(open_database(tmp_path / "stories.sqlite3")) as db:
+        save_source(db, Source("source", "rss", "https://news.example.org/feed.xml"))
+        story = _stored_story(db, "track", original)
+        save_publication(db, Publication("source", "retelling", retelling, now))
+        (item,) = pending_publications(db, limit=1)
+        assert save_processing_result(db, item, story, contribution="repeat")
+        incoming = Publication("source", "radio", different, now)
+
+        assert (
+            find_candidates(db, incoming, now=now, settings=ComparisonSettings()) == []
+        )
+
+
+def test_generic_shared_wording_does_not_override_distinct_notice_ids(tmp_path):
+    from gleanerd.config import ComparisonSettings
+    from gleanerd.processing.candidates import find_candidates
+
+    original = (
+        "Lumenvale released orbit recorder update ORB-214. "
+        "The software update makes offline playback available on 12 models."
+    )
+    different = (
+        "Brookmere announced navigation update JT-410. "
+        "The software update makes offline route export available on eight models."
+    )
+    with closing(open_database(tmp_path / "stories.sqlite3")) as db:
+        save_source(db, Source("source", "rss", "https://news.example.org/feed.xml"))
+        _stored_story(db, "orbit", original)
+        incoming = Publication("source", "navigation", different, _NOW)
+
+        assert (
+            find_candidates(db, incoming, now=_NOW, settings=ComparisonSettings()) == []
+        )
+
+
+def test_shared_bulletin_link_keeps_a_correction_with_another_notice_id(tmp_path):
+    from gleanerd.config import ComparisonSettings
+    from gleanerd.processing.candidates import find_candidates
+
+    bulletin = "https://brookmere.example.org/bulletins/juniper"
+    with closing(open_database(tmp_path / "stories.sqlite3")) as db:
+        save_source(db, Source("source", "rss", "https://news.example.org/feed.xml"))
+        _stored_story(
+            db,
+            "release",
+            "Brookmere announced release JT-410 for Juniper Track.",
+            url=bulletin,
+        )
+        incoming = Publication(
+            "source",
+            "correction",
+            f"Обновление JX-410: исправление к бюллетеню {bulletin}",
+            _NOW,
+        )
+        (candidate,) = find_candidates(
+            db, incoming, now=_NOW, settings=ComparisonSettings()
+        )
+
+    assert candidate.story.id == "release"

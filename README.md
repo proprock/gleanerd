@@ -62,6 +62,26 @@ own settings. A channel present in multiple folders is ingested once and
 keeps the most restrictive configured processing permission. Restart the
 listener after changing folder membership in Telegram.
 
+Name reusable classification prompts in `[criteria]`. A folder or source
+can bind criteria by name in its `highlight` and `ignore` lists. If a
+channel belongs to multiple folders, inherited criteria are combined and a
+highlight wins when two folders give the same criterion different actions.
+The source can assign a different action or remove an inherited criterion
+in its `disable` list. When configuring an existing folder channel
+explicitly, use its current source key to preserve the cursor. Restart the
+listener after adding criteria to a folder so it records the membership of
+explicit channels too. Criteria do not change source processing permissions.
+
+Set `criteria_mode = "observe"` in `[processing]` to record proposed
+decisions alongside the ordinary output. The default `off` adds no criteria
+requests. Set `criteria_mode = "apply"` to apply the decisions. A highlight
+raises the story's delivery priority when it can be routed to an enabled
+topic. A confirmed ignore can suppress a standalone new item. Exact-copy
+links, edits and potential updates to retained stories still proceed.
+Suppressed publications stay stored and can be reconsidered after a rule
+or model change. The processing log reports aggregate decision counts
+and timing.
+
 Set `TELEGRAM_API_ID` and `TELEGRAM_API_HASH` in the environment. Place an
 existing signed-in user session at `.local/telegram.session` with permissions
 `0600`. Then run:

@@ -9,11 +9,20 @@ kind = "telegram"
 channel = "example_input"
 enabled = false
 processing = "local"
+# Remove an inherited binding for this channel.
+# disable = ["commercial_promotion"]
+
+# Use named prompts to describe topics that should be highlighted or ignored.
+# [criteria]
+# priority_open_weight_models = "The news concerns a language model with open weights."
+# commercial_promotion = "The publication is primarily a commercial promotion."
 
 # Use the exact title of a Telegram folder in the signed-in user account.
 # [telegram.folders.news]
 # title = "News"
 # processing = "local"
+# highlight = ["priority_open_weight_models"]
+# ignore = ["commercial_promotion"]
 
 [topics.technology]
 enabled = true
@@ -31,6 +40,8 @@ exclude = ["advertising"]
 exceptions = ["pricing change", "pricing changes"]
 
 [processing]
+# Set to "observe" for measurements or "apply" to enable source criteria.
+# criteria_mode = "off"
 lookback_hours = 168
 candidate_limit = 5
 

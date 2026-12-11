@@ -235,3 +235,129 @@ def test_folder_title_must_identify_exactly_one_filter(tmp_path, match_count):
         pytest.raises(TelegramSourceError, match="exactly one matching folder title"),
     ):
         asyncio.run(discover_folder_sources(cast(TelegramClient, client), config, db))
+
+
+def test_folder_criteria_merge_before_explicit_source_overrides(tmp_path):
+    from gleanerd.sources.telegram_folders import (
+        apply_folder_sources,
+        discover_folder_sources,
+        save_folder_sources,
+    )
+
+    config = _config(
+        tmp_path,
+        """
+        [criteria]
+        shared = "The article announces a new release."
+        drop = "The article describes a trial period."
+        initial = "The article promotes a newsletter."
+        later = "The article announces a compatibility fix."
+        explicit = "The article describes a migration."
+
+        [telegram.folders.first]
+        title = "First"
+        processing = "external"
+        highlight = ["shared", "drop"]
+        ignore = ["initial"]
+
+        [telegram.folders.second]
+        title = "Second"
+        processing = "local"
+        highlight = ["later"]
+        ignore = ["shared"]
+
+        [sources.explicit]
+        kind = "telegram"
+        channel = "explicit_channel"
+        processing = "external"
+        highlight = ["explicit"]
+        ignore = ["shared"]
+        disable = ["drop"]
+        """,
+    )
+    folders = [
+        DialogFilter(
+            number,
+            TextWithEntities(title, []),
+            [],
+            [InputPeerChannel(1001, 1), InputPeerChannel(1002, 1)],
+            [],
+        )
+        for number, title in [(8, "First"), (9, "Second")]
+    ]
+    client = _FolderClient(
+        folders,
+        [_channel(1001, "explicit_channel"), _channel(1002, "folder_input")],
+    )
+    with closing(open_database(tmp_path / "pilot.sqlite3")) as db:
+        groups = asyncio.run(
+            discover_folder_sources(cast(TelegramClient, client), config, db)
+        )
+
+    assert config.criteria["shared"] == "The article announces a new release."
+    assert all(
+        group == {"explicit": -1000000001001, "telegram-1002": -1000000001002}
+        for group in groups.values()
+    )
+    save_folder_sources(config, tmp_path, groups)
+    effective = apply_folder_sources(config, tmp_path)
+    assert telegram_sources(effective) == {
+        "explicit": "@explicit_channel",
+        "telegram-1002": -1000000001002,
+    }
+    assert source_processing(effective, "explicit") == "external"
+    assert source_processing(effective, "telegram-1002") == "local"
+    assert effective.source_criteria == {
+        "explicit": {
+            "explicit": "highlight",
+            "initial": "ignore",
+            "later": "highlight",
+            "shared": "ignore",
+        },
+        "telegram-1002": {
+            "drop": "highlight",
+            "initial": "ignore",
+            "later": "highlight",
+            "shared": "highlight",
+        },
+    }
+
+
+@pytest.mark.parametrize(
+    "scope",
+    [
+        '[sources.explicit]\nkind = "telegram"\nchannel = "explicit_channel"\n',
+        '[telegram.folders.first]\ntitle = "First"\n',
+    ],
+)
+def test_unknown_criterion_is_rejected_at_config_load(tmp_path, scope):
+    from gleanerd.config import ConfigError
+
+    with pytest.raises(ConfigError, match="undefined") as failure:
+        _config(
+            tmp_path,
+            '[criteria]\nknown = "Private prompt text"\n'
+            + scope
+            + 'highlight = ["undefined"]\n',
+        )
+
+    assert "Private prompt text" not in str(failure.value)
+
+
+def test_source_criterion_cannot_have_two_overrides(tmp_path):
+    from gleanerd.config import ConfigError
+
+    with pytest.raises(ConfigError):
+        _config(
+            tmp_path,
+            """
+            [criteria]
+            known = "The article describes a migration."
+
+            [sources.explicit]
+            kind = "telegram"
+            channel = "explicit_channel"
+            ignore = ["known"]
+            disable = ["known"]
+            """,
+        )

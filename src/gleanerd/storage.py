@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from hashlib import sha256
 from pathlib import Path
+from typing import Literal
 
 from gleanerd.publications import Publication
 
@@ -82,6 +83,16 @@ CREATE TABLE IF NOT EXISTS delivery_updates (
     FOREIGN KEY (destination, delivery_key) REFERENCES deliveries(destination, delivery_key)
 )
 """
+_PUBLICATION_CRITERIA = """
+CREATE TABLE IF NOT EXISTS publication_criteria (
+    publication_id INTEGER PRIMARY KEY REFERENCES publications(id) ON DELETE CASCADE,
+    revision INTEGER NOT NULL,
+    rules_key TEXT NOT NULL,
+    decision TEXT NOT NULL CHECK (decision IN ('highlight', 'ignore', 'normal', 'uncertain')),
+    matched TEXT NOT NULL,
+    suppressed INTEGER NOT NULL DEFAULT 0 CHECK (suppressed IN (0, 1))
+)
+"""
 _EDITION_DRAFTS = """
 CREATE TABLE IF NOT EXISTS edition_drafts (
     edition_key TEXT PRIMARY KEY NOT NULL,
@@ -149,7 +160,8 @@ CREATE INDEX IF NOT EXISTS story_sources_story ON story_sources (story_id);
 {_STORY_SELECTIONS};
 {_EDITION_DRAFTS};
 {_STORY_FEEDBACK};
-PRAGMA user_version = 9;
+{_PUBLICATION_CRITERIA};
+PRAGMA user_version = 11;
 COMMIT;
 """
 
@@ -179,6 +191,12 @@ class PendingPublication:
     id: int
     revision: int
     publication: Publication
+
+
+@dataclass(frozen=True)
+class CriterionEvaluation:
+    decision: Literal["highlight", "ignore", "normal", "uncertain"]
+    matched: tuple[str, ...]
 
 
 @dataclass(frozen=True)
@@ -334,7 +352,7 @@ def selected_story_updates(
               WHERE delivery_updates.story_id = story_updates.story_id
                 AND delivery_updates.number = story_updates.number
           )
-        ORDER BY story_updates.rowid LIMIT ?
+        ORDER BY (stories.relevance > 1) DESC, story_updates.rowid LIMIT ?
         """,
         (profile_key, limit),
     )
@@ -353,15 +371,16 @@ def selected_story_updates(
 
 
 def story_publications(
-    db: sqlite3.Connection, story_id: str
+    db: sqlite3.Connection, story_id: str, *, processed_only: bool = False
 ) -> Iterator[tuple[PendingPublication, str]]:
     rows = db.execute(
         """
         SELECT publications.*, story_sources.contribution FROM publications
         JOIN story_sources ON story_sources.publication_id = publications.id
-        WHERE story_id = ? ORDER BY publications.id
+        WHERE story_id = ? AND (NOT ? OR processing_state = 'processed')
+        ORDER BY publications.id
         """,
-        (story_id,),
+        (story_id, processed_only),
     )
     for row in rows:
         yield (
@@ -417,7 +436,7 @@ def open_database(path: Path) -> sqlite3.Connection:
         version = db.execute("PRAGMA user_version").fetchone()[0]
         if version == 0:
             db.executescript(_SCHEMA)
-        elif 1 <= version <= 8:
+        elif 1 <= version <= 10:
             with write_transaction(db):
                 current = db.execute("PRAGMA user_version").fetchone()[0]
                 if current == 1:
@@ -453,8 +472,16 @@ def open_database(path: Path) -> sqlite3.Connection:
                     db.execute(_EDITION_DRAFTS)
                 if 1 <= current <= 8:
                     db.execute(_STORY_FEEDBACK)
-                    db.execute("PRAGMA user_version = 9")
-        elif version != 9:
+                if 1 <= current <= 9:
+                    db.execute(_PUBLICATION_CRITERIA)
+                elif current == 10:
+                    db.execute(
+                        "ALTER TABLE publication_criteria ADD COLUMN suppressed "
+                        "INTEGER NOT NULL DEFAULT 0 CHECK (suppressed IN (0, 1))"
+                    )
+                if 1 <= current <= 10:
+                    db.execute("PRAGMA user_version = 11")
+        elif version != 11:
             raise sqlite3.DatabaseError(
                 f"Unsupported database schema version {version}. "
                 "Use a compatible version of gleanerd."
@@ -723,6 +750,132 @@ def get_publication(
     if row is None:
         return None
     return PendingPublication(row["id"], row["revision"], _publication(row))
+
+
+def read_criterion_evaluation(
+    db: sqlite3.Connection, item: PendingPublication, rules_key: str
+) -> CriterionEvaluation | None:
+    row = db.execute(
+        """
+        SELECT evaluation.decision, evaluation.matched
+        FROM publication_criteria AS evaluation
+        JOIN publications AS publication ON publication.id = evaluation.publication_id
+        WHERE evaluation.publication_id = ? AND evaluation.revision = ?
+          AND evaluation.revision = publication.revision AND evaluation.rules_key = ?
+        """,
+        (item.id, item.revision, rules_key),
+    ).fetchone()
+    if row is None:
+        return None
+    return CriterionEvaluation(row["decision"], tuple(json.loads(row["matched"])))
+
+
+def save_criterion_evaluation(
+    db: sqlite3.Connection,
+    item: PendingPublication,
+    rules_key: str,
+    evaluation: CriterionEvaluation,
+) -> None:
+    db.execute(
+        """
+        INSERT INTO publication_criteria (publication_id, revision, rules_key, decision, matched)
+        SELECT id, revision, ?, ?, ? FROM publications WHERE id = ? AND revision = ?
+        ON CONFLICT (publication_id) DO UPDATE SET
+            revision = excluded.revision,
+            rules_key = excluded.rules_key,
+            decision = excluded.decision,
+            matched = excluded.matched,
+            suppressed = 0
+        WHERE publication_criteria.revision <> excluded.revision
+           OR publication_criteria.rules_key <> excluded.rules_key
+        """,
+        (
+            rules_key,
+            evaluation.decision,
+            json.dumps(evaluation.matched),
+            item.id,
+            item.revision,
+        ),
+    )
+
+
+def suppress_ignored_publications(
+    db: sqlite3.Connection, items: Iterable[PendingPublication]
+) -> bool:
+    with write_transaction(db):
+        rows = [(item.id, item.revision) for item in items]
+        for row in rows:
+            if not db.execute(
+                """
+                SELECT 1 FROM publication_criteria AS evaluation
+                JOIN publications AS publication ON publication.id = evaluation.publication_id
+                WHERE publication.id = ? AND publication.revision = ?
+                  AND evaluation.revision = publication.revision
+                  AND evaluation.decision = 'ignore'
+                  AND publication.processing_state = 'pending'
+                  AND NOT EXISTS (
+                      SELECT 1 FROM story_sources WHERE publication_id = publication.id
+                  )
+                """,
+                row,
+            ).fetchone():
+                return False
+        db.executemany(
+            "UPDATE publications SET processing_state = 'processed' WHERE id = ? AND revision = ?",
+            rows,
+        )
+        db.executemany(
+            "UPDATE publication_criteria SET suppressed = 1 WHERE publication_id = ? AND revision = ?",
+            rows,
+        )
+    return True
+
+
+def reopen_ignored_publications(
+    db: sqlite3.Connection, active_rules: dict[str, str]
+) -> int:
+    stale = [
+        (row["id"], row["revision"], row["rules_key"])
+        for row in db.execute(
+            """
+            SELECT publication.id, publication.revision, publication.source_id, evaluation.rules_key
+            FROM publication_criteria AS evaluation
+            JOIN publications AS publication ON publication.id = evaluation.publication_id
+            WHERE evaluation.suppressed = 1 AND evaluation.revision = publication.revision
+              AND publication.processing_state = 'processed'
+            """
+        )
+        if row["rules_key"] != active_rules.get(row["source_id"])
+    ]
+    if not stale:
+        return 0
+    reopened = 0
+    with write_transaction(db):
+        for publication_id, revision, rules_key in stale:
+            changed = db.execute(
+                """
+                UPDATE publications SET processing_state = 'pending', processing_attempts = 0
+                WHERE id = ? AND revision = ? AND processing_state = 'processed'
+                  AND EXISTS (
+                      SELECT 1 FROM publication_criteria AS evaluation
+                      WHERE evaluation.publication_id = publications.id
+                        AND evaluation.revision = publications.revision
+                        AND evaluation.rules_key = ? AND evaluation.suppressed = 1
+                  )
+                """,
+                (publication_id, revision, rules_key),
+            ).rowcount
+            if changed:
+                db.execute(
+                    "UPDATE publication_criteria SET suppressed = 0 WHERE publication_id = ?",
+                    (publication_id,),
+                )
+                reopened += 1
+    return reopened
+
+
+def invalidate_story_selection(db: sqlite3.Connection, story_id: str) -> None:
+    db.execute("DELETE FROM story_selections WHERE story_id = ?", (story_id,))
 
 
 def story_for_publication(db: sqlite3.Connection, publication_id: int) -> Story | None:

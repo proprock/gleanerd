@@ -7,6 +7,7 @@ from sqlite3 import Connection
 from gleanerd.config import Config, ConfigError, source_processing
 from gleanerd.metrics import count
 from gleanerd.model import ModelClient, ModelError, ModelSource, observe_model
+from gleanerd.processing.criteria import active_criteria_keys, story_has_highlight
 from gleanerd.storage import (
     StorySelection,
     defer_story_selection,
@@ -78,13 +79,17 @@ def match_profile_rule(text: str, rules: tuple[str, ...]) -> str | None:
 
 
 def _local_selection(
-    story_id: str, text: str, profile: InterestProfile
+    story_id: str,
+    text: str,
+    profile: InterestProfile,
+    *,
+    highlighted: bool = False,
 ) -> tuple[StorySelection, bool]:
     body = f" {normalize_phrase(text)} "
     exception = match_profile_rule(body, profile.exceptions)
     exclusion = match_profile_rule(body, profile.exclude)
     inclusion = match_profile_rule(body, profile.include)
-    if exclusion and not exception:
+    if exclusion and not exception and not highlighted:
         return StorySelection(
             story_id, None, (), 0.0, f"Excluded by '{exclusion}'."
         ), False
@@ -96,7 +101,7 @@ def _local_selection(
         return StorySelection(
             story_id, None, (), 0.0, "No enabled topic matched."
         ), True
-    if profile.include and not inclusion and not exception:
+    if profile.include and not inclusion and not exception and not highlighted:
         return StorySelection(
             story_id, None, (), 0.0, "No inclusion rule matched."
         ), True
@@ -120,6 +125,8 @@ def _selection_key(
         "inference": semantic_model,
         "permissions": privacy,
     }
+    if client and (criteria_keys := active_criteria_keys(config, client)):
+        state["source_criteria"] = criteria_keys
     return sha256(
         json.dumps(state, ensure_ascii=False, sort_keys=True).encode()
     ).hexdigest()
@@ -143,7 +150,16 @@ def select_stories(
     for story_id, number, excerpt in stories_for_selection(
         db, profile_key, limit=limit
     ):
-        selection, needs_model = _local_selection(story_id, excerpt, profile)
+        highlighted = (
+            config.criteria_mode == "apply"
+            and bool(config.source_criteria)
+            and client is not None
+            and client.settings.local
+            and story_has_highlight(db, config, client, story_id)
+        )
+        selection, needs_model = _local_selection(
+            story_id, excerpt, profile, highlighted=highlighted
+        )
         if (
             client
             and client.settings.local
@@ -157,7 +173,9 @@ def select_stories(
                 with observe_model("model_selection"):
                     result = client.select(
                         ModelSource(update.publication_id, excerpt, permission),
-                        profile_data,
+                        asdict(InterestProfile((), (), (), profile.topics))
+                        if highlighted
+                        else profile_data,
                         tuple(rule.key for rule in profile.topics),
                     )
             except ModelError:
@@ -174,6 +192,14 @@ def select_stories(
                         result.relevance,
                         result.reason,
                     )
+        if highlighted and selection.primary_topic:
+            selection = StorySelection(
+                story_id,
+                selection.primary_topic,
+                selection.secondary_tags,
+                2.0,
+                "Matched a source highlight criterion.",
+            )
         saved += save_story_selection(
             db, selection, number=number, profile_key=profile_key
         )

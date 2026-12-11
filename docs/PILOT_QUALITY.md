@@ -1,10 +1,11 @@
 # Pilot grouping and filtering evaluation
 
-The [synthetic corpus](../tests/fixtures/pilot_quality.json) contains 18
-publications across nine events, including seven repeats, five cross-language
-pairs, two corrections and two advertisements. The titles, links and article
+The initial [synthetic corpus](../tests/fixtures/pilot_quality.json) consisted
+of 18 publications across nine events, including seven repeats, five
+cross-language pairs, two corrections and two advertisements. The titles, links and article
 bodies are fictitious. Phase 1 establishes what the reader would already have
-seen. Phase 2 introduces both corrections and the pricing exception.
+seen. Phase 2 introduces both corrections and the pricing exception. The
+later notice-grouping cases occupy phases 3 through 5.
 
 Replay the corpus against the configured loopback model:
 
@@ -248,3 +249,102 @@ differences in selection and excerpt generation occurred with the same
 inputs and code at those stages. The two replays give no reliable estimate
 of production throughput or memory savings. Server RSS was sampled once
 per second and is separate from accelerator memory usage.
+
+## Pilot notice grouping
+
+On the M1, the baseline (`e3ca61a`) and the notice-grouping change replayed
+the same 25 labeled publications in the same order, against the same local
+model and comparison settings. Each run started with an empty SQLite
+database. The seven added cases cover two retellings of a release, two
+similar announcements, a later withdrawal and a numerical correction.
+
+| Outcome | Baseline | Notice grouping |
+| --- | ---: | ---: |
+| Previewed entries | 14 | 15 |
+| Stories combining distinct labeled events | 1 | 0 |
+| Separately previewed repeats | 2 | 1 |
+| Important corrections missing from preview | 0 | 0 |
+| Expected original announcements missing from preview | 2 | 0 |
+| Publications left pending | 0 | 0 |
+
+In the baseline, generic shared language shortlisted the orbit recorder
+story for the navigation release. The comparison merged them and also
+claimed the withdrawal corrected the earlier announcement. With the change,
+the navigation release and its two retellings produced one initial entry
+with three links. The other releases appeared separately. The withdrawal
+appeared as an update and the changed model count appeared as a correction.
+The remaining separate repeat is the known cross-language nebula case,
+whose correct story was absent from the lexical shortlist.
+
+A separate read-only pilot replay verified three versions of one engine
+announcement with no confirmed upstream metadata, yielding one preview
+entry with all three observed links. Six publications about Astra 6.3
+were present in the recovered 20:00–20:30 CET window. Four used the
+order `6.3 Astra` and two used `Astra 6.3`. Replaying all six in
+publication order yielded one story and one preview entry with all six
+source links. The model labeled the three retellings and the later
+bulletin as repeats. The last publication was an exact forward of that
+bulletin. The replays used temporary databases and sent no messages.
+
+## Stream baseline
+
+Use the same 30-publication fixture and model settings for later comparisons:
+
+```sh
+./.venv/bin/python scripts/evaluate-pilot.py --mode pipeline   --output .local/stream-baseline.json
+```
+
+The replay starts with an empty SQLite database, processes items in fixture
+order, and records the model, comparison window, shortlist limit and timeout.
+It emits labeled expectations, observed links and routes, and counts of
+selection candidates from earlier replay phases. Use pipeline mode in a
+fresh process to compare peak Python RSS. The commands do no live ingestion
+or delivery.
+
+On the M1, the final baseline took 91.85 seconds. It processed all 30
+publications and left zero pending. The 12 comparison, 3 selection and 18
+excerpt calls produced 18 entries across technology, science and transport.
+No story from an earlier phase was considered for selection at a later
+checkpoint. Peak Python RSS was 35.4 MiB. The server and its descendants
+peaked at 1,127 MiB RSS, sampled once per second across 89 samples. That
+server RSS figure is separate from accelerator memory usage.
+
+The transport example had one entry for the original and its plain forward,
+and a separate correction. The future ignore match was visible at baseline.
+The expected future highlight match was excluded in the final baseline, but
+the earlier comparable run emitted it. L21 tracks the difference. Compare
+early-filtering effects against the fixed labels and observed baseline
+because ordinary semantic selection can vary between otherwise matched runs.
+
+## Criteria observation
+
+Replay the stream baseline with `--observe-criteria` to record proposed
+decisions while running ordinary selection. In the 30-item replay, two
+criteria calls took 3.08 seconds combined. One ignore matched, one highlight
+matched, and the proposed exclusion agreed with its label. The ignored
+case had no comparison candidate, so it would not save a comparison call.
+The run took 95.37 seconds and left no publications pending. Ordinary
+selection again varied on the highlighted transport case as tracked in
+L21. The evaluator's recorded match did not determine preview eligibility.
+
+Offline overlap tests verify that equal text with identical bindings
+shares a request, a different binding uses its own request, and a
+highlighted copy prevents a proposed group skip without removing any links.
+
+## Applied criteria
+
+Use `--mode pipeline --apply-criteria` on the same fixture to apply Phase 1
+decisions. On the M1 the 30-item run took 89.88 seconds and left no pending
+publications. The two criteria calls took 2.65 seconds combined. One
+standalone ignore was suppressed and one highlight was routed to transport.
+The plain forward and the later schedule correction retained their labeled
+links. No expected entry was missing and no labeled exclusion reached
+preview. The known cross-language repeat still appeared separately.
+
+The replay made 12 comparison calls, unchanged from observation and the
+baseline. It made two semantic selection calls and 18 excerpt calls. The
+ignored example had no comparison candidate, so the criteria saved no
+comparison call on this fixture. These single runs include variation in
+model latency and ordinary selection and are not a production speed estimate.
+Offline tests use a fake Telegram sender and cover delivery, priority,
+source attribution, preserved corrections and reprocessing after rule removal.

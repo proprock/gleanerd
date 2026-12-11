@@ -1,5 +1,9 @@
 {
   "topics": {
+    "transport": {
+      "priority": 1,
+      "terms": ["transit service", "пригородный маршрут"]
+    },
     "technology": {
       "priority": 2,
       "terms": [
@@ -20,6 +24,7 @@
   },
   "interests": {
     "include": [
+      "transit service", "пригородный маршрут",
       "software update", "обновление программы",
       "sensor network", "сеть датчиков",
       "engineering lab", "инженерная лаборатория",
@@ -210,6 +215,181 @@
       "phase": 2,
       "text": "Рекламное объявление: в городе Rillford пройдёт презентация коллекционных плакатов «Ветровая турбина». Первые посетители получат открытку.",
       "link": "https://localwire.example.org/pilot/rillford-ad-ru"
+    },
+    {
+      "id": "l9-juniper-track-en",
+      "event": "l9-juniper-track",
+      "language": "en",
+      "role": "original",
+      "selected": true,
+      "phase": 3,
+      "text": "Brookmere announced software update JT-410 for Juniper Track on 2026-11-18. The update makes offline route export available on eight handheld navigation models. Trail crews can save their routes before leaving an area with coverage.",
+      "link": "https://brookmere.example.org/pilot/juniper-track"
+    },
+    {
+      "id": "l9-juniper-track-ru",
+      "event": "l9-juniper-track",
+      "language": "ru",
+      "role": "repeat",
+      "selected": true,
+      "phase": 3,
+      "text": "Восемь моделей портативных навигаторов теперь сохраняют маршруты без сети. Обновление программы JT-410 для Juniper Track компания Brookmere представила 18.11.2026. Сотрудники на маршруте могут сохранить его до выхода из зоны покрытия.",
+      "link": "https://pathdesk.example.org/pilot/juniper-track-ru"
+    },
+    {
+      "id": "l9-juniper-track-retelling",
+      "event": "l9-juniper-track",
+      "language": "en",
+      "role": "repeat",
+      "selected": true,
+      "phase": 3,
+      "text": "Trail crews can export Juniper Track routes offline on eight handheld navigation models. Brookmere announced the feature in software update JT-410 on 2026-11-18. Crews can save their routes before leaving an area with coverage.",
+      "link": "https://trailfeed.example.org/pilot/juniper-track-en"
+    },
+    {
+      "id": "l9-juniper-desk-en",
+      "event": "l9-juniper-desk",
+      "language": "en",
+      "role": "original",
+      "selected": true,
+      "phase": 3,
+      "text": "In a separate release on 2026-11-18, Brookmere announced software update JD-620 for Juniper Desk, its desktop route planner. The update adds batch printing for route maps on office printers. JD-620 applies only to Juniper Desk.",
+      "link": "https://brookmere.example.org/pilot/juniper-desk"
+    },
+    {
+      "id": "l9-juniper-radio-en",
+      "event": "l9-juniper-radio",
+      "language": "en",
+      "role": "original",
+      "selected": true,
+      "phase": 3,
+      "text": "Brookmere issued a separate software update JR-530 for Juniper Radio on 2026-11-18. This radio firmware lets trail crews relay short text messages between two radios. It applies only to Juniper Radio.",
+      "link": "https://brookmere.example.org/pilot/juniper-radio"
+    },
+    {
+      "id": "l9-juniper-track-update",
+      "event": "l9-juniper-track",
+      "language": "en",
+      "role": "update",
+      "selected": true,
+      "phase": 4,
+      "text": "The Brookmere JT-410 software update for Juniper Track has now been temporarily withdrawn. Brookmere discovered that offline route export could corrupt saved routes and said distribution would resume after a repair.",
+      "link": "https://brookmere.example.org/pilot/juniper-track-withdrawal"
+    },
+    {
+      "id": "l9-juniper-track-correction",
+      "event": "l9-juniper-track",
+      "language": "en",
+      "role": "correction",
+      "selected": true,
+      "phase": 5,
+      "text": "Brookmere corrected the original Juniper Track JT-410 software update notice: offline route export was supported on six handheld navigation models, not the eight originally reported. The notice did not lift the temporary withdrawal.",
+      "link": "https://brookmere.example.org/pilot/juniper-track-correction"
+    },
+    {
+      "id": "l10-marchline-original",
+      "event": "l10-marchline",
+      "language": "en",
+      "role": "original",
+      "selected": true,
+      "phase": 6,
+      "text": "Marchline opened a weekend transit service to West Jetty. The first train departs at 08:15.",
+      "link": "https://t.me/c/710001/11",
+      "source": "710001"
+    },
+    {
+      "id": "l10-marchline-forward",
+      "event": "l10-marchline",
+      "language": "en",
+      "role": "repeat",
+      "selected": true,
+      "phase": 6,
+      "text": "Marchline opened a weekend transit service to West Jetty. The first train departs at 08:15.",
+      "link": "https://t.me/c/710002/65",
+      "source": "710002",
+      "forward_reference": "https://t.me/c/710001/11"
+    },
+    {
+      "id": "l10-sorrel-ignore",
+      "event": "l10-sorrel",
+      "language": "ru",
+      "role": "original",
+      "selected": true,
+      "phase": 6,
+      "text": "В Сорреле открыли пригородный маршрут для посетителей ежегодной ярмарки декоративных карт. Маршрут работает только в день ярмарки.",
+      "link": "https://t.me/c/710003/17",
+      "source": "710003"
+    },
+    {
+      "id": "l10-seaway-highlight",
+      "event": "l10-seaway",
+      "language": "ru",
+      "role": "original",
+      "selected": false,
+      "phase": 6,
+      "text": "Спонсорское рекламное объявление. Новый пригородный маршрут Прибрежной линии впервые обслуживает станцию местного аэропорта.",
+      "link": "https://t.me/c/710004/29",
+      "source": "710004"
+    },
+    {
+      "id": "l10-marchline-correction",
+      "event": "l10-marchline",
+      "language": "en",
+      "role": "correction",
+      "selected": true,
+      "phase": 7,
+      "text": "Marchline corrected the schedule for its weekend transit service to West Jetty. The first train departs at 08:45 instead of 08:15.",
+      "link": "https://t.me/c/710001/12",
+      "source": "710001"
     }
-  ]
+  ],
+  "criteria": {
+    "fair_only_route": "The transit service runs only for visitors to a decorative map fair.",
+    "airport_transit": "A transit route begins serving a passenger airport station."
+  },
+  "source_criteria": {
+    "710003": {"fair_only_route": "ignore"},
+    "710004": {"airport_transit": "highlight"}
+  },
+  "stream_expectations": {
+    "l10-marchline-original": {
+      "criteria_matches": [],
+      "baseline_topic": "transport",
+      "filtered_topic": "transport",
+      "source_links": [
+        "https://t.me/c/710001/11",
+        "https://t.me/c/710002/65"
+      ]
+    },
+    "l10-sorrel-ignore": {
+      "criteria_matches": [
+        "ignore"
+      ],
+      "baseline_topic": "transport",
+      "filtered_topic": null,
+      "source_links": [
+        "https://t.me/c/710003/17"
+      ]
+    },
+    "l10-seaway-highlight": {
+      "criteria_matches": [
+        "highlight"
+      ],
+      "baseline_topic": null,
+      "filtered_topic": "transport",
+      "source_links": [
+        "https://t.me/c/710004/29"
+      ]
+    },
+    "l10-marchline-correction": {
+      "criteria_matches": [],
+      "baseline_topic": "transport",
+      "filtered_topic": "transport",
+      "source_links": [
+        "https://t.me/c/710001/12",
+        "https://t.me/c/710001/11",
+        "https://t.me/c/710002/65"
+      ]
+    }
+  }
 }
