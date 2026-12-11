@@ -33,7 +33,7 @@ class _Endpoint:
 def test_model_validates_and_sends_only_bounded_publication_data(tmp_path):
     from gleanerd.model import ModelClient, ModelSettings, ModelSource
 
-    result = {"decision": "repeat", "story_id": "story1", "publication_ids": [1, 2]}
+    result = {"decision": "repeat", "story_id": "S1", "publication_ids": [1, 2]}
     endpoint = _Endpoint(json.dumps(result))
     client = ModelClient(
         ModelSettings("http://127.0.0.1:8080/v1", "test-model"), opener=endpoint
@@ -50,6 +50,7 @@ def test_model_validates_and_sends_only_bounded_publication_data(tmp_path):
     assert timeout == 20
     content = json.loads(json.loads(request.data)["messages"][1]["content"])
     assert 0 < len(content["incoming"]["text"]) <= 3000
+    assert content["candidates"][0]["story_id"] == "S1"
 
 
 @pytest.mark.parametrize(
@@ -58,8 +59,8 @@ def test_model_validates_and_sends_only_bounded_publication_data(tmp_path):
         "not JSON",
         '{"decision":"invented","story_id":null,"publication_ids":[1]}',
         '{"decision":"repeat","story_id":"invented","publication_ids":[1,2]}',
-        '{"decision":"repeat","story_id":"story1","publication_ids":[1,999]}',
-        '{"decision":"repeat","story_id":"story1","publication_ids":[1]}',
+        '{"decision":"repeat","story_id":"S1","publication_ids":[1,999]}',
+        '{"decision":"repeat","story_id":"S1","publication_ids":[1]}',
     ],
 )
 def test_malformed_model_decisions_are_rejected(reply):
@@ -137,3 +138,22 @@ def test_valid_topic_selection_keeps_result_when_reason_is_too_long():
 
     assert selection.primary_topic == "science"
     assert 0 < len(selection.reason) <= 300 and selection.reason.endswith("…")
+
+
+def test_comparison_resolves_candidate_alias_to_stored_story():
+    from gleanerd.model import ModelClient, ModelSettings, ModelSource
+
+    result = {"decision": "correction", "story_id": "S2", "publication_ids": [1, 3]}
+    endpoint = _Endpoint(json.dumps(result))
+    client = ModelClient(
+        ModelSettings("http://127.0.0.1:8080/v1", "test-model"), opener=endpoint
+    )
+    decision = client.compare(
+        ModelSource(1, "Incoming", "local"),
+        {
+            "ba917a2107c8405992131b91fb687300": ModelSource(2, "Unrelated", "local"),
+            "c1fd780342934df2979ff43c699a9b13": ModelSource(3, "Evidence", "local"),
+        },
+    )
+    assert decision.story_id == "c1fd780342934df2979ff43c699a9b13"
+    assert decision.publication_ids == (1, 3)

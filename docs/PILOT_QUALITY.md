@@ -124,3 +124,82 @@ story comparison and excerpt generation.
 Keep lexical-only retrieval in the pilot. One additional hit on five pairs
 does not justify the unrelated candidates and a second model in routine use.
 The planned encoder comparison is tracked in [TODO.md](../TODO.md).
+
+### Encoder comparison on M1
+
+A dedicated Ollama 0.40.21 instance used a temporary model store with a
+2,048-token context and one parallel request. Both encoders used the same
+shortlist limit of five, at most two semantic additions and a cosine cutoff of
+0.55. EmbeddingGemma used its sentence-similarity prefix. Qwen3 Embedding Q8
+encoded both sides as plain text for symmetric comparison.
+
+```sh
+./.venv/bin/python scripts/evaluate-retrieval.py --config config.example.toml --port 11435 --encoder embeddinggemma:300m --output embeddinggemma.json
+./.venv/bin/python scripts/evaluate-retrieval.py --config config.example.toml --port 11435 --encoder qwen3-embedding:0.6b-q8_0 --prefix '' --output qwen3-embedding.json
+```
+
+| Metric | Lexical | EmbeddingGemma | Qwen3 Embedding Q8 |
+| --- | ---: | ---: | ---: |
+| Correct stories in five cross-language shortlists | 4/5 | 5/5 | 5/5 |
+| Correct candidates among all returned candidates | 4/4 | 5/8 | 5/5 |
+| First embedding request for 18 publications | — | 1.158 s | 1.950 s |
+| Next embedding request with model resident | — | 0.370 s | 0.832 s |
+| Model files reported by Ollama | — | 622 MB | 639 MB |
+| GPU memory reported while model loaded | — | 686 MB | 878 MB |
+| Peak summed server and runner process RSS | — | 754 MiB | 913 MiB |
+
+The lexical replay including temporary SQLite setup took 17 ms. Embedding
+request times exclude the SQLite replay. The first request had no resident
+encoder, but the OS file cache was not cleared. Peak RSS was sampled every
+100 ms across both requests per encoder. Process RSS and Ollama's GPU memory
+are separate views of memory on the M1.
+
+Both encoders retrieved the previously missed nebula story. Qwen3 added only
+that candidate in this run. Its warm request was about twice as long, and
+Ollama reported 192 MB more GPU memory while it was loaded. Keep lexical
+retrieval in the running pilot pending a broader labeled sample. The isolated
+model store was removed after the run.
+
+[Qwen3 Embedding model tags](https://ollama.com/library/qwen3-embedding/tags)
+
+## Follow-up replay for grouping and exclusions
+
+The same 18 publications were replayed on the M1 with the same model,
+comparison window, shortlist size and interest profile. Each replay used an
+isolated Ollama instance and a fresh application database. The first run
+captured model decisions against the original implementation. Four otherwise
+well-formed decisions contained transcription errors in 32-character story IDs.
+The model also treated the English software paraphrase as a material update
+and associated the pricing notice with the engineering lab because the two
+shared an actor and location. Both advertisements were sent for semantic
+selection and their replies used publication terms as secondary topic keys.
+The application rejected those replies, leaving neither advertisement with
+a saved reason.
+
+The comparison now gives the model short candidate labels, checks the cited
+publication IDs, and maps each validated label back to its stable story ID.
+The prompt distinguishes a paraphrase from a new fact. For a publication with
+a formal reference, the shortlist requires a shared link, identifier, name and
+date, or enough shared words beyond the names. This separates the pricing
+notice from the lab while preserving strong matches to earlier coverage that
+omits the reference. An explicit exclusion supplies a saved fallback reason
+when the model cannot establish an applicable exception. Valid semantic
+exceptions and exact phrase exceptions can still qualify.
+
+| Metric | Stage 5.2 pipeline | Diagnostic replay | L5 replay |
+| --- | ---: | ---: | ---: |
+| Previewed entries | 10 | 10 | 10 |
+| Important corrections missing from preview | 1 | 1 | 0 |
+| Stories that merged distinct labeled events | 1 | 1 | 0 |
+| Separately previewed repeats | 2 | 2 | 1 |
+| Advertisements with a saved reason for exclusion | 0/2 | 0/2 | 2/2 |
+| Entries with text unsupported by the attributed publication | 0 | 0 | 0 |
+| Publications left pending | 2 | 4 | 0 |
+
+The price report and lab appeared as separate stories, and the Russian price
+report attached to the price story. The software paraphrase did not generate
+a version and both material corrections appeared in the preview. The
+Russian nebula translation still showed separately. It had no matching
+lexical candidate. These are fixture results with a nondeterministic local
+model. The running pilot continues on its existing checkout while the
+week-long workload observation is pending.

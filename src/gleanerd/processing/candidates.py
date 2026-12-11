@@ -74,13 +74,18 @@ class MatchEvidence:
     words: tuple[str, ...] = ()
 
     @property
-    def qualifies(self) -> bool:
-        return bool(
-            self.links
-            or self.identifiers
-            or (self.names and self.dates)
-            or len(self.words) >= 3
+    def has_event_anchor(self) -> bool:
+        return bool(self.links or self.identifiers or (self.names and self.dates))
+
+    def qualifies(self, *, incoming_has_identifier: bool) -> bool:
+        if self.has_event_anchor:
+            return True
+        words = (
+            set(self.words).difference(self.names)
+            if incoming_has_identifier
+            else self.words
         )
+        return len(words) >= 3
 
     @property
     def score(self) -> int:
@@ -161,7 +166,7 @@ def find_candidates(
             identifiers=tuple(sorted(incoming.identifiers & recent.identifiers)),
             words=tuple(sorted(incoming.words & recent.words)),
         )
-        if not evidence.qualifies:
+        if not evidence.qualifies(incoming_has_identifier=bool(incoming.identifiers)):
             continue
         if story.id not in best or evidence.score > best[story.id].evidence.score:
             best[story.id] = StoryCandidate(story, item, evidence)
