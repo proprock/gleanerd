@@ -114,3 +114,26 @@ def test_timeout_leaves_publication_pending_for_retry(tmp_path):
         with pytest.raises(ModelTimeout):
             compare_publication(db, config, client, item, now=now)
         assert pending_publications(db, limit=1) == [item]
+
+
+def test_valid_topic_selection_keeps_result_when_reason_is_too_long():
+    from gleanerd.model import ModelClient, ModelSettings, ModelSource
+
+    reason = "The publication matches the configured interest. " * 12
+    response = {
+        "primary_topic": "science",
+        "secondary_tags": [],
+        "relevance": 1,
+        "reason": reason,
+    }
+    client = ModelClient(
+        ModelSettings("http://127.0.0.1:8080/v1", "fixture"),
+        opener=_Endpoint(json.dumps(response)),
+    )
+
+    selection = client.select(
+        ModelSource(1, "A new telescope.", "local"), {}, ("science",)
+    )
+
+    assert selection.primary_topic == "science"
+    assert 0 < len(selection.reason) <= 300 and selection.reason.endswith("…")
