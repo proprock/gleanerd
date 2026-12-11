@@ -16,7 +16,14 @@ from telethon.tl.types import (
     InputPeerChannel,
 )
 
-from gleanerd.config import Config, ConfigError, Destination, telegram_sources
+from gleanerd.config import (
+    Config,
+    ConfigError,
+    CriterionBinding,
+    Destination,
+    resolve_source_criteria,
+    telegram_sources,
+)
 from gleanerd.sources.telegram import TelegramSourceError, channel_destinations
 from gleanerd.storage import telegram_channel_ids
 
@@ -99,9 +106,9 @@ async def discover_folder_sources(
         channel_id: source_id
         for source_id, channel_id in telegram_channel_ids(db).items()
     }
-    existing: set[Destination] = set(telegram_sources(config).values())
-    existing.update(config.export_channels)
-    existing.update(config.destinations.values())
+    explicit = telegram_sources(config)
+    outputs: set[Destination] = set(config.export_channels)
+    outputs.update(config.destinations.values())
     groups = {}
     for key, settings in config.telegram_folders.items():
         matches = by_title.get(settings.title, [])
@@ -112,10 +119,23 @@ async def discover_folder_sources(
         channels = await _folder_channels(client, matches[0])
         members = {}
         for channel in channels.values():
+            destinations = channel_destinations(channel)
+            if not outputs.isdisjoint(destinations):
+                continue
+            explicit_source = next(
+                (
+                    source
+                    for source, address in explicit.items()
+                    if address in destinations
+                ),
+                None,
+            )
+            if explicit_source is not None:
+                if settings.criteria:
+                    members[explicit_source] = utils.get_peer_id(channel)
+                continue
             source_id = registered.get(str(channel.id), f"telegram-{channel.id}")
-            if source_id not in config.sources and existing.isdisjoint(
-                channel_destinations(channel)
-            ):
+            if source_id not in config.sources:
                 members[source_id] = utils.get_peer_id(channel)
         groups[key] = members
     return groups
@@ -158,6 +178,7 @@ def apply_folder_sources(config: Config, data_dir: Path) -> Config:
         )
 
     sources = {}
+    inherited: dict[str, dict[str, CriterionBinding]] = {}
     for key, folder in config.telegram_folders.items():
         group = state.get(key)
         if not isinstance(group, dict) or group.get("title") != folder.title:
@@ -173,6 +194,11 @@ def apply_folder_sources(config: Config, data_dir: Path) -> Config:
                 raise ConfigError(
                     "Resolved Telegram folder channel IDs must be integers."
                 )
+            if folder.criteria:
+                bindings = inherited.setdefault(source_id, {})
+                for name, action in folder.criteria.items():
+                    if name not in bindings or action == "highlight":
+                        bindings[name] = action
             if (
                 previous is None
                 or _PERMISSION_RANK[folder.processing]
@@ -183,4 +209,8 @@ def apply_folder_sources(config: Config, data_dir: Path) -> Config:
                     "channel": channel,
                     "processing": folder.processing,
                 }
-    return replace(config, sources={**sources, **config.sources})
+    return replace(
+        config,
+        sources={**sources, **config.sources},
+        source_criteria=resolve_source_criteria(inherited, config.criterion_overrides),
+    )

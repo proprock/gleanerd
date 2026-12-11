@@ -10,6 +10,8 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 type Destination = int | str
 type ProcessingPermission = Literal["local", "external", "disabled"]
+type CriterionAction = Literal["highlight", "ignore"]
+type CriterionBinding = CriterionAction | Literal["disable"]
 
 _CONFIG_KEY = re.compile(r"[A-Za-z0-9_-]+")
 _CHANNEL_ID_OFFSET = 1_000_000_000_000
@@ -78,6 +80,7 @@ def _export_schedule(export: dict[str, object]) -> ExportSchedule | None:
 class TelegramFolder:
     title: str
     processing: ProcessingPermission
+    criteria: dict[str, CriterionBinding] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -91,6 +94,11 @@ class Config:
     comparison: ComparisonSettings = field(default_factory=ComparisonSettings)
     export_schedule: ExportSchedule | None = None
     telegram_folders: dict[str, TelegramFolder] = field(default_factory=dict)
+    criteria: dict[str, str] = field(default_factory=dict)
+    criterion_overrides: dict[str, dict[str, CriterionBinding]] = field(
+        default_factory=dict
+    )
+    source_criteria: dict[str, dict[str, CriterionAction]] = field(default_factory=dict)
 
 
 def load_config(path: Path) -> Config:
@@ -136,8 +144,23 @@ def load_config(path: Path) -> Config:
     if type(lookback) is not int or type(limit) is not int:
         raise ConfigError("Processing lookback and candidate limit must be integers.")
 
+    criteria = _criteria(data)
+    sources = _table(data, "sources")
+    overrides = {
+        source: bindings
+        for source in sources
+        if (
+            bindings := _criterion_bindings(
+                _table(sources, source),
+                criteria,
+                f"Source '{source}'",
+                allow_disable=True,
+            )
+        )
+    }
+
     return Config(
-        sources=_table(data, "sources"),
+        sources=sources,
         topics=topics,
         interests=_table(data, "interests"),
         model=_table(data, "model"),
@@ -145,11 +168,76 @@ def load_config(path: Path) -> Config:
         export_channels=frozenset(export_channels),
         comparison=ComparisonSettings(lookback, limit),
         export_schedule=_export_schedule(export),
-        telegram_folders=_telegram_folders(data),
+        telegram_folders=_telegram_folders(data, criteria),
+        criteria=criteria,
+        criterion_overrides=overrides,
+        source_criteria=resolve_source_criteria({}, overrides),
     )
 
 
-def _telegram_folders(data: dict[str, object]) -> dict[str, TelegramFolder]:
+def _criteria(data: dict[str, object]) -> dict[str, str]:
+    criteria = {}
+    for name, prompt in _table(data, "criteria").items():
+        if not _CONFIG_KEY.fullmatch(name):
+            raise ConfigError(
+                "Criterion names must use letters, digits, underscores or hyphens."
+            )
+        if not isinstance(prompt, str) or not prompt.strip():
+            raise ConfigError(f"Criterion '{name}' requires a nonempty prompt.")
+        criteria[name] = prompt
+    return criteria
+
+
+def _criterion_bindings(
+    settings: dict[str, object],
+    criteria: dict[str, str],
+    label: str,
+    *,
+    allow_disable: bool = False,
+) -> dict[str, CriterionBinding]:
+    actions: tuple[CriterionBinding, ...] = ("highlight", "ignore")
+    if allow_disable:
+        actions += ("disable",)
+    elif "disable" in settings:
+        raise ConfigError(f"{label} can only highlight or ignore criteria.")
+    bindings: dict[str, CriterionBinding] = {}
+    for action in actions:
+        names = settings.get(action, [])
+        if not isinstance(names, list) or not all(
+            isinstance(name, str) and _CONFIG_KEY.fullmatch(name) for name in names
+        ):
+            raise ConfigError(
+                f"{label} requires an array of criterion names for '{action}'."
+            )
+        for name in names:
+            if name not in criteria:
+                raise ConfigError(f"{label} refers to unknown criterion '{name}'.")
+            if name in bindings and bindings[name] != action:
+                raise ConfigError(
+                    f"{label} assigns conflicting actions to criterion '{name}'."
+                )
+            bindings[name] = action
+    return bindings
+
+
+def resolve_source_criteria(
+    inherited: dict[str, dict[str, CriterionBinding]],
+    overrides: dict[str, dict[str, CriterionBinding]],
+) -> dict[str, dict[str, CriterionAction]]:
+    resolved: dict[str, dict[str, CriterionAction]] = {}
+    for source in sorted(inherited.keys() | overrides.keys()):
+        bindings = inherited.get(source, {}) | overrides.get(source, {})
+        active = {
+            name: action for name, action in bindings.items() if action != "disable"
+        }
+        if active:
+            resolved[source] = active
+    return resolved
+
+
+def _telegram_folders(
+    data: dict[str, object], criteria: dict[str, str]
+) -> dict[str, TelegramFolder]:
     folders = _table(_table(data, "telegram"), "folders")
     enabled_folders = {}
     for key in folders:
@@ -166,8 +254,9 @@ def _telegram_folders(data: dict[str, object]) -> dict[str, TelegramFolder]:
         if not isinstance(title, str) or not title.strip():
             raise ConfigError(f"{label} requires a nonempty title.")
         permission = _processing_permission(settings.get("processing", "local"), label)
+        bindings = _criterion_bindings(settings, criteria, label)
         if enabled:
-            enabled_folders[key] = TelegramFolder(title, permission)
+            enabled_folders[key] = TelegramFolder(title, permission, bindings)
     return enabled_folders
 
 
