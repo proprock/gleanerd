@@ -57,6 +57,15 @@ validated labels back to stable story IDs and checks the cited publication
 IDs. An unavailable endpoint or invalid output leaves stored pending work
 ready for retry.
 
+The source criteria evaluator uses a single authorized loopback request
+for all applicable named prompts. It stores one current evaluation per
+publication. The cache key includes the publication revision, configured
+prompts, actions, model and endpoint. A valid highlight wins simultaneous
+ignore matches. A positive ignore can propose exclusion. A miss or
+uncertainty permits ordinary processing. A failed request produces no cached
+decision, and an evaluation racing a publication edit cannot apply to the
+new revision. Prompts and model replies are kept out of the database.
+
 Pending batches are assigned to stories when inference is enabled. Exact
 repeats attach their source without opening another story update. A material
 update or correction adds an eligible version with its contributing

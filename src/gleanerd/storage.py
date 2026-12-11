@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from hashlib import sha256
 from pathlib import Path
+from typing import Literal
 
 from gleanerd.publications import Publication
 
@@ -82,6 +83,15 @@ CREATE TABLE IF NOT EXISTS delivery_updates (
     FOREIGN KEY (destination, delivery_key) REFERENCES deliveries(destination, delivery_key)
 )
 """
+_PUBLICATION_CRITERIA = """
+CREATE TABLE IF NOT EXISTS publication_criteria (
+    publication_id INTEGER PRIMARY KEY REFERENCES publications(id) ON DELETE CASCADE,
+    revision INTEGER NOT NULL,
+    rules_key TEXT NOT NULL,
+    decision TEXT NOT NULL CHECK (decision IN ('highlight', 'ignore', 'normal', 'uncertain')),
+    matched TEXT NOT NULL
+)
+"""
 _EDITION_DRAFTS = """
 CREATE TABLE IF NOT EXISTS edition_drafts (
     edition_key TEXT PRIMARY KEY NOT NULL,
@@ -149,7 +159,8 @@ CREATE INDEX IF NOT EXISTS story_sources_story ON story_sources (story_id);
 {_STORY_SELECTIONS};
 {_EDITION_DRAFTS};
 {_STORY_FEEDBACK};
-PRAGMA user_version = 9;
+{_PUBLICATION_CRITERIA};
+PRAGMA user_version = 10;
 COMMIT;
 """
 
@@ -179,6 +190,12 @@ class PendingPublication:
     id: int
     revision: int
     publication: Publication
+
+
+@dataclass(frozen=True)
+class CriterionEvaluation:
+    decision: Literal["highlight", "ignore", "normal", "uncertain"]
+    matched: tuple[str, ...]
 
 
 @dataclass(frozen=True)
@@ -417,7 +434,7 @@ def open_database(path: Path) -> sqlite3.Connection:
         version = db.execute("PRAGMA user_version").fetchone()[0]
         if version == 0:
             db.executescript(_SCHEMA)
-        elif 1 <= version <= 8:
+        elif 1 <= version <= 9:
             with write_transaction(db):
                 current = db.execute("PRAGMA user_version").fetchone()[0]
                 if current == 1:
@@ -453,8 +470,10 @@ def open_database(path: Path) -> sqlite3.Connection:
                     db.execute(_EDITION_DRAFTS)
                 if 1 <= current <= 8:
                     db.execute(_STORY_FEEDBACK)
-                    db.execute("PRAGMA user_version = 9")
-        elif version != 9:
+                if 1 <= current <= 9:
+                    db.execute(_PUBLICATION_CRITERIA)
+                    db.execute("PRAGMA user_version = 10")
+        elif version != 10:
             raise sqlite3.DatabaseError(
                 f"Unsupported database schema version {version}. "
                 "Use a compatible version of gleanerd."
@@ -723,6 +742,52 @@ def get_publication(
     if row is None:
         return None
     return PendingPublication(row["id"], row["revision"], _publication(row))
+
+
+def read_criterion_evaluation(
+    db: sqlite3.Connection, item: PendingPublication, rules_key: str
+) -> CriterionEvaluation | None:
+    row = db.execute(
+        """
+        SELECT evaluation.decision, evaluation.matched
+        FROM publication_criteria AS evaluation
+        JOIN publications AS publication ON publication.id = evaluation.publication_id
+        WHERE evaluation.publication_id = ? AND evaluation.revision = ?
+          AND evaluation.revision = publication.revision AND evaluation.rules_key = ?
+        """,
+        (item.id, item.revision, rules_key),
+    ).fetchone()
+    if row is None:
+        return None
+    return CriterionEvaluation(row["decision"], tuple(json.loads(row["matched"])))
+
+
+def save_criterion_evaluation(
+    db: sqlite3.Connection,
+    item: PendingPublication,
+    rules_key: str,
+    evaluation: CriterionEvaluation,
+) -> None:
+    db.execute(
+        """
+        INSERT INTO publication_criteria (publication_id, revision, rules_key, decision, matched)
+        SELECT id, revision, ?, ?, ? FROM publications WHERE id = ? AND revision = ?
+        ON CONFLICT (publication_id) DO UPDATE SET
+            revision = excluded.revision,
+            rules_key = excluded.rules_key,
+            decision = excluded.decision,
+            matched = excluded.matched
+        WHERE publication_criteria.revision <> excluded.revision
+           OR publication_criteria.rules_key <> excluded.rules_key
+        """,
+        (
+            rules_key,
+            evaluation.decision,
+            json.dumps(evaluation.matched),
+            item.id,
+            item.revision,
+        ),
+    )
 
 
 def story_for_publication(db: sqlite3.Connection, publication_id: int) -> Story | None:
