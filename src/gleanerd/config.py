@@ -75,6 +75,12 @@ def _export_schedule(export: dict[str, object]) -> ExportSchedule | None:
 
 
 @dataclass(frozen=True)
+class TelegramFolder:
+    title: str
+    processing: ProcessingPermission
+
+
+@dataclass(frozen=True)
 class Config:
     sources: dict[str, object] = field(default_factory=dict)
     topics: dict[str, object] = field(default_factory=dict)
@@ -84,6 +90,7 @@ class Config:
     export_channels: frozenset[Destination] = frozenset()
     comparison: ComparisonSettings = field(default_factory=ComparisonSettings)
     export_schedule: ExportSchedule | None = None
+    telegram_folders: dict[str, TelegramFolder] = field(default_factory=dict)
 
 
 def load_config(path: Path) -> Config:
@@ -138,13 +145,40 @@ def load_config(path: Path) -> Config:
         export_channels=frozenset(export_channels),
         comparison=ComparisonSettings(lookback, limit),
         export_schedule=_export_schedule(export),
+        telegram_folders=_telegram_folders(data),
     )
+
+
+def _telegram_folders(data: dict[str, object]) -> dict[str, TelegramFolder]:
+    folders = _table(_table(data, "telegram"), "folders")
+    enabled_folders = {}
+    for key in folders:
+        if not _CONFIG_KEY.fullmatch(key):
+            raise ConfigError(
+                "Telegram folder keys must use letters, digits, underscores or hyphens."
+            )
+        settings = _table(folders, key)
+        label = f"Telegram folder '{key}'"
+        enabled = settings.get("enabled", True)
+        if not isinstance(enabled, bool):
+            raise ConfigError(f"{label} requires a boolean enabled setting.")
+        title = settings.get("title")
+        if not isinstance(title, str) or not title.strip():
+            raise ConfigError(f"{label} requires a nonempty title.")
+        permission = _processing_permission(settings.get("processing", "local"), label)
+        if enabled:
+            enabled_folders[key] = TelegramFolder(title, permission)
+    return enabled_folders
 
 
 def source_processing(config: Config, source_id: str) -> ProcessingPermission:
     if source_id not in config.sources:
         return "disabled"
     policy = _table(config.sources, source_id).get("processing", "local")
+    return _processing_permission(policy, f"Source '{source_id}'")
+
+
+def _processing_permission(policy: object, label: str) -> ProcessingPermission:
     match policy:
         case "local":
             return "local"
@@ -154,7 +188,7 @@ def source_processing(config: Config, source_id: str) -> ProcessingPermission:
             return "disabled"
         case _:
             raise ConfigError(
-                f"Source '{source_id}' requires processing = local, external, or disabled."
+                f"{label} requires processing = local, external, or disabled."
             )
 
 

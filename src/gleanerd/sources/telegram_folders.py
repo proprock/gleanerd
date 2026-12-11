@@ -1,0 +1,186 @@
+import json
+from dataclasses import replace
+from datetime import UTC, datetime
+from pathlib import Path
+from sqlite3 import Connection
+from tempfile import NamedTemporaryFile
+
+from telethon import TelegramClient, utils
+from telethon.errors import ChannelInvalidError, ChannelPrivateError
+from telethon.tl.custom.dialog import Dialog
+from telethon.tl.functions.messages import GetDialogFiltersRequest
+from telethon.tl.types import (
+    Channel,
+    DialogFilter,
+    DialogFilterChatlist,
+    InputPeerChannel,
+)
+
+from gleanerd.config import Config, ConfigError, Destination, telegram_sources
+from gleanerd.sources.telegram import TelegramSourceError, channel_destinations
+from gleanerd.storage import telegram_channel_ids
+
+_SNAPSHOT = "telegram-folders.json"
+_PERMISSION_RANK = {"disabled": 0, "local": 1, "external": 2}
+
+
+def _in_broadcast_filter(dialog: Dialog, folder: DialogFilter) -> bool:
+    info = dialog.dialog
+    mute_until = info.notify_settings.mute_until
+    return not (
+        (
+            folder.exclude_read
+            and not (
+                info.unread_count or info.unread_mentions_count or info.unread_mark
+            )
+        )
+        or (folder.exclude_archived and info.folder_id == 1)
+        or (
+            folder.exclude_muted
+            and mute_until
+            and mute_until > datetime.now(UTC)
+            and (not info.unread_mentions_count or info.folder_id == 1)
+        )
+    )
+
+
+async def _folder_channels(
+    client: TelegramClient, folder: DialogFilter | DialogFilterChatlist
+) -> dict[int, Channel]:
+    channels = {}
+    excluded = (
+        {
+            peer.channel_id
+            for peer in folder.exclude_peers
+            if isinstance(peer, InputPeerChannel)
+        }
+        if isinstance(folder, DialogFilter)
+        else set()
+    )
+    if isinstance(folder, DialogFilter) and folder.broadcasts:
+        async for dialog in client.iter_dialogs():
+            channel = dialog.entity
+            if (
+                isinstance(channel, Channel)
+                and channel.broadcast
+                and not channel.left
+                and channel.id not in excluded
+                and _in_broadcast_filter(dialog, folder)
+            ):
+                channels[channel.id] = channel
+    included = {
+        peer.channel_id: peer
+        for peer in (*folder.pinned_peers, *folder.include_peers)
+        if isinstance(peer, InputPeerChannel) and peer.channel_id not in excluded
+    }
+    for channel_id, peer in included.items():
+        if channel_id in channels:
+            continue
+        try:
+            channel = await client.get_entity(peer)
+        except ValueError, ChannelInvalidError, ChannelPrivateError:
+            continue
+        if isinstance(channel, Channel) and channel.broadcast and not channel.left:
+            channels[channel.id] = channel
+    return channels
+
+
+async def discover_folder_sources(
+    client: TelegramClient, config: Config, db: Connection
+) -> dict[str, dict[str, int]]:
+    if not config.telegram_folders:
+        return {}
+    response = await client(GetDialogFiltersRequest())
+    by_title: dict[str, list[DialogFilter | DialogFilterChatlist]] = {}
+    for folder in response.filters:
+        if isinstance(folder, (DialogFilter, DialogFilterChatlist)):
+            by_title.setdefault(folder.title.text, []).append(folder)
+    registered = {
+        channel_id: source_id
+        for source_id, channel_id in telegram_channel_ids(db).items()
+    }
+    existing: set[Destination] = set(telegram_sources(config).values())
+    existing.update(config.export_channels)
+    existing.update(config.destinations.values())
+    groups = {}
+    for key, settings in config.telegram_folders.items():
+        matches = by_title.get(settings.title, [])
+        if len(matches) != 1:
+            raise TelegramSourceError(
+                f"Telegram folder '{key}' requires exactly one matching folder title."
+            )
+        channels = await _folder_channels(client, matches[0])
+        members = {}
+        for channel in channels.values():
+            source_id = registered.get(str(channel.id), f"telegram-{channel.id}")
+            if source_id not in config.sources and existing.isdisjoint(
+                channel_destinations(channel)
+            ):
+                members[source_id] = utils.get_peer_id(channel)
+        groups[key] = members
+    return groups
+
+
+def save_folder_sources(
+    config: Config, data_dir: Path, groups: dict[str, dict[str, int]]
+) -> None:
+    data_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    state = {
+        key: {"title": config.telegram_folders[key].title, "sources": sources}
+        for key, sources in groups.items()
+    }
+    with NamedTemporaryFile(
+        mode="w", dir=data_dir, encoding="utf-8", delete=False
+    ) as file:
+        temporary = Path(file.name)
+        try:
+            json.dump(state, file, ensure_ascii=False)
+            file.close()
+            temporary.replace(data_dir / _SNAPSHOT)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+def apply_folder_sources(config: Config, data_dir: Path) -> Config:
+    if not config.telegram_folders:
+        return config
+    try:
+        state = json.loads((data_dir / _SNAPSHOT).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return config
+    except OSError, UnicodeError, ValueError:
+        raise ConfigError(
+            "Cannot read resolved Telegram folder sources. Restart the listener."
+        ) from None
+    if not isinstance(state, dict):
+        raise ConfigError(
+            "Resolved Telegram folder sources are invalid. Restart the listener."
+        )
+
+    sources = {}
+    for key, folder in config.telegram_folders.items():
+        group = state.get(key)
+        if not isinstance(group, dict) or group.get("title") != folder.title:
+            continue
+        members = group.get("sources")
+        if not isinstance(members, dict):
+            raise ConfigError(
+                "Resolved Telegram folder sources are invalid. Restart the listener."
+            )
+        for source_id, channel in members.items():
+            previous = sources.get(source_id)
+            if type(channel) is not int:
+                raise ConfigError(
+                    "Resolved Telegram folder channel IDs must be integers."
+                )
+            if (
+                previous is None
+                or _PERMISSION_RANK[folder.processing]
+                < _PERMISSION_RANK[previous["processing"]]
+            ):
+                sources[source_id] = {
+                    "kind": "telegram",
+                    "channel": channel,
+                    "processing": folder.processing,
+                }
+    return replace(config, sources={**sources, **config.sources})

@@ -49,6 +49,11 @@ from gleanerd.sources.telegram import (
     wait_for_disconnect,
     watch_channel,
 )
+from gleanerd.sources.telegram_folders import (
+    apply_folder_sources,
+    discover_folder_sources,
+    save_folder_sources,
+)
 from gleanerd.storage import (
     Source,
     SourceHealth,
@@ -88,6 +93,7 @@ def run_cycle(
     process_pending: Callable[[Connection], None] | None = None,
 ) -> CycleResult:
     """Poll available feeds, import cached entries and then run pending work."""
+    config = apply_folder_sources(config, data_dir)
     feeds = rss_sources(config)
     database = data_dir / "gleanerd.sqlite3"
     if not feeds and not database.exists():
@@ -340,11 +346,28 @@ def _print_status() -> None:
 
 async def listen_telegram(config: Config, *, data_dir: Path = Path(".local")) -> None:
     inputs = telegram_sources(config)
-    if not inputs:
+    if not inputs and not config.telegram_folders:
         return
     outputs = config.export_channels.union(config.destinations.values())
     async with open_user_client(data_dir / "telegram.session") as client:
         with closing(open_database(data_dir / "gleanerd.sqlite3")) as db:
+            if config.telegram_folders:
+                try:
+                    groups = await discover_folder_sources(client, config, db)
+                except TelegramSourceError as error:
+                    save_folder_sources(config, data_dir, {})
+                    if not inputs:
+                        raise
+                    print(error, file=sys.stderr)
+                    groups = {}
+                else:
+                    save_folder_sources(config, data_dir, groups)
+                inputs = telegram_sources(apply_folder_sources(config, data_dir))
+                for key, group in groups.items():
+                    print(
+                        f"Telegram folder '{key}': {len(group)} configured channels.",
+                        flush=True,
+                    )
             claimed_channels: set[int] = set()
             async with asyncio.TaskGroup() as tasks:
                 recoveries = [
@@ -400,6 +423,8 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     try:
         config = load_config(args.config)
+        if not args.listen_telegram:
+            config = apply_folder_sources(config, Path(".local"))
         if args.preview_digest:
             for part in preview_telegram(config):
                 status = f" [{part.status}]" if part.status else ""

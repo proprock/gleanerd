@@ -130,6 +130,11 @@ the adapter stores that reference separately from the posting channel's own
 text and link. The listener excludes configured export channels by resolved ID
 and active usernames.
 
+The listener can resolve configured Telegram dialog folders at startup.
+It stores the resolved membership in a private local snapshot for the
+separate processing and export cycle. The configured folder policy controls
+processing, and Telegram peer IDs preserve existing source keys and cursors.
+
 The first storage schema lives in `gleanerd.storage`. Register each source
 before saving its publications. A source key is bound to its original kind and
 native identity. A source and native item ID identify a single row. Replaying the same text preserves the stored row and its processing
