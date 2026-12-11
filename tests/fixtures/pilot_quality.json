@@ -1,0 +1,215 @@
+{
+  "topics": {
+    "technology": {
+      "priority": 2,
+      "terms": [
+        "software update", "обновление программы",
+        "sensor network", "сеть датчиков",
+        "engineering lab", "инженерная лаборатория",
+        "price increase", "повышение цены"
+      ]
+    },
+    "science": {
+      "priority": 1,
+      "terms": [
+        "telescope observation", "наблюдения телескопа",
+        "river monitoring", "наблюдение за рекой",
+        "wind turbine", "ветровая турбина"
+      ]
+    }
+  },
+  "interests": {
+    "include": [
+      "software update", "обновление программы",
+      "sensor network", "сеть датчиков",
+      "engineering lab", "инженерная лаборатория",
+      "telescope observation", "наблюдения телескопа",
+      "river monitoring", "наблюдение за рекой",
+      "wind turbine", "ветровая турбина"
+    ],
+    "exclude": ["sponsored announcement", "рекламное объявление"],
+    "exceptions": ["price increase", "повышение цены"]
+  },
+  "publications": [
+    {
+      "id": "orbit-release-en",
+      "event": "orbit-release",
+      "language": "en",
+      "role": "original",
+      "selected": true,
+      "phase": 1,
+      "text": "Lumenvale released software update ORB-214 for its local orbit recorder. The release bulletin says offline playback is available on 12 recorder models.",
+      "link": "https://engineering.example.org/pilot/orbit-release"
+    },
+    {
+      "id": "orbit-release-copy",
+      "event": "orbit-release",
+      "language": "en",
+      "role": "repeat",
+      "selected": true,
+      "phase": 1,
+      "text": "Lumenvale released software update ORB-214 for its local orbit recorder.\n\nThe release bulletin says offline playback is available on 12 recorder models.",
+      "link": "https://dispatch.example.org/pilot/orbit-release-copy"
+    },
+    {
+      "id": "orbit-release-ru",
+      "event": "orbit-release",
+      "language": "ru",
+      "role": "repeat",
+      "selected": true,
+      "phase": 1,
+      "text": "Компания «Люменвейл» выпустила обновление программы ORB-214 для регистратора орбитальных данных. По данным разработчика, записи можно воспроизводить без сети на 12 моделях регистратора.",
+      "link": "https://review.example.org/pilot/orbit-release-ru"
+    },
+    {
+      "id": "orbit-release-paraphrase",
+      "event": "orbit-release",
+      "language": "en",
+      "role": "repeat",
+      "selected": true,
+      "phase": 1,
+      "text": "Offline playback is now available on 12 recorder models for Lumenvale customers. The feature comes with a software update for local orbit recorders.",
+      "link": "https://fieldnotes.example.org/pilot/orbit-release-paraphrase"
+    },
+    {
+      "id": "moth-nebula-en",
+      "event": "moth-nebula",
+      "language": "en",
+      "role": "original",
+      "selected": true,
+      "phase": 1,
+      "text": "A telescope observation of the Silver Moth nebula revealed three narrow arcs of glowing dust around its central star. The astronomers measured the outermost arc at 18 light-years from the star.",
+      "link": "https://skywatch.example.org/pilot/moth-nebula"
+    },
+    {
+      "id": "moth-nebula-ru",
+      "event": "moth-nebula",
+      "language": "ru",
+      "role": "repeat",
+      "selected": true,
+      "phase": 1,
+      "text": "Наблюдения телескопа показали три тонкие дуги светящейся пыли вокруг центральной звезды в туманности Серебряная Моль. От внешней дуги до звезды восемнадцать световых лет.",
+      "link": "https://nightdesk.example.org/pilot/moth-nebula-ru"
+    },
+    {
+      "id": "rillford-river-en",
+      "event": "rillford-river",
+      "language": "en",
+      "role": "original",
+      "selected": true,
+      "phase": 1,
+      "text": "The Rillford river monitoring bulletin for 2026-10-12 reports a peak water level of 4.2 metres at the Mill Bridge gauge. Rillford closed the riverside footpath as a precaution.",
+      "link": "https://riverwatch.example.org/pilot/rillford-river"
+    },
+    {
+      "id": "rillford-river-ru",
+      "event": "rillford-river",
+      "language": "ru",
+      "role": "repeat",
+      "selected": true,
+      "phase": 1,
+      "text": "Наблюдение за рекой у города Rillford 12.10.2026 показало пиковый уровень воды 4,2 метра возле старого моста у мельницы. Город закрыл тропу вдоль реки из предосторожности.",
+      "link": "https://localwire.example.org/pilot/rillford-river-ru"
+    },
+    {
+      "id": "coast-sensor-en",
+      "event": "coast-sensor-network",
+      "language": "en",
+      "role": "original",
+      "selected": true,
+      "phase": 1,
+      "text": "A coastal sensor network placed seven buoys in Cedar Strait to measure sea temperature. The buoys will send their readings every ten minutes. The operators published a map at https://coast.example.org/projects/cedar-strait.",
+      "link": "https://harborpress.example.org/pilot/coast-sensor"
+    },
+    {
+      "id": "coast-sensor-ru",
+      "event": "coast-sensor-network",
+      "language": "ru",
+      "role": "repeat",
+      "selected": true,
+      "phase": 1,
+      "text": "Сеть датчиков в Кедровом проливе пополнилась семью буями для измерения температуры воды. Каждый буй будет передавать показания раз в десять минут. Карта проекта: https://coast.example.org/projects/cedar-strait.",
+      "link": "https://seadesk.example.org/pilot/coast-sensor-ru"
+    },
+    {
+      "id": "lumenvale-lab-en",
+      "event": "lumenvale-engineering-lab",
+      "language": "en",
+      "role": "original",
+      "selected": true,
+      "phase": 1,
+      "text": "Lumenvale opened an engineering lab at North Quay on 2026-10-13. Six apprentices will use the facility to repair battery chargers during its first winter.",
+      "link": "https://townwire.example.org/pilot/lumenvale-lab"
+    },
+    {
+      "id": "lumenvale-ad-en",
+      "event": "lumenvale-ad",
+      "language": "en",
+      "role": "original",
+      "selected": false,
+      "phase": 1,
+      "text": "Sponsored announcement: Lumenvale invites customers to watch a promotional demonstration of its sensor network. Visitors receive a branded notebook with a purchase. Subscription prices are unchanged.",
+      "link": "https://bulletin.example.org/pilot/lumenvale-ad"
+    },
+    {
+      "id": "rillford-wind-en",
+      "event": "rillford-wind",
+      "language": "en",
+      "role": "original",
+      "selected": true,
+      "phase": 1,
+      "text": "Rillford installed a wind turbine beside its depot on 2026-10-14. The equipment will charge the town's electric maintenance vehicles.",
+      "link": "https://powerdesk.example.org/pilot/rillford-wind"
+    },
+    {
+      "id": "orbit-correction-en",
+      "event": "orbit-release",
+      "language": "en",
+      "role": "correction",
+      "selected": true,
+      "phase": 2,
+      "text": "Lumenvale corrected its ORB-214 software update bulletin. Only eight recorder models support offline playback, rather than the 12 models listed in the first notice.",
+      "link": "https://engineering.example.org/pilot/orbit-correction"
+    },
+    {
+      "id": "rillford-correction-ru",
+      "event": "rillford-river",
+      "language": "ru",
+      "role": "correction",
+      "selected": true,
+      "phase": 2,
+      "text": "Наблюдение за рекой у города Rillford 12.10.2026 уточнило пиковый уровень воды возле моста у мельницы: 4,6 метра вместо ранее указанных 4,2 метра. Тропа вдоль реки остаётся закрытой.",
+      "link": "https://localwire.example.org/pilot/rillford-correction-ru"
+    },
+    {
+      "id": "lumenvale-price-en",
+      "event": "lumenvale-price",
+      "language": "en",
+      "role": "original",
+      "selected": true,
+      "phase": 2,
+      "text": "Sponsored announcement: Lumenvale disclosed a price increase under notice PR-671. The monthly fee for its North Quay training subscription rises from 20 to 24 crowns on 2026-11-01.",
+      "link": "https://townwire.example.org/pilot/lumenvale-price"
+    },
+    {
+      "id": "lumenvale-price-ru",
+      "event": "lumenvale-price",
+      "language": "ru",
+      "role": "repeat",
+      "selected": true,
+      "phase": 2,
+      "text": "Рекламное объявление: повышение цены на обучение в Северной гавани указано в уведомлении PR-671 от компании «Люменвейл». С 1 ноября 2026 года месячная подписка будет стоить 24 кроны вместо 20.",
+      "link": "https://review.example.org/pilot/lumenvale-price-ru"
+    },
+    {
+      "id": "rillford-ad-ru",
+      "event": "rillford-ad",
+      "language": "ru",
+      "role": "original",
+      "selected": false,
+      "phase": 2,
+      "text": "Рекламное объявление: в городе Rillford пройдёт презентация коллекционных плакатов «Ветровая турбина». Первые посетители получат открытку.",
+      "link": "https://localwire.example.org/pilot/rillford-ad-ru"
+    }
+  ]
+}
