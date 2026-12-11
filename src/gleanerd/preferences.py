@@ -5,7 +5,8 @@ from hashlib import sha256
 from sqlite3 import Connection
 
 from gleanerd.config import Config, ConfigError, source_processing
-from gleanerd.model import ModelClient, ModelError, ModelSource
+from gleanerd.metrics import count
+from gleanerd.model import ModelClient, ModelError, ModelSource, observe_model
 from gleanerd.storage import (
     StorySelection,
     defer_story_selection,
@@ -129,7 +130,7 @@ def select_stories(
     if not profile.topics and not config.topics:
         return 0
     profile_key = _selection_key(config, profile_data, client)
-    count = 0
+    saved = 0
     for story_id, number, excerpt in stories_for_selection(
         db, profile_key, limit=limit
     ):
@@ -144,13 +145,15 @@ def select_stories(
             and client.allows(permission := source_processing(config, update.source_id))
         ):
             try:
-                result = client.select(
-                    ModelSource(update.publication_id, excerpt, permission),
-                    profile_data,
-                    tuple(rule.key for rule in profile.topics),
-                )
+                with observe_model("model_selection"):
+                    result = client.select(
+                        ModelSource(update.publication_id, excerpt, permission),
+                        profile_data,
+                        tuple(rule.key for rule in profile.topics),
+                    )
             except ModelError:
                 defer_story_selection(db, story_id, number)
+                count("profile_selection", deferred=1)
                 continue
             selection = StorySelection(
                 story_id,
@@ -159,7 +162,7 @@ def select_stories(
                 result.relevance,
                 result.reason,
             )
-        count += save_story_selection(
+        saved += save_story_selection(
             db, selection, number=number, profile_key=profile_key
         )
-    return count
+    return saved

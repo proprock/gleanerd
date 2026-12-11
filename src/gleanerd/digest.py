@@ -4,7 +4,7 @@ from sqlite3 import Connection
 from urllib.parse import urlsplit
 
 from gleanerd.config import Config, source_processing
-from gleanerd.model import ModelClient, ModelError, ModelSource
+from gleanerd.model import ModelClient, ModelError, ModelSource, observe_model
 from gleanerd.preferences import selection_profile_key
 from gleanerd.processing.repeats import comparison_key
 from gleanerd.storage import (
@@ -93,9 +93,10 @@ def _description(
         permission = source_processing(config, update.source_id)
         if client.allows(permission):
             try:
-                return client.summarize(
-                    ModelSource(update.publication_id, text, permission)
-                )
+                with observe_model("model_excerpt"):
+                    return client.summarize(
+                        ModelSource(update.publication_id, text, permission)
+                    )
             except ModelError:
                 pass
     if len(text) <= _MAX_DESCRIPTION:

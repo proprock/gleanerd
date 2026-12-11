@@ -4,7 +4,8 @@ from sqlite3 import Connection
 from uuid import uuid4
 
 from gleanerd.config import Config
-from gleanerd.model import ModelClient, ModelError
+from gleanerd.metrics import count, measure, observing_cycle
+from gleanerd.model import ModelClient, ModelError, observe_model
 from gleanerd.processing.candidates import (
     MatchEvidence,
     StoryCandidate,
@@ -41,7 +42,15 @@ def process_batch(
 ) -> ProcessingResult:
     """Assign a bounded pending batch to stories without keeping model I/O in SQLite transactions."""
     processed = deferred = 0
-    for primary, *copies in group_exact_copies(pending_publications(db, limit=limit)):
+    pending = pending_publications(db, limit=limit)
+    with measure("exact_copy_batch"):
+        groups = group_exact_copies(pending)
+    count("exact_copy_batch", checked=len(pending), matches=len(pending) - len(groups))
+    if observing_cycle():
+        for item in pending:
+            _count_forward_difference(db, item)
+
+    for primary, *copies in groups:
         story = _try_process(db, config, client, primary, now)
         if story is None:
             for item in (primary, *copies):
@@ -61,6 +70,8 @@ def process_batch(
                     contribution="repeat",
                     expected_story_update=story.update_number,
                 )
+                if saved:
+                    _count_exact_link("exact_copy_batch", copy)
             if saved:
                 processed += 1
             else:
@@ -93,30 +104,44 @@ def _process_publication(
     key = comparison_key(item.publication.text)
     if key:
         since = now - timedelta(hours=config.comparison.lookback_hours)
-        for story, existing in recent_story_publications(db, since=since):
-            if prior_story is not None and prior_story.id != story.id:
-                continue
-            if comparison_key(existing.publication.text) == key:
-                if save_processing_result(
-                    db,
-                    item,
-                    story,
-                    contribution="repeat",
-                    expected_story_update=story.update_number,
-                ):
-                    return story
-                return None
+        with measure("exact_copy_history"):
+            exact_story = next(
+                (
+                    story
+                    for story, existing in recent_story_publications(db, since=since)
+                    if (prior_story is None or prior_story.id == story.id)
+                    and comparison_key(existing.publication.text) == key
+                ),
+                None,
+            )
+        count("exact_copy_history", checked=1)
+        if exact_story is not None:
+            count("exact_copy_history", matches=1)
+            if save_processing_result(
+                db,
+                item,
+                exact_story,
+                contribution="repeat",
+                expected_story_update=exact_story.update_number,
+            ):
+                _count_exact_link("exact_copy_history", item)
+                return exact_story
+            return None
 
     existing_story = None
+    supporting = prior_support = None
     contribution = "original"
-    candidates = find_candidates(
-        db, item.publication, now=now, settings=config.comparison
-    )
+    with measure("candidate_retrieval"):
+        candidates = find_candidates(
+            db, item.publication, now=now, settings=config.comparison
+        )
+    count("candidate_retrieval", candidates=len(candidates))
     if (
         prior_story
         and (latest := latest_story_update(db, prior_story.id))
         and (support := get_publication(db, latest.publication_id))
     ):
+        prior_support = support
         snapshot = replace(
             support, publication=replace(support.publication, text=latest.excerpt)
         )
@@ -136,16 +161,21 @@ def _process_publication(
         )
     ]
     if permitted and client.allows(model_source(config, item).permission):
-        decision = compare_publication(
-            db, config, client, item, now=now, candidates=permitted
-        )
+        with observe_model("model_comparison"):
+            decision = compare_publication(
+                db, config, client, item, now=now, candidates=permitted
+            )
         contribution = decision.label
         if decision.story_id:
-            existing_story = next(
-                candidate.story
+            match = next(
+                candidate
                 for candidate in permitted
                 if candidate.story.id == decision.story_id
             )
+            existing_story = match.story
+            supporting = match.supporting_publication
+            if prior_support is not None and prior_support.id == supporting.id:
+                supporting = prior_support
     elif candidates:
         contribution = "uncertain"
 
@@ -167,5 +197,43 @@ def _process_publication(
         record_update=contribution != "repeat",
         expected_story_update=existing_story.update_number if existing_story else None,
     ):
+        if (
+            contribution == "repeat"
+            and supporting is not None
+            and observing_cycle()
+            and key != comparison_key(supporting.publication.text)
+        ):
+            count("model_comparison", repeats_with_changed_text=1)
         return story
     return None
+
+
+def _count_exact_link(stage: str, item: PendingPublication) -> None:
+    if item.publication.forward_reference:
+        count(stage, linked_with_forward=1)
+    else:
+        count(stage, linked_without_forward=1)
+
+
+def _count_forward_difference(db: Connection, item: PendingPublication) -> None:
+    ref = item.publication.forward_reference
+    if not ref:
+        return
+    prefix, _, post_id = ref.rpartition("/")
+    canonical_prefix, _, channel_id = prefix.rpartition("/")
+    if canonical_prefix != "https://t.me/c":
+        return
+    original = db.execute(
+        """
+        SELECT publications.text
+        FROM sources
+        JOIN publications ON publications.source_id = sources.id
+        WHERE sources.kind = 'telegram' AND sources.native_identity = ?
+          AND publications.native_id = ?
+        """,
+        (channel_id, post_id),
+    ).fetchone()
+    if original is not None and comparison_key(original[0]) != comparison_key(
+        item.publication.text
+    ):
+        count("grouping", forwards_with_changed_text=1)

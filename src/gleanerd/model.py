@@ -1,8 +1,8 @@
 import json
 import os
 import re
-from collections.abc import Mapping, Sequence
-from contextlib import AbstractContextManager
+from collections.abc import Generator, Mapping, Sequence
+from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
 from ipaddress import ip_address
 from threading import Lock
@@ -12,6 +12,7 @@ from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 from gleanerd.config import Config, ConfigError, ProcessingPermission
+from gleanerd.metrics import count, measure, model_failure
 
 MAX_CANDIDATES = 5
 _TEXT_LIMIT = 3000
@@ -57,8 +58,34 @@ class ModelResponseError(ModelError):
     pass
 
 
+class ModelInputError(ModelResponseError):
+    """The request fails local validation before reaching the model."""
+
+
 class ModelPolicyError(ModelError):
     pass
+
+
+@contextmanager
+def observe_model(stage: str) -> Generator[None]:
+    with measure(stage):
+        try:
+            yield
+        except ModelTimeout:
+            model_failure(stage, "timeout")
+            raise
+        except ModelInputError:
+            model_failure(stage, "invalid_input")
+            raise
+        except ModelResponseError:
+            model_failure(stage, "invalid_response")
+            raise
+        except ModelPolicyError:
+            model_failure(stage, "policy")
+            raise
+        except ModelError:
+            model_failure(stage, "unavailable")
+            raise
 
 
 class _Response(Protocol):
@@ -214,7 +241,7 @@ class ModelClient:
                 for key, source in candidates.items()
             ],
         }
-        reply = self._complete(_INSTRUCTIONS, data)
+        reply = self._complete("model_comparison", _INSTRUCTIONS, data)
         return _parse_decision(reply, incoming.id, candidates)
 
     def select(
@@ -225,10 +252,11 @@ class ModelClient:
                 "The reader's profile can only be processed locally."
             )
         if len(json.dumps(profile, ensure_ascii=False)) > 12000:
-            raise ModelResponseError(
+            raise ModelInputError(
                 "The interest profile is too large for model selection."
             )
         value = self._complete(
+            "model_selection",
             _SELECTION_INSTRUCTIONS,
             {"publication": _source_payload(source), "profile": profile},
         )
@@ -270,7 +298,9 @@ class ModelClient:
         if not self.allows(source.permission):
             raise ModelPolicyError("The configured model cannot process this source.")
         payload = _source_payload(source)
-        value = self._complete(_SUMMARY_INSTRUCTIONS, {"publication": payload})
+        value = self._complete(
+            "model_excerpt", _SUMMARY_INSTRUCTIONS, {"publication": payload}
+        )
         if isinstance(value, dict):
             ids = value.get("publication_ids")
             text = value.get("text")
@@ -290,7 +320,7 @@ class ModelClient:
                     return excerpt
         raise ModelResponseError("The model returned an unsupported excerpt.")
 
-    def _complete(self, instructions: str, data: object) -> object:
+    def _complete(self, stage: str, instructions: str, data: object) -> object:
         payload = {
             "model": self.settings.name,
             "messages": [
@@ -309,6 +339,7 @@ class ModelClient:
             method="POST",
         )
         with self._lock:
+            count(stage, requests=1)
             try:
                 with self._opener.open(
                     request, timeout=self.settings.timeout

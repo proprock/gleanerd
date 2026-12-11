@@ -213,6 +213,40 @@ launchctl bootout "$domain/local.gleanerd.telegram"
 
 See [Apple's launchd guide](https://support.apple.com/guide/terminal/script-management-with-launchd-apdc6c1077b-5d5d-4d35-9c19-60f2397b2369/mac).
 
+## Inspect processing milestones
+
+Each normal CLI cycle writes one JSON record to stderr with
+`event` set to `processing_cycle`. Launchd collects it in the same file as the
+human-readable cycle output. Show the most recent records from the repository root:
+
+```sh
+grep -F '"event": "processing_cycle"' .local/logs/local.gleanerd.cycle.log | tail -n 5
+```
+
+The `cycle_id` identifies the run. `started_at` and `ended_at` are UTC timestamps.
+For each stage, they mark the first start and last end. `elapsed_ms` adds time
+spent in the stage across its `runs`. Parent and child stages overlap, so use
+the cycle's top-level elapsed time for overall duration. Stages that were
+skipped may be absent. RSS ingestion is measured in the cycle. The live
+Telegram listener runs separately.
+
+Use the `exact_copy_batch` and `exact_copy_history` stages to compare
+`checked` and `matches` with successful exact links
+(`linked_with_forward` and `linked_without_forward`). The match counters
+describe attempts and may include retries. The link counters describe results
+saved without a model comparison for that publication. The legacy CLI tally
+runs a separate batch check timed as `exact_copy_batch_summary`. The grouping stage
+also counts changed forwards when the original referenced in Telegram
+metadata is present locally. The comparison stage tracks saved model repeats
+whose stored text differs from the matched publication.
+
+Compare deferred publication and profile-selection counts with model request
+counts and failures in `model_comparison`, `model_selection`, and
+`model_excerpt`. Failures use the fixed categories `timeout`,
+`invalid_input`, `invalid_response`, `policy`, and `unavailable`. The JSON contains timing and
+aggregate counts. Publication text, prompts, source links, credentials, and
+session data are omitted.
+
 ## Back up and recover the application database
 
 The application database is `.local/gleanerd.sqlite3`. Use SQLite's backup

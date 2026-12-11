@@ -38,6 +38,7 @@ from gleanerd.export.delivery import (
     stage_edition,
 )
 from gleanerd.export.telegram import DigestPart, Sender, render_topic_parts
+from gleanerd.metrics import count, measure, observe_cycle
 from gleanerd.model import configured_model
 from gleanerd.preferences import select_stories, selection_profile_key
 from gleanerd.processing.pipeline import process_batch
@@ -101,21 +102,34 @@ def run_cycle(
 
     data_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     with closing(open_database(database)) as db:
-        result = _import_feeds(db, data_dir, feeds, clock) if feeds else CycleResult(0)
-        pending = pending_publications(db, limit=_PENDING_BATCH)
-        groups = group_exact_copies(pending)
+        if feeds:
+            with measure("source_ingestion"):
+                result = _import_feeds(db, data_dir, feeds, clock)
+            count(
+                "source_ingestion",
+                received=result.received,
+                unavailable_feeds=len(result.unavailable_feeds),
+            )
+        else:
+            result = CycleResult(0)
+        with measure("exact_copy_batch_summary"):
+            pending = pending_publications(db, limit=_PENDING_BATCH)
+            groups = group_exact_copies(pending)
         result = replace(result, exact_repeats=len(pending) - len(groups))
         client = configured_model(config)
         if process_pending is not None:
             process_pending(db)
         elif client:
-            processed = process_batch(
-                db, config, client, now=clock(), limit=_PENDING_BATCH
-            )
+            with measure("grouping"):
+                processed = process_batch(
+                    db, config, client, now=clock(), limit=_PENDING_BATCH
+                )
             result = replace(
                 result, processed=processed.processed, deferred=processed.deferred
             )
-        select_stories(db, config, client=client, limit=_PENDING_BATCH)
+        with measure("profile_selection"):
+            saved = select_stories(db, config, client=client, limit=_PENDING_BATCH)
+        count("profile_selection", saved=saved)
     return result
 
 
@@ -184,11 +198,13 @@ def _pending_parts(db: Connection, config: Config, draft_key: str) -> list[Diges
             for part in cached
             for story, number in part.updates
         ):
+            count("digest_preparation", cached_parts=len(cached))
             return cached
         clear_draft(db, draft_key, draft_profile)
 
     entries = build_digest_entries(db, config, client=client)
     parts = render_topic_parts(entries, config.destinations)
+    count("digest_preparation", entries=len(entries), parts=len(parts))
     return save_draft(db, draft_key, draft_profile, parts) if parts else []
 
 
@@ -275,9 +291,12 @@ def _run_export(
             else None
         )
         if not scheduled or (slot is not None and not edition_exists(db, slot)):
-            parts = _pending_parts(db, config, slot or "manual-preview")
-            if parts:
-                stage_edition(db, slot or _manual_edition_key(parts), parts, now=now)
+            with measure("digest_preparation"):
+                parts = _pending_parts(db, config, slot or "manual-preview")
+                if parts:
+                    stage_edition(
+                        db, slot or _manual_edition_key(parts), parts, now=now
+                    )
         if not ready_to_send(db, clock()):
             return DispatchResult(uncertain=recovered, rejected=rejected)
         if sender is None:
@@ -443,8 +462,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.listen_telegram:
             asyncio.run(listen_telegram(config))
             return 0
-        result = run_cycle(config)
-        scheduled = export_due_digest(config)
+        with observe_cycle():
+            result = run_cycle(config)
+            count(
+                "cycle",
+                received=result.received,
+                processed=result.processed,
+                deferred=result.deferred,
+            )
+            scheduled = export_due_digest(config)
     except (ConfigError, TelegramSourceError) as error:
         parser.error(str(error))
 
