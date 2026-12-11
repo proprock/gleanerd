@@ -124,3 +124,17 @@ def _shorten(text: str, limit: int) -> str:
         "utf-16-le", errors="ignore"
     )
     return prefix.rstrip() + "…"
+
+
+class RetryDelivery(RuntimeError):
+    def __init__(self, message: str, *, retry_after: int = 0):
+        super().__init__(message)
+        self.retry_after = retry_after
+
+
+class RejectDelivery(RuntimeError):
+    """Telegram confirmed a permanent rejection."""
+
+
+class UncertainDelivery(RuntimeError):
+    """A message may have been accepted without a usable confirmation."""

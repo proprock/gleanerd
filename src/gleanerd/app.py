@@ -1,10 +1,13 @@
 import argparse
 import asyncio
+import json
+import os
 import sys
 from collections.abc import Callable, Sequence
 from contextlib import closing
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
+from hashlib import sha256
 from pathlib import Path
 from sqlite3 import Connection
 
@@ -16,7 +19,17 @@ from gleanerd.config import (
     telegram_sources,
 )
 from gleanerd.digest import DigestEntry, build_digest_entries
-from gleanerd.export.telegram import render_topic_parts
+from gleanerd.export.bot import BotSender
+from gleanerd.export.delivery import (
+    DispatchResult,
+    delivery_status,
+    dispatch_pending,
+    export_lock,
+    ready_to_send,
+    recover_inflight,
+    stage_edition,
+)
+from gleanerd.export.telegram import Sender, render_topic_parts
 from gleanerd.model import configured_model
 from gleanerd.preferences import select_stories
 from gleanerd.processing.pipeline import process_batch
@@ -130,6 +143,41 @@ def preview_digest(
         return build_digest_entries(db, config, client=configured_model(config))
 
 
+def export_digest(
+    config: Config,
+    *,
+    data_dir: Path = Path(".local"),
+    clock: Callable[[], datetime] = _utc_now,
+    sender: Sender | None = None,
+) -> DispatchResult:
+    database = data_dir / "gleanerd.sqlite3"
+    if not database.exists():
+        return DispatchResult()
+    with export_lock(data_dir), closing(open_database(database)) as db:
+        recovered = recover_inflight(db)
+        entries = build_digest_entries(db, config, client=configured_model(config))
+        parts = render_topic_parts(entries, config.destinations)
+        if parts:
+            versions = sorted(version for part in parts for version in part.updates)
+            fingerprint = sha256(
+                json.dumps(versions, separators=(",", ":")).encode()
+            ).hexdigest()
+            stage_edition(db, f"manual/{fingerprint[:24]}", parts, now=clock())
+        if not ready_to_send(db, clock()):
+            return DispatchResult(uncertain=recovered)
+        if sender is None:
+            sender = BotSender(os.environ.get("GLEANERD_TELEGRAM_BOT_TOKEN", ""))
+        result = dispatch_pending(db, sender, clock=clock)
+        return replace(result, uncertain=result.uncertain + recovered)
+
+
+def _print_dispatch(result: DispatchResult) -> None:
+    print(
+        f"Telegram parts sent {result.sent}, awaiting retry {result.retried}, "
+        f"uncertain {result.uncertain}, rejected {result.rejected}."
+    )
+
+
 def operator_status(data_dir: Path = Path(".local")) -> list[SourceHealth]:
     database = data_dir / "gleanerd.sqlite3"
     if not database.exists():
@@ -153,6 +201,20 @@ def _print_status() -> None:
         if item.retry_at:
             line += f" Next retry {item.retry_at.isoformat(timespec='seconds')}."
         print(line)
+
+    database = Path(".local/gleanerd.sqlite3")
+    if database.exists():
+        with closing(open_database(database)) as db:
+            counts, issues = delivery_status(db)
+        if counts:
+            print(
+                "Telegram deliveries "
+                + ", ".join(f"{key} {count}" for key, count in sorted(counts.items()))
+            )
+            for issue in issues:
+                print(
+                    f"{issue.key} → {issue.destination} · {issue.status} · {issue.error}"
+                )
 
 
 async def listen_telegram(config: Config, *, data_dir: Path = Path(".local")) -> None:
@@ -208,6 +270,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         action="store_true",
         help="Print Telegram destinations and rendered digest parts.",
     )
+    mode.add_argument(
+        "--send-digest",
+        action="store_true",
+        help="Send selected entries to configured Telegram channels.",
+    )
     args = parser.parse_args(argv)
 
     try:
@@ -217,6 +284,12 @@ def main(argv: Sequence[str] | None = None) -> int:
                 print(f"{part.topic} → {part.destination}")
                 print(part.html, end="\n\n")
             return 0
+        if args.send_digest:
+            delivery = export_digest(config)
+            _print_dispatch(delivery)
+            return int(
+                bool(delivery.retried or delivery.rejected or delivery.uncertain)
+            )
         if args.status:
             _print_status()
             return 0

@@ -134,7 +134,7 @@ Read pending publications in bounded batches. Compute the result outside
 SQLite, then save it with the pending revision that was read. The save returns
 false if that revision has been replaced or processed. A successful save updates
 the story, the publication's contribution and the processing state in the
-same transaction. The schema also defines the delivery records for later export.
+same transaction.
 
 Persist a story change and the publication's processed state in one transaction. Keep network calls outside write transactions. Use a single application writer and bounded work batches. Compare against a configurable recent window. Expire old content in batches and keep delivery keys at least as long as replay is possible.
 
@@ -151,7 +151,15 @@ counts without contacting publishers. Failed RSS refreshes still allow
 cached imports and the pending processing step. Telegram channel resolution
 and history retries run independently within the authenticated listener.
 
-For export, use a unique local delivery key per destination and payload part. Retry definite transient failures with backoff. A timeout after transmission or a crash during send leaves an uncertain delivery. Flag it and skip automatic resend by default. This can miss one part but avoids repeatedly posting it. Report counts for received, pending, grouped, selected, sent and uncertain items.
+Export stores an edition, its rendered parts and their story versions in
+one transaction. Each version is reserved once. A successful response saves
+the Telegram message ID and marks the corresponding versions shown together.
+The sender uses the configured bot token only with Telegram's official HTTPS
+endpoint. Connection failures before transmission and explicit rate-limit
+rejections are retried with backoff. Permanent rejections and ambiguous
+responses are available for inspection in operator status. The export lock
+ensures a restarted sender can mark interrupted in-flight parts uncertain.
+Uncertain parts are skipped on future runs.
 
 ## Operational scope
 

@@ -85,6 +85,18 @@ uv run --locked gleanerd --config .local/config.toml --preview-digest
 The preview keeps each contribution in its source language. When an extract
 from the model is unavailable, it displays a short source excerpt.
 
+To publish the selected entries immediately, set
+`GLEANERD_TELEGRAM_BOT_TOKEN` in the environment. The bot needs permission to
+post in each destination channel. Run:
+
+```sh
+uv run --locked gleanerd --config .local/config.toml --send-digest
+```
+
+Delivery stores rendered parts before contacting Telegram. Repeating the
+command resumes eligible retries. Inspect rejected and uncertain parts with
+`--status`. They require operator review before any manual resend.
+
 Run the development checks with:
 
 ```sh

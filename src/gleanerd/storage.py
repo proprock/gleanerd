@@ -37,6 +37,41 @@ CREATE TABLE IF NOT EXISTS story_selections (
     reason TEXT NOT NULL
 )
 """
+_DELIVERY_EDITIONS = """
+CREATE TABLE IF NOT EXISTS delivery_editions (
+    edition_key TEXT PRIMARY KEY NOT NULL,
+    created_at TEXT NOT NULL
+)
+"""
+_DELIVERIES = """
+CREATE TABLE IF NOT EXISTS deliveries (
+    destination TEXT NOT NULL,
+    delivery_key TEXT NOT NULL,
+    payload TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending'
+        CHECK (status IN ('pending', 'sending', 'sent', 'uncertain', 'rejected')),
+    message_id INTEGER,
+    edition_key TEXT REFERENCES delivery_editions(edition_key),
+    part_number INTEGER,
+    topic TEXT,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    retry_at TEXT,
+    error TEXT,
+    PRIMARY KEY (destination, delivery_key),
+    UNIQUE (edition_key, part_number)
+)
+"""
+_DELIVERY_UPDATES = """
+CREATE TABLE IF NOT EXISTS delivery_updates (
+    story_id TEXT NOT NULL,
+    number INTEGER NOT NULL,
+    destination TEXT NOT NULL,
+    delivery_key TEXT NOT NULL,
+    PRIMARY KEY (story_id, number),
+    FOREIGN KEY (story_id, number) REFERENCES story_updates(story_id, number),
+    FOREIGN KEY (destination, delivery_key) REFERENCES deliveries(destination, delivery_key)
+)
+"""
 _SCHEMA = f"""
 BEGIN IMMEDIATE;
 
@@ -89,20 +124,13 @@ CREATE TABLE IF NOT EXISTS story_sources (
 
 CREATE INDEX IF NOT EXISTS story_sources_story ON story_sources (story_id);
 
-CREATE TABLE IF NOT EXISTS deliveries (
-    destination TEXT NOT NULL,
-    delivery_key TEXT NOT NULL,
-    payload TEXT NOT NULL,
-    status TEXT NOT NULL DEFAULT 'pending'
-        CHECK (status IN ('pending', 'sending', 'sent', 'uncertain')),
-    message_id INTEGER,
-    PRIMARY KEY (destination, delivery_key)
-);
-
+{_DELIVERY_EDITIONS};
+{_DELIVERIES};
+{_DELIVERY_UPDATES};
 {_FETCH_FAILURES};
 {_STORY_UPDATES};
 {_STORY_SELECTIONS};
-PRAGMA user_version = 6;
+PRAGMA user_version = 7;
 COMMIT;
 """
 
@@ -173,7 +201,7 @@ def stories_for_selection(
 def save_story_selection(
     db: sqlite3.Connection, selection: StorySelection, *, number: int, profile_key: str
 ) -> bool:
-    with _write_transaction(db):
+    with write_transaction(db):
         changed = db.execute(
             "UPDATE stories SET topic = ?, relevance = ?, selection_attempts = 0 WHERE id = ? AND update_number = ?",
             (
@@ -282,6 +310,11 @@ def selected_story_updates(
         JOIN story_selections ON story_selections.story_id = stories.id
         WHERE shown_at IS NULL AND topic <> '' AND relevance > 0
           AND story_selections.update_number = stories.update_number AND profile_key = ?
+          AND NOT EXISTS (
+              SELECT 1 FROM delivery_updates
+              WHERE delivery_updates.story_id = story_updates.story_id
+                AND delivery_updates.number = story_updates.number
+          )
         ORDER BY story_updates.rowid LIMIT ?
         """,
         (profile_key, limit),
@@ -365,8 +398,8 @@ def open_database(path: Path) -> sqlite3.Connection:
         version = db.execute("PRAGMA user_version").fetchone()[0]
         if version == 0:
             db.executescript(_SCHEMA)
-        elif version in {1, 2, 3, 4, 5}:
-            with _write_transaction(db):
+        elif version in {1, 2, 3, 4, 5, 6}:
+            with write_transaction(db):
                 current = db.execute("PRAGMA user_version").fetchone()[0]
                 if current == 1:
                     db.execute(
@@ -385,8 +418,20 @@ def open_database(path: Path) -> sqlite3.Connection:
                     db.execute(
                         "ALTER TABLE stories ADD COLUMN selection_attempts INTEGER NOT NULL DEFAULT 0"
                     )
-                    db.execute("PRAGMA user_version = 6")
-        elif version != 6:
+                if current in {1, 2, 3, 4, 5, 6}:
+                    db.execute("ALTER TABLE deliveries RENAME TO legacy_deliveries")
+                    db.execute(_DELIVERY_EDITIONS)
+                    db.execute(_DELIVERIES)
+                    db.execute(
+                        """
+                        INSERT INTO deliveries (destination, delivery_key, payload, status, message_id)
+                        SELECT destination, delivery_key, payload, status, message_id FROM legacy_deliveries
+                        """
+                    )
+                    db.execute("DROP TABLE legacy_deliveries")
+                    db.execute(_DELIVERY_UPDATES)
+                    db.execute("PRAGMA user_version = 7")
+        elif version != 7:
             raise sqlite3.DatabaseError(
                 f"Unsupported database schema version {version}. "
                 "Use a compatible version of gleanerd."
@@ -426,7 +471,7 @@ def save_source(db: sqlite3.Connection, source: Source) -> None:
 def record_fetch_success(
     db: sqlite3.Connection, source_id: str, fetched_at: datetime
 ) -> None:
-    with _write_transaction(db):
+    with write_transaction(db):
         db.execute(
             "UPDATE sources SET last_successful_fetch = ? WHERE id = ?",
             (_as_utc(fetched_at), source_id),
@@ -654,7 +699,7 @@ def save_processing_result(
     expected_story_update: int | None = None,
 ) -> bool:
     """Commit a computed result, returning False if its pending revision changed."""
-    with _write_transaction(db):
+    with write_transaction(db):
         if expected_story_update is not None:
             current = db.execute(
                 "SELECT update_number FROM stories WHERE id = ?", (story.id,)
@@ -742,7 +787,7 @@ def store_history_page(
     covered_through: int,
     publications: Iterable[Publication],
 ) -> int:
-    with _write_transaction(db):
+    with write_transaction(db):
         changed = db.execute(
             "UPDATE sources SET cursor = ? WHERE id = ? AND kind = 'telegram' AND cursor IS ?",
             (
@@ -759,7 +804,7 @@ def store_history_page(
 
 
 @contextmanager
-def _write_transaction(db: sqlite3.Connection) -> Generator[None]:
+def write_transaction(db: sqlite3.Connection) -> Generator[None]:
     db.execute("BEGIN IMMEDIATE")
     try:
         yield
