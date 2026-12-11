@@ -329,3 +329,21 @@ L21. The evaluator's recorded match did not determine preview eligibility.
 Offline overlap tests verify that equal text with identical bindings
 shares a request, a different binding uses its own request, and a
 highlighted copy prevents a proposed group skip without removing any links.
+
+## Applied criteria
+
+Use `--mode pipeline --apply-criteria` on the same fixture to apply Phase 1
+decisions. On the M1 the 30-item run took 89.88 seconds and left no pending
+publications. The two criteria calls took 2.65 seconds combined. One
+standalone ignore was suppressed and one highlight was routed to transport.
+The plain forward and the later schedule correction retained their labeled
+links. No expected entry was missing and no labeled exclusion reached
+preview. The known cross-language repeat still appeared separately.
+
+The replay made 12 comparison calls, unchanged from observation and the
+baseline. It made two semantic selection calls and 18 excerpt calls. The
+ignored example had no comparison candidate, so the criteria saved no
+comparison call on this fixture. These single runs include variation in
+model latency and ordinary selection and are not a production speed estimate.
+Offline tests use a fake Telegram sender and cover delivery, priority,
+source attribution, preserved corrections and reprocessing after rule removal.

@@ -206,5 +206,31 @@ def test_criteria_migration_keeps_pending_publications(database_path):
         evaluation = CriterionEvaluation("highlight", ("fixture",))
         save_criterion_evaluation(db, item, "versioned-rules", evaluation)
         assert read_criterion_evaluation(db, item, "versioned-rules") == evaluation
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 10
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 11
         assert db.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+
+
+def test_suppression_migration_keeps_cached_criteria(database_path):
+    from gleanerd.storage import (
+        CriterionEvaluation,
+        open_database,
+        pending_publications,
+        read_criterion_evaluation,
+        save_criterion_evaluation,
+        save_publication,
+    )
+
+    evaluation = CriterionEvaluation("ignore", ("fixture",))
+    with closing(open_database(database_path)) as db:
+        save_publication(db, _publication("A synthetic item ready for evaluation."))
+        (item,) = pending_publications(db, limit=1)
+        save_criterion_evaluation(db, item, "versioned-rules", evaluation)
+        db.execute("ALTER TABLE publication_criteria DROP COLUMN suppressed")
+        db.execute("PRAGMA user_version = 10")
+
+    with closing(open_database(database_path)) as db:
+        assert read_criterion_evaluation(db, item, "versioned-rules") == evaluation
+        assert (
+            db.execute("SELECT suppressed FROM publication_criteria").fetchone()[0] == 0
+        )
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 11

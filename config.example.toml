@@ -40,6 +40,8 @@ exclude = ["advertising"]
 exceptions = ["pricing change", "pricing changes"]
 
 [processing]
+# Set to "observe" for measurements or "apply" to enable source criteria.
+# criteria_mode = "off"
 lookback_hours = 168
 candidate_limit = 5
 

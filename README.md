@@ -74,7 +74,13 @@ explicit channels too. Criteria do not change source processing permissions.
 
 Set `criteria_mode = "observe"` in `[processing]` to record proposed
 decisions alongside the ordinary output. The default `off` adds no criteria
-requests. The processing log reports aggregate decision counts and timing.
+requests. Set `criteria_mode = "apply"` to apply the decisions. A highlight
+raises the story's delivery priority when it can be routed to an enabled
+topic. A confirmed ignore can suppress a standalone new item. Exact-copy
+links, edits and potential updates to retained stories still proceed.
+Suppressed publications stay stored and can be reconsidered after a rule
+or model change. The processing log reports aggregate decision counts
+and timing.
 
 Set `TELEGRAM_API_ID` and `TELEGRAM_API_HASH` in the environment. Place an
 existing signed-in user session at `.local/telegram.session` with permissions

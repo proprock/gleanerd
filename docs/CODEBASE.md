@@ -64,7 +64,13 @@ prompts, actions, model and endpoint. A valid highlight wins simultaneous
 ignore matches. A positive ignore can propose exclusion. A miss or
 uncertainty permits ordinary processing. A failed request produces no cached
 decision, and an evaluation racing a publication edit cannot apply to the
-new revision. Prompts and model replies are kept out of the database.
+new revision. The database keeps criterion names and the rules version
+rather than the prompts or replies. In apply mode a confirmed ignore can
+suppress a new group when no stored candidate is available. The publication
+and its decision remain stored. A changed model, changed bindings or
+disabled criteria return suppressed items to pending. A processed,
+highlighted copy can make its story eligible for selection and raise its
+priority. The ordinary topic router still needs an enabled destination.
 
 Pending batches are assigned to stories when inference is enabled. Exact
 repeats attach their source without opening another story update. A material

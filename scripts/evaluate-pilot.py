@@ -119,7 +119,8 @@ def _observations(db: Connection) -> dict[str, dict]:
         """
         SELECT p.native_id, p.processing_state, p.processing_attempts,
                s.id AS story_id, s.topic, a.contribution, selection.reason,
-               criteria.decision AS criterion_decision
+               criteria.decision AS criterion_decision,
+               coalesce(criteria.suppressed, 0) AS criteria_suppressed
         FROM publications AS p
         LEFT JOIN story_sources AS a ON a.publication_id = p.id
         LEFT JOIN stories AS s ON s.id = a.story_id
@@ -178,7 +179,9 @@ def _summarize(
         ],
         "selection_decisions": dict(
             Counter(
-                "selected"
+                "suppressed"
+                if state["criteria_suppressed"]
+                else "selected"
                 if state["topic"]
                 else "excluded"
                 if state["reason"]
@@ -311,18 +314,39 @@ def main() -> None:
         required=True,
         help="Write the synthetic results as JSON.",
     )
-    parser.add_argument(
+    criteria_options = parser.add_mutually_exclusive_group()
+    criteria_options.add_argument(
         "--observe-criteria",
-        action="store_true",
+        dest="criteria_mode",
+        action="store_const",
+        const="observe",
+        default="off",
         help="Evaluate synthetic source criteria without applying them.",
     )
+    criteria_options.add_argument(
+        "--apply-criteria",
+        dest="criteria_mode",
+        action="store_const",
+        const="apply",
+        help="Apply source criteria to the synthetic stream.",
+    )
     args = parser.parse_args()
+    if args.criteria_mode != "off" and args.mode != "pipeline":
+        parser.error("Criteria evaluation requires --mode pipeline.")
     settings = load_config(args.config)
     model = configured_model(settings)
     if model is None or not model.settings.local:
         parser.error("Configure a loopback model before running the evaluation.")
     fixture = json.loads(_FIXTURE.read_text())
     cases = [Case(**case) for case in fixture["publications"]]
+    expected_stream = fixture.get("stream_expectations", {})
+    if args.criteria_mode == "apply":
+        cases = [
+            replace(case, selected=bool(expected_stream[case.id]["filtered_topic"]))
+            if case.id in expected_stream
+            else case
+            for case in cases
+        ]
     config = replace(
         settings,
         sources={case.source: {"processing": "local"} for case in cases},
@@ -333,10 +357,10 @@ def main() -> None:
             for number, topic in enumerate(fixture["topics"], 1)
         },
         export_schedule=None,
-        criteria_mode="observe" if args.observe_criteria else "off",
+        criteria_mode=args.criteria_mode,
         criteria=fixture.get("criteria", {}),
         source_criteria=fixture.get("source_criteria", {})
-        if args.observe_criteria
+        if args.criteria_mode != "off"
         else {},
     )
     modes = ("exact", "pipeline") if args.mode == "both" else (args.mode,)
@@ -347,7 +371,7 @@ def main() -> None:
         "timeout_seconds": model.settings.timeout,
         "criteria_mode": config.criteria_mode,
         "input_order": [case.id for case in cases],
-        "stream_expectations": fixture.get("stream_expectations", {}),
+        "stream_expectations": expected_stream,
     }
     with TemporaryDirectory(prefix="gleanerd-eval-") as directory:
         for mode in modes:
@@ -364,8 +388,8 @@ def main() -> None:
                 for case in cases
                 if observed["observations"][case.id]["criterion_decision"] == "ignore"
                 and bool(
-                    fixture["stream_expectations"][case.id]["filtered_topic"]
-                    if case.id in fixture.get("stream_expectations", {})
+                    expected_stream[case.id]["filtered_topic"]
+                    if case.id in expected_stream
                     else case.selected
                 )
             ]

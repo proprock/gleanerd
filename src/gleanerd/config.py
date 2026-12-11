@@ -95,7 +95,7 @@ class Config:
     export_schedule: ExportSchedule | None = None
     telegram_folders: dict[str, TelegramFolder] = field(default_factory=dict)
     criteria: dict[str, str] = field(default_factory=dict)
-    criteria_mode: Literal["off", "observe"] = "off"
+    criteria_mode: Literal["off", "observe", "apply"] = "off"
     criterion_overrides: dict[str, dict[str, CriterionBinding]] = field(
         default_factory=dict
     )
@@ -140,8 +140,17 @@ def load_config(path: Path) -> Config:
 
     processing = _table(data, "processing")
     criteria_mode = processing.get("criteria_mode", "off")
-    if criteria_mode != "off" and criteria_mode != "observe":
-        raise ConfigError("Processing criteria_mode must be off or observe.")
+    match criteria_mode:
+        case "observe":
+            mode = "observe"
+        case "apply":
+            mode = "apply"
+        case "off":
+            mode = "off"
+        case _:
+            raise ConfigError(
+                "Processing criteria_mode must be off, observe, or apply."
+            )
     defaults = ComparisonSettings()
     lookback = processing.get("lookback_hours", defaults.lookback_hours)
     limit = processing.get("candidate_limit", defaults.candidate_limit)
@@ -174,7 +183,7 @@ def load_config(path: Path) -> Config:
         export_schedule=_export_schedule(export),
         telegram_folders=_telegram_folders(data, criteria),
         criteria=criteria,
-        criteria_mode="observe" if criteria_mode == "observe" else "off",
+        criteria_mode=mode,
         criterion_overrides=overrides,
         source_criteria=resolve_source_criteria({}, overrides),
     )
