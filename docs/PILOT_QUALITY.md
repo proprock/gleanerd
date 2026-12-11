@@ -278,12 +278,13 @@ whose correct story was absent from the lexical shortlist.
 
 A separate read-only pilot replay verified three versions of one engine
 announcement with no confirmed upstream metadata, yielding one preview
-entry with all three observed links. The resumed Telegram listener recovered
-two exact copies of the Astra 6.3 announcement in the recorded window.
-They produced one entry with both source links, with the confirmed
-Telegram original first. Neither copy introduced a substantive change.
-The live applications used their original checkout. The replays used
-temporary databases and sent no messages.
+entry with all three observed links. Six publications about Astra 6.3
+were present in the recovered 20:00–20:30 CET window. Four used the
+order `6.3 Astra` and two used `Astra 6.3`. Replaying all six in
+publication order yielded one story and one preview entry with all six
+source links. The model labeled the three retellings and the later
+bulletin as repeats. The last publication was an exact forward of that
+bulletin. The replays used temporary databases and sent no messages.
 
 ## Stream baseline
 
