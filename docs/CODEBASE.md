@@ -36,7 +36,10 @@ Candidate retrieval reads processed stories with recent supporting publications.
 The lookback is measured from when the application retrieved the publication.
 `processing.lookback_hours` sets the window and `processing.candidate_limit`
 caps the shortlist. A match carries the shared links, names, dates, identifiers
-and words as evidence. Retrieving a candidate leaves the publication pending.
+and words as evidence. If an incoming publication names a formal reference,
+shared names alone are insufficient. A candidate needs a shared link, shared
+identifier, both a shared name and date, or three shared words other than the
+matched names. Retrieving a candidate leaves the publication pending.
 
 Model requests use the configured Chat Completions endpoint. A model name is
 required to enable inference. The adapter sends one request at a time, with up
@@ -45,8 +48,10 @@ to five comparison candidates and up to 3,000 characters per publication.
 literal loopback addresses. Non-loopback endpoints require HTTPS and explicit
 `processing = "external"` permission for every publication sent. The adapter
 uses no proxy or redirect. Disabled and unknown sources do not enter inference.
-An unavailable endpoint or invalid output leaves stored pending work ready
-for retry.
+The model receives short request-local candidate labels. The application maps
+validated labels back to stable story IDs and checks the cited publication
+IDs. An unavailable endpoint or invalid output leaves stored pending work
+ready for retry.
 
 Pending batches are assigned to stories when inference is enabled. Exact
 repeats attach their source without opening another story update. A material
@@ -60,7 +65,9 @@ Selection stores relevance, one primary topic, secondary tags and a short
 reason. The local rules match phrases in the story excerpt with case and
 punctuation normalized. Exceptions take precedence over exclusions, and
 topic priority breaks ties between matching topics. An authorized loopback
-model can interpret unmatched free-text rules. Profiles stay local. Editing
+model can interpret unresolved free-text rules, including a paraphrased
+exception. If the model cannot resolve a story with an explicit exclusion,
+the application saves that exclusion and its reason. Profiles stay local. Editing
 the profile makes existing selections eligible for reevaluation on the next
 cycle.
 

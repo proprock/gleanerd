@@ -134,3 +134,40 @@ def test_forward_commentary_matches_public_origin_by_native_channel_id(tmp_path)
         match.supporting_publication.publication.original_url
         == "https://t.me/observatory/5"
     )
+
+
+def test_named_notice_requires_more_evidence_than_shared_words(tmp_path):
+    from gleanerd.config import ComparisonSettings
+    from gleanerd.processing.candidates import find_candidates
+
+    original = "Lumenvale opened an engineering lab at North Quay."
+    pricing = "Lumenvale announced higher subscription prices for North Quay in PR-671."
+    url = "https://news.example.org/pricing"
+    with closing(open_database(tmp_path / "stories.sqlite3")) as db:
+        save_source(db, Source("source", "rss", "https://news.example.org/feed.xml"))
+        _stored_story(db, "lab", original)
+        _stored_story(db, "prices", "Lumenvale published its price notice PR-671.")
+        _stored_story(
+            db, "direct-link", "The publisher announced a price increase.", url=url
+        )
+        incoming = Publication("source", "new", pricing, _NOW, original_url=url)
+        matches = find_candidates(db, incoming, now=_NOW, settings=ComparisonSettings())
+
+    assert {match.story.id for match in matches} == {"direct-link", "prices"}
+
+
+def test_new_identifier_keeps_candidate_with_shared_event_details(tmp_path):
+    from gleanerd.config import ComparisonSettings
+    from gleanerd.processing.candidates import find_candidates
+
+    original = (
+        "Acme Atlas database release adds online backups and encrypted snapshots."
+    )
+    correction = f"{original} The vendor confirmed version v2.4.0."
+    with closing(open_database(tmp_path / "stories.sqlite3")) as db:
+        save_source(db, Source("source", "rss", "https://news.example.org/feed.xml"))
+        _stored_story(db, "release", original)
+        incoming = Publication("source", "new", correction, _NOW)
+        matches = find_candidates(db, incoming, now=_NOW, settings=ComparisonSettings())
+
+    assert [match.story.id for match in matches] == ["release"]

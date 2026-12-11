@@ -161,3 +161,45 @@ retrieval in the running pilot pending a broader labeled sample. The isolated
 model store was removed after the run.
 
 [Qwen3 Embedding model tags](https://ollama.com/library/qwen3-embedding/tags)
+
+## Follow-up replay for grouping and exclusions
+
+The same 18 publications were replayed on the M1 with the same model,
+comparison window, shortlist size and interest profile. Each replay used an
+isolated Ollama instance and a fresh application database. The first run
+captured model decisions against the original implementation. Four otherwise
+well-formed decisions contained transcription errors in 32-character story IDs.
+The model also treated the English software paraphrase as a material update
+and associated the pricing notice with the engineering lab because the two
+shared an actor and location. Both advertisements were sent for semantic
+selection and their replies used publication terms as secondary topic keys.
+The application rejected those replies, leaving neither advertisement with
+a saved reason.
+
+The comparison now gives the model short candidate labels, checks the cited
+publication IDs, and maps each validated label back to its stable story ID.
+The prompt distinguishes a paraphrase from a new fact. For a publication with
+a formal reference, the shortlist requires a shared link, identifier, name and
+date, or enough shared words beyond the names. This separates the pricing
+notice from the lab while preserving strong matches to earlier coverage that
+omits the reference. An explicit exclusion supplies a saved fallback reason
+when the model cannot establish an applicable exception. Valid semantic
+exceptions and exact phrase exceptions can still qualify.
+
+| Metric | Stage 5.2 pipeline | Diagnostic replay | L5 replay |
+| --- | ---: | ---: | ---: |
+| Previewed entries | 10 | 10 | 10 |
+| Important corrections missing from preview | 1 | 1 | 0 |
+| Stories that merged distinct labeled events | 1 | 1 | 0 |
+| Separately previewed repeats | 2 | 2 | 1 |
+| Advertisements with a saved reason for exclusion | 0/2 | 0/2 | 2/2 |
+| Entries with text unsupported by the attributed publication | 0 | 0 | 0 |
+| Publications left pending | 2 | 4 | 0 |
+
+The price report and lab appeared as separate stories, and the Russian price
+report attached to the price story. The software paraphrase did not generate
+a version and both material corrections appeared in the preview. The
+Russian nebula translation still showed separately. It had no matching
+lexical candidate. These are fixture results with a nondeterministic local
+model. The running pilot continues on its existing checkout while the
+week-long workload observation is pending.

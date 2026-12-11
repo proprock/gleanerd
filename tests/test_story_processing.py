@@ -173,10 +173,10 @@ def test_exact_batch_copy_retains_its_separate_prior_story_for_correction(tmp_pa
         def open(self, request, *, timeout):
             data = json.loads(json.loads(request.data)["messages"][1]["content"])
             prior = data["candidates"][0]
-            assert prior["story_id"] == "prior"
+            assert prior["story_id"] == "S1"
             reply = {
                 "decision": "correction",
-                "story_id": "prior",
+                "story_id": prior["story_id"],
                 "publication_ids": sorted(
                     {data["incoming"]["publication_id"], prior["publication_id"]}
                 ),
