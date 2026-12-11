@@ -10,6 +10,11 @@ channel = "example_input"
 enabled = false
 processing = "local"
 
+# Use the exact title of a Telegram folder in the signed-in user account.
+# [telegram.folders.news]
+# title = "News"
+# processing = "local"
+
 [topics.technology]
 enabled = true
 priority = 2

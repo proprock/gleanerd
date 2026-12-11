@@ -102,6 +102,18 @@ async def wait_for_disconnect(client: TelegramClient) -> bool:
     return True
 
 
+def channel_destinations(channel: Channel) -> set[Destination]:
+    aliases: set[Destination] = {
+        f"@{alias.username.lower()}"
+        for alias in channel.usernames or ()
+        if alias.active
+    }
+    if channel.username:
+        aliases.add(f"@{channel.username.lower()}")
+    aliases.add(utils.get_peer_id(channel))
+    return aliases
+
+
 async def resolve_channels(
     client: EntityClient,
     inputs: Mapping[str, Destination],
@@ -122,15 +134,7 @@ async def resolve_channels(
             raise TelegramSourceError(
                 f"Source '{source_id}' must be a broadcast channel joined by the user."
             )
-        aliases = {
-            f"@{alias.username.lower()}"
-            for alias in channel.usernames or ()
-            if alias.active
-        }
-        if channel.username:
-            aliases.add(f"@{channel.username.lower()}")
-        peer_id = utils.get_peer_id(channel)
-        if peer_id in outputs or not aliases.isdisjoint(outputs):
+        if not channel_destinations(channel).isdisjoint(outputs):
             continue
         if channel.id in seen:
             raise TelegramSourceError(

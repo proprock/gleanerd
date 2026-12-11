@@ -46,6 +46,22 @@ For live Telegram input, choose broadcast channels under `sources` with
 or a private post link. The user account must already have joined the channels,
 and private channels must be known to the Telethon session.
 
+Alternatively, take input channels from a Telegram folder in the signed-in
+account. Use the exact folder title and choose a local config key.
+
+```toml
+[telegram.folders.tech]
+title = "IT"
+processing = "local"
+```
+
+The listener resolves the folder at startup. It keeps joined broadcast
+channels, skips export destinations and reuses existing source keys and
+history cursors by Telegram channel ID. Enabled explicit sources keep their
+own settings. A channel present in multiple folders is ingested once and
+keeps the most restrictive configured processing permission. Restart the
+listener after changing folder membership in Telegram.
+
 Set `TELEGRAM_API_ID` and `TELEGRAM_API_HASH` in the environment. Place an
 existing signed-in user session at `.local/telegram.session` with permissions
 `0600`. Then run:
