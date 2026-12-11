@@ -293,7 +293,8 @@ used the pilot's Ollama model and did not connect to Telegram.
   credentials, encoded session keys or 64-byte prefixes of stored publication
   bodies. The scan does not check arbitrary excerpts.
 
-The listener and five-minute cycle are active for the two existing pilot
-sources. Daily-volume observation is in progress with scheduled delivery
-disabled. The retention rehearsal remains open until the retention policy is
-selected and implemented.
+The listener and five-minute cycle were started for the two initial pilot
+sources with scheduled delivery disabled. The observation needed for 5.4
+starts when the full intended source set is active. Collect seven consecutive
+days of normal ingestion and processing before choosing a retention policy
+and running the aged-data rehearsal. See [the blocking condition](../TODO.md).
