@@ -72,6 +72,13 @@ CREATE TABLE IF NOT EXISTS delivery_updates (
     FOREIGN KEY (destination, delivery_key) REFERENCES deliveries(destination, delivery_key)
 )
 """
+_EDITION_DRAFTS = """
+CREATE TABLE IF NOT EXISTS edition_drafts (
+    edition_key TEXT PRIMARY KEY NOT NULL,
+    profile_key TEXT NOT NULL,
+    parts TEXT NOT NULL
+)
+"""
 _SCHEMA = f"""
 BEGIN IMMEDIATE;
 
@@ -130,7 +137,8 @@ CREATE INDEX IF NOT EXISTS story_sources_story ON story_sources (story_id);
 {_FETCH_FAILURES};
 {_STORY_UPDATES};
 {_STORY_SELECTIONS};
-PRAGMA user_version = 7;
+{_EDITION_DRAFTS};
+PRAGMA user_version = 8;
 COMMIT;
 """
 
@@ -398,7 +406,7 @@ def open_database(path: Path) -> sqlite3.Connection:
         version = db.execute("PRAGMA user_version").fetchone()[0]
         if version == 0:
             db.executescript(_SCHEMA)
-        elif version in {1, 2, 3, 4, 5, 6}:
+        elif version in {1, 2, 3, 4, 5, 6, 7}:
             with write_transaction(db):
                 current = db.execute("PRAGMA user_version").fetchone()[0]
                 if current == 1:
@@ -430,8 +438,10 @@ def open_database(path: Path) -> sqlite3.Connection:
                     )
                     db.execute("DROP TABLE legacy_deliveries")
                     db.execute(_DELIVERY_UPDATES)
-                    db.execute("PRAGMA user_version = 7")
-        elif version != 7:
+                if current in {1, 2, 3, 4, 5, 6, 7}:
+                    db.execute(_EDITION_DRAFTS)
+                    db.execute("PRAGMA user_version = 8")
+        elif version != 8:
             raise sqlite3.DatabaseError(
                 f"Unsupported database schema version {version}. "
                 "Use a compatible version of gleanerd."

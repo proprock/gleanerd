@@ -7,6 +7,7 @@ from gleanerd.config import ConfigError, Destination
 from gleanerd.digest import DigestEntry, is_source_url
 
 TELEGRAM_TEXT_LIMIT = 4096
+_TELEGRAM_HTML_LIMIT = 32_768
 type StoryVersion = tuple[str, int]
 
 
@@ -46,10 +47,14 @@ def render_topic_parts(
     for topic, topic_entries in by_topic.items():
         html: list[str] = []
         updates: list[StoryVersion] = []
-        units = 0
+        units = html_bytes = 0
         for entry in topic_entries:
             body, size = _render_entry(entry, max_units)
-            if html and units + 2 + size > max_units:
+            body_bytes = len(body.encode())
+            if html and (
+                units + 2 + size > max_units
+                or html_bytes + 2 + body_bytes > _TELEGRAM_HTML_LIMIT
+            ):
                 parts.append(
                     DigestPart(
                         topic,
@@ -59,8 +64,10 @@ def render_topic_parts(
                         tuple(updates),
                     )
                 )
-                html, updates, units = [], [], 0
-            units += size + (2 if html else 0)
+                html, updates, units, html_bytes = [], [], 0, 0
+            separator = 2 if html else 0
+            units += size + separator
+            html_bytes += body_bytes + separator
             html.append(body)
             updates.append((entry.story_id, entry.number))
         if html:
@@ -78,6 +85,7 @@ def _render_entry(entry: DigestEntry, max_units: int) -> tuple[str, int]:
         (link.source_id or entry.source_id, link.url)
         for link in entry.source_links
         if is_source_url(link.url)
+        and len(_anchor("1", link.url).encode()) <= _TELEGRAM_HTML_LIMIT
     ]
     if not links:
         body = _shorten(description or entry.source_id or "…", max_units)
@@ -85,20 +93,36 @@ def _render_entry(entry: DigestEntry, max_units: int) -> tuple[str, int]:
 
     label, url = links[0]
     label = _shorten(label or "1", max_units)
-    anchors = [_anchor(label, url)]
+    anchor = _anchor(label, url)
+    if len(anchor.encode()) > _TELEGRAM_HTML_LIMIT:
+        label = "1"
+        anchor = _anchor(label, url)
+    anchors = [anchor]
+    anchor_bytes = len(anchor.encode())
+    desc_bytes = len(escape(description, quote=False).encode())
     link_units = _units(label)
     description_units = _units(description)
     separator = 2 if description else 0
     for extra_label, extra_url in links[1:]:
         extra_label = extra_label or str(len(anchors) + 1)
         size = 1 + _units(extra_label)
-        if description_units + separator + link_units + size > max_units:
+        extra_anchor = _anchor(extra_label, extra_url)
+        extra_bytes = 1 + len(extra_anchor.encode())
+        if (
+            description_units + separator + link_units + size > max_units
+            or desc_bytes + separator + anchor_bytes + extra_bytes
+            > _TELEGRAM_HTML_LIMIT
+        ):
             break
-        anchors.append(_anchor(extra_label, extra_url))
+        anchors.append(extra_anchor)
         link_units += size
+        anchor_bytes += extra_bytes
 
     if description:
         description = _shorten(description, max_units - link_units - 2)
+        description = _shorten_escaped(
+            description, _TELEGRAM_HTML_LIMIT - anchor_bytes - 2
+        )
     if description:
         return "\n\n".join(
             (escape(description, quote=False), "\n".join(anchors))
@@ -126,6 +150,21 @@ def _shorten(text: str, limit: int) -> str:
     return prefix.rstrip() + "…"
 
 
+def _shorten_escaped(text: str, byte_limit: int) -> str:
+    if len(escape(text, quote=False).encode()) <= byte_limit:
+        return text
+    if byte_limit < 3:
+        return ""
+    size = 3  # UTF-8 bytes for the ellipsis.
+    end = 0
+    for character in text:
+        size += len(escape(character, quote=False).encode())
+        if size > byte_limit:
+            break
+        end += 1
+    return text[:end].rstrip() + "…"
+
+
 class RetryDelivery(RuntimeError):
     def __init__(self, message: str, *, retry_after: int = 0):
         super().__init__(message)
@@ -138,3 +177,7 @@ class RejectDelivery(RuntimeError):
 
 class UncertainDelivery(RuntimeError):
     """A message may have been accepted without a usable confirmation."""
+
+
+class BotAuthenticationError(RuntimeError):
+    """The bot credentials must be fixed before any queued part can be sent."""

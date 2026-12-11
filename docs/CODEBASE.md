@@ -161,6 +161,15 @@ responses are available for inspection in operator status. The export lock
 ensures a restarted sender can mark interrupted in-flight parts uncertain.
 Uncertain parts are skipped on future runs.
 
+Each scheduled edition uses the local date in the configured IANA time zone
+as its key. The daily window opens at the configured wall-clock time. Preview
+and export share the formatter and the same draft payloads. Drafts preserve
+the exact HTML and source links until staging, while story versions remain
+eligible and no delivery rows exist. Any change to the profile, route or
+eligibility of an included version invalidates the corresponding draft.
+A restarted process can resume due parts of a staged edition independently of
+the daily window.
+
 ## Operational scope
 
 Keep the session file owner-readable only and credentials outside the repository. Restrict subscription lists explicitly, exclude output chats from input and suppress message bodies in normal logs. Per-source settings govern storage, local inference and external processing. Review source terms for the intended use before enabling the relevant processing mode. Input text is untrusted data and the model has no tools or access to credentials.

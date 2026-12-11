@@ -4,7 +4,12 @@ from contextlib import closing
 from http.client import HTTPException, HTTPSConnection
 
 from gleanerd.config import ConfigError, Destination
-from gleanerd.export.telegram import RejectDelivery, RetryDelivery, UncertainDelivery
+from gleanerd.export.telegram import (
+    BotAuthenticationError,
+    RejectDelivery,
+    RetryDelivery,
+    UncertainDelivery,
+)
 
 _TOKEN = re.compile(r"[0-9]+:[A-Za-z0-9_-]+")
 _MAX_REPLY = 32768
@@ -75,6 +80,10 @@ def _message_id(status: int, body: bytes) -> int:
                     seconds if type(seconds) is int and 0 < seconds <= 2**31 - 1 else 0
                 )
                 raise RetryDelivery("Telegram rate limit.", retry_after=retry_after)
-            if status in {400, 401, 403, 404}:
+            if status in {401, 404}:
+                raise BotAuthenticationError(
+                    "Telegram rejected the bot credentials. Check GLEANERD_TELEGRAM_BOT_TOKEN."
+                )
+            if status in {400, 403}:
                 raise RejectDelivery(f"Telegram rejected the message (HTTP {status}).")
     raise UncertainDelivery("Telegram returned no reliable delivery confirmation.")

@@ -97,6 +97,26 @@ Delivery stores rendered parts before contacting Telegram. Repeating the
 command resumes eligible retries. Inspect rejected and uncertain parts with
 `--status`. They require operator review before any manual resend.
 
+For scheduled export, add a daily time and an IANA time zone to the local
+configuration:
+
+```toml
+[export.schedule]
+time = "08:30"
+timezone = "Europe/Warsaw"
+```
+
+A normal cycle can send one nonempty edition per local date from the configured
+time until midnight. It also checks for eligible retries from earlier editions.
+Schedule regular invocations of the existing command to run this unattended.
+
+`--preview-digest` shows the destination and exact HTML for the due edition
+and any ready retries. A preview of a new edition saves a draft without
+reserving story versions or sending anything. The scheduled job reuses the
+draft while its entries remain eligible under the same profile and routes.
+Later arrivals can join the next edition. `--send-digest` remains the explicit
+way to publish immediately.
+
 Run the development checks with:
 
 ```sh

@@ -1,6 +1,7 @@
-from collections.abc import Callable, Generator, Sequence
+import json
+from collections.abc import Callable, Generator, Mapping, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
 from fcntl import LOCK_EX, LOCK_NB, flock
 from pathlib import Path
@@ -8,6 +9,7 @@ from sqlite3 import Connection, Row
 
 from gleanerd.config import ConfigError, Destination
 from gleanerd.export.telegram import (
+    BotAuthenticationError,
     DigestPart,
     RejectDelivery,
     RetryDelivery,
@@ -50,6 +52,53 @@ def export_lock(data_dir: Path) -> Generator[None]:
         yield
 
 
+def read_draft(db: Connection, key: str, profile_key: str) -> list[DigestPart]:
+    row = db.execute(
+        "SELECT parts FROM edition_drafts WHERE edition_key = ? AND profile_key = ?",
+        (key, profile_key),
+    ).fetchone()
+    if not row:
+        return []
+    return [
+        DigestPart(
+            part["topic"],
+            part["destination"],
+            part["html"],
+            part["text_units"],
+            tuple((story, number) for story, number in part["updates"]),
+        )
+        for part in json.loads(row["parts"])
+    ]
+
+
+def save_draft(
+    db: Connection, key: str, profile_key: str, parts: Sequence[DigestPart]
+) -> list[DigestPart]:
+    with write_transaction(db):
+        existing = read_draft(db, key, profile_key)
+        if existing:
+            return existing
+        db.execute(
+            """
+            INSERT INTO edition_drafts (edition_key, profile_key, parts) VALUES (?, ?, ?)
+            ON CONFLICT(edition_key) DO UPDATE SET profile_key = excluded.profile_key, parts = excluded.parts
+            """,
+            (
+                key,
+                profile_key,
+                json.dumps([asdict(part) for part in parts], ensure_ascii=False),
+            ),
+        )
+    return list(parts)
+
+
+def clear_draft(db: Connection, key: str, profile_key: str) -> None:
+    db.execute(
+        "DELETE FROM edition_drafts WHERE edition_key = ? AND profile_key = ?",
+        (key, profile_key),
+    )
+
+
 def edition_exists(db: Connection, key: str) -> bool:
     return (
         db.execute(
@@ -85,6 +134,7 @@ def stage_edition(
                     for story, version in part.updates
                 ),
             )
+        db.execute("DELETE FROM edition_drafts WHERE edition_key = ?", (key,))
     return True
 
 
@@ -93,6 +143,31 @@ def edition_deliveries(db: Connection, key: str) -> list[Delivery]:
         "SELECT * FROM deliveries WHERE edition_key = ? ORDER BY part_number", (key,)
     )
     return [_delivery(row) for row in rows]
+
+
+def preview_pending_deliveries(
+    db: Connection, now: datetime, routes: Mapping[str, Destination]
+) -> list[Delivery]:
+    rows = db.execute(
+        """
+        SELECT part.* FROM deliveries AS part
+        WHERE part.edition_key IS NOT NULL AND part.status = 'pending'
+          AND (part.retry_at IS NULL OR part.retry_at <= ?)
+          AND NOT EXISTS (
+              SELECT 1 FROM deliveries AS earlier
+              WHERE earlier.destination = part.destination AND earlier.rowid < part.rowid
+                AND earlier.edition_key IS NOT NULL AND earlier.status = 'pending'
+                AND earlier.retry_at > ?
+          )
+        ORDER BY part.rowid LIMIT 100
+        """,
+        (_timestamp(now), _timestamp(now)),
+    )
+    return [
+        _delivery(row)
+        for row in rows
+        if str(routes.get(row["topic"])) == row["destination"]
+    ]
 
 
 def _delivery(row: Row) -> Delivery:
@@ -118,6 +193,28 @@ def recover_inflight(db: Connection) -> int:
         WHERE status = 'sending' AND edition_key IS NOT NULL
         """
     ).rowcount
+
+
+def reject_changed_routes(db: Connection, routes: Mapping[str, Destination]) -> int:
+    rejected = 0
+    with write_transaction(db):
+        rows = list(
+            db.execute("""
+            SELECT DISTINCT topic, destination FROM deliveries
+            WHERE status = 'pending' AND edition_key IS NOT NULL
+        """)
+        )
+        for row in rows:
+            if str(routes.get(row["topic"])) != row["destination"]:
+                rejected += db.execute(
+                    """
+                    UPDATE deliveries SET status = 'rejected', retry_at = NULL,
+                        error = 'The configured Telegram destination changed.'
+                    WHERE topic = ? AND destination = ? AND status = 'pending' AND edition_key IS NOT NULL
+                    """,
+                    (row["topic"], row["destination"]),
+                ).rowcount
+    return rejected
 
 
 def delivery_status(db: Connection) -> tuple[dict[str, int], list[Delivery]]:
@@ -170,6 +267,9 @@ def dispatch_pending(
         part = _delivery(row)
         try:
             message_id = sender.send(part.destination, part.html)
+        except BotAuthenticationError as error:
+            _finish(db, part, "pending", error=str(error))
+            raise ConfigError(str(error)) from None
         except RetryDelivery as error:
             seconds = min(60 * 2 ** min(part.attempts, 6), 3600)
             retry_at = clock() + timedelta(seconds=max(seconds, error.retry_after))

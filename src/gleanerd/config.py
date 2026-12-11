@@ -2,9 +2,11 @@ import re
 import tomllib
 from collections.abc import Iterator
 from dataclasses import dataclass, field
+from datetime import datetime, time
 from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 type Destination = int | str
 type ProcessingPermission = Literal["local", "external", "disabled"]
@@ -40,6 +42,39 @@ class ComparisonSettings:
 
 
 @dataclass(frozen=True)
+class ExportSchedule:
+    time: time
+    zone: ZoneInfo
+
+    def edition_key(self, now: datetime) -> str | None:
+        if now.utcoffset() is None:
+            raise ValueError("An export clock must provide a time zone.")
+        local = now.astimezone(self.zone)
+        if local.time() < self.time:
+            return None
+        return f"daily/{local.date().isoformat()}"
+
+
+def _export_schedule(export: dict[str, object]) -> ExportSchedule | None:
+    raw = _table(export, "schedule")
+    if not raw:
+        return None
+    wall_time, zone = raw.get("time"), raw.get("timezone")
+    if not isinstance(wall_time, str) or not re.fullmatch(
+        r"[0-9]{2}:[0-9]{2}", wall_time
+    ):
+        raise ConfigError("export.schedule.time must be a quoted HH:MM value.")
+    if not isinstance(zone, str):
+        raise ConfigError("export.schedule.timezone must be an IANA zone name.")
+    try:
+        return ExportSchedule(time.fromisoformat(wall_time), ZoneInfo(zone))
+    except ValueError, ZoneInfoNotFoundError:
+        raise ConfigError(
+            "export.schedule requires a valid time and IANA zone name."
+        ) from None
+
+
+@dataclass(frozen=True)
 class Config:
     sources: dict[str, object] = field(default_factory=dict)
     topics: dict[str, object] = field(default_factory=dict)
@@ -48,6 +83,7 @@ class Config:
     destinations: dict[str, Destination] = field(default_factory=dict)
     export_channels: frozenset[Destination] = frozenset()
     comparison: ComparisonSettings = field(default_factory=ComparisonSettings)
+    export_schedule: ExportSchedule | None = None
 
 
 def load_config(path: Path) -> Config:
@@ -101,6 +137,7 @@ def load_config(path: Path) -> Config:
         destinations=destinations,
         export_channels=frozenset(export_channels),
         comparison=ComparisonSettings(lookback, limit),
+        export_schedule=_export_schedule(export),
     )
 
 

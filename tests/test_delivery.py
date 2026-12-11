@@ -225,3 +225,36 @@ def test_permanent_rejection_is_terminal_and_does_not_mark_story_shown(tmp_path)
         assert edition_deliveries(db, "fixture")[0].status == "rejected"
         assert len(eligible_story_updates(db)) == 1
     assert attempts == ["Part 1"]
+
+
+def test_bot_authentication_error_keeps_parts_pending_for_corrected_token(tmp_path):
+    import pytest
+
+    from gleanerd.config import ConfigError
+    from gleanerd.export.delivery import (
+        dispatch_pending,
+        edition_deliveries,
+        stage_edition,
+    )
+    from gleanerd.export.telegram import BotAuthenticationError
+
+    attempts = []
+
+    class Sender:
+        def send(self, destination, html):
+            attempts.append(html)
+            if len(attempts) == 1:
+                raise BotAuthenticationError("Check the bot credentials.")
+            return len(attempts)
+
+    with closing(open_database(tmp_path / "test.sqlite3")) as db:
+        _seed(db, 2)
+        stage_edition(db, "fixture", _parts(2), now=_NOW)
+        with pytest.raises(ConfigError, match="credentials"):
+            dispatch_pending(db, Sender(), clock=lambda: _NOW)
+        assert [item.status for item in edition_deliveries(db, "fixture")] == [
+            "pending",
+            "pending",
+        ]
+        assert dispatch_pending(db, Sender(), clock=lambda: _NOW).sent == 2
+    assert attempts == ["Part 1", "Part 1", "Part 2"]

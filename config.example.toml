@@ -38,3 +38,8 @@ timeout_seconds = 20
 [export.telegram.channels]
 technology = "https://t.me/c/1234567890/42"
 science = "https://t.me/example_science"
+
+# Enable this section and set a local daily publication time to schedule export.
+# [export.schedule]
+# time = "08:30"
+# timezone = "Europe/Warsaw"

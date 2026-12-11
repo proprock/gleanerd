@@ -14,6 +14,7 @@ from sqlite3 import Connection
 from gleanerd.config import (
     Config,
     ConfigError,
+    Destination,
     load_config,
     rss_sources,
     telegram_sources,
@@ -22,16 +23,23 @@ from gleanerd.digest import DigestEntry, build_digest_entries
 from gleanerd.export.bot import BotSender
 from gleanerd.export.delivery import (
     DispatchResult,
+    clear_draft,
     delivery_status,
     dispatch_pending,
+    edition_deliveries,
+    edition_exists,
     export_lock,
+    preview_pending_deliveries,
+    read_draft,
     ready_to_send,
     recover_inflight,
+    reject_changed_routes,
+    save_draft,
     stage_edition,
 )
-from gleanerd.export.telegram import Sender, render_topic_parts
+from gleanerd.export.telegram import DigestPart, Sender, render_topic_parts
 from gleanerd.model import configured_model
-from gleanerd.preferences import select_stories
+from gleanerd.preferences import select_stories, selection_profile_key
 from gleanerd.processing.pipeline import process_batch
 from gleanerd.processing.repeats import group_exact_copies
 from gleanerd.sources.rss import cached_publications, open_feed_cache, refresh_feed
@@ -50,6 +58,7 @@ from gleanerd.storage import (
     record_fetch_success,
     save_publication,
     save_source,
+    selected_story_updates,
     source_health,
     source_retry_at,
 )
@@ -143,6 +152,80 @@ def preview_digest(
         return build_digest_entries(db, config, client=configured_model(config))
 
 
+@dataclass(frozen=True)
+class TelegramPreview:
+    topic: str
+    destination: Destination
+    html: str
+    status: str | None = None
+
+
+def _pending_parts(db: Connection, config: Config, draft_key: str) -> list[DigestPart]:
+    client = configured_model(config)
+    profile = selection_profile_key(config, client)
+    routes = sorted(config.destinations.items())
+    draft_profile = sha256(
+        json.dumps([profile, routes], separators=(",", ":")).encode()
+    ).hexdigest()
+    eligible = {
+        (topic, update.story_id, update.number)
+        for topic, update in selected_story_updates(db, profile, limit=_PENDING_BATCH)
+    }
+    cached = read_draft(db, draft_key, draft_profile)
+    if cached:
+        if all(
+            (part.topic, story, number) in eligible
+            for part in cached
+            for story, number in part.updates
+        ):
+            return cached
+        clear_draft(db, draft_key, draft_profile)
+
+    entries = build_digest_entries(db, config, client=client)
+    parts = render_topic_parts(entries, config.destinations)
+    return save_draft(db, draft_key, draft_profile, parts) if parts else []
+
+
+def preview_telegram(
+    config: Config, *, data_dir: Path = Path(".local"), now: datetime | None = None
+) -> list[TelegramPreview]:
+    timestamp = now or _utc_now()
+    slot = (
+        config.export_schedule.edition_key(timestamp)
+        if config.export_schedule
+        else None
+    )
+    database = data_dir / "gleanerd.sqlite3"
+    if not database.exists():
+        return []
+    with export_lock(data_dir), closing(open_database(database)) as db:
+        previews = {
+            item.key: TelegramPreview(
+                item.topic, item.destination, item.html, item.status
+            )
+            for item in preview_pending_deliveries(db, timestamp, config.destinations)
+        }
+        if slot and edition_exists(db, slot):
+            for item in edition_deliveries(db, slot):
+                previews.setdefault(
+                    item.key,
+                    TelegramPreview(
+                        item.topic, item.destination, item.html, item.status
+                    ),
+                )
+            return list(previews.values())
+        if config.export_schedule and slot is None:
+            return list(previews.values())
+        parts = _pending_parts(db, config, slot or "manual-preview")
+        return [
+            *previews.values(),
+            *(
+                TelegramPreview(part.topic, part.destination, part.html)
+                for part in parts
+            ),
+        ]
+
+
 def export_digest(
     config: Config,
     *,
@@ -150,25 +233,63 @@ def export_digest(
     clock: Callable[[], datetime] = _utc_now,
     sender: Sender | None = None,
 ) -> DispatchResult:
+    return _run_export(config, data_dir, clock, sender, scheduled=False)
+
+
+def export_due_digest(
+    config: Config,
+    *,
+    data_dir: Path = Path(".local"),
+    clock: Callable[[], datetime] = _utc_now,
+    sender: Sender | None = None,
+) -> DispatchResult:
+    if config.export_schedule is None:
+        return DispatchResult()
+    return _run_export(config, data_dir, clock, sender, scheduled=True)
+
+
+def _run_export(
+    config: Config,
+    data_dir: Path,
+    clock: Callable[[], datetime],
+    sender: Sender | None,
+    *,
+    scheduled: bool,
+) -> DispatchResult:
     database = data_dir / "gleanerd.sqlite3"
     if not database.exists():
         return DispatchResult()
     with export_lock(data_dir), closing(open_database(database)) as db:
         recovered = recover_inflight(db)
-        entries = build_digest_entries(db, config, client=configured_model(config))
-        parts = render_topic_parts(entries, config.destinations)
-        if parts:
-            versions = sorted(version for part in parts for version in part.updates)
-            fingerprint = sha256(
-                json.dumps(versions, separators=(",", ":")).encode()
-            ).hexdigest()
-            stage_edition(db, f"manual/{fingerprint[:24]}", parts, now=clock())
+        rejected = reject_changed_routes(db, config.destinations)
+        now = clock()
+        slot = (
+            config.export_schedule.edition_key(now)
+            if scheduled and config.export_schedule
+            else None
+        )
+        if not scheduled or (slot is not None and not edition_exists(db, slot)):
+            parts = _pending_parts(db, config, slot or "manual-preview")
+            if parts:
+                stage_edition(db, slot or _manual_edition_key(parts), parts, now=now)
         if not ready_to_send(db, clock()):
-            return DispatchResult(uncertain=recovered)
+            return DispatchResult(uncertain=recovered, rejected=rejected)
         if sender is None:
             sender = BotSender(os.environ.get("GLEANERD_TELEGRAM_BOT_TOKEN", ""))
         result = dispatch_pending(db, sender, clock=clock)
-        return replace(result, uncertain=result.uncertain + recovered)
+        return replace(
+            result,
+            uncertain=result.uncertain + recovered,
+            rejected=result.rejected + rejected,
+        )
+
+
+def _manual_edition_key(parts: Sequence[DigestPart]) -> str:
+    versions = sorted(version for part in parts for version in part.updates)
+    fingerprint = sha256(
+        json.dumps(versions, separators=(",", ":")).encode()
+    ).hexdigest()
+    return f"manual/{fingerprint[:24]}"
 
 
 def _print_dispatch(result: DispatchResult) -> None:
@@ -280,8 +401,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         config = load_config(args.config)
         if args.preview_digest:
-            for part in render_topic_parts(preview_digest(config), config.destinations):
-                print(f"{part.topic} → {part.destination}")
+            for part in preview_telegram(config):
+                status = f" [{part.status}]" if part.status else ""
+                print(f"{part.topic} → {part.destination}{status}")
                 print(part.html, end="\n\n")
             return 0
         if args.send_digest:
@@ -297,6 +419,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             asyncio.run(listen_telegram(config))
             return 0
         result = run_cycle(config)
+        scheduled = export_due_digest(config)
     except (ConfigError, TelegramSourceError) as error:
         parser.error(str(error))
 
@@ -310,4 +433,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             f"Feed '{source_id}' is unavailable. Imported available cached items. See --status.",
             file=sys.stderr,
         )
-    return int(bool(result.unavailable_feeds))
+    if scheduled != DispatchResult():
+        _print_dispatch(scheduled)
+    return int(
+        bool(
+            result.unavailable_feeds
+            or scheduled.retried
+            or scheduled.rejected
+            or scheduled.uncertain
+        )
+    )

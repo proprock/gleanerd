@@ -131,3 +131,23 @@ def test_splits_at_entry_boundaries_and_shortens_single_oversized_entry():
     assert "…" in parts[1].html
     assert 'href="https://news.example.org/long"' in parts[1].html
     assert parts[1].text_units <= 45
+
+
+def test_splits_when_escaped_link_markup_exceeds_telegram_byte_limit():
+    from gleanerd.export.telegram import render_topic_parts
+
+    entries = [
+        _entry(
+            str(index),
+            "science",
+            "Telescope",
+            url=f"https://news.example.org/{index}?q=" + "a" * 1700,
+        )
+        for index in range(30)
+    ]
+
+    parts = render_topic_parts(entries, {"science": -1001234567890})
+
+    assert len(parts) == 2
+    assert sum(len(part.updates) for part in parts) == len(entries)
+    assert all(len(part.html.encode()) <= 32768 for part in parts)
