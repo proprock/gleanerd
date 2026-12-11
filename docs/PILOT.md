@@ -263,6 +263,10 @@ synthetic assignments in `pilot.env` and with the assignments absent.
 The selected RSS feed was retrieved into a temporary database, and a
 synthetic request to local inference passed the application response checks.
 
-The live check still needs the owner's selected sources, signed-in session and
-expected destination. Complete the restart and preview checks before turning
-on the schedule.
+The live pilot verified listener startup and restart with the same signed-in
+session and application database. An isolated database with a cursor before a
+known post recovered that post once, without changing the live cursor. The
+preview matched the owner's dedicated test channel. Telegram confirmed the
+bot's posting permission and accepted one synthetic part through the export
+pipeline. Repeating that export sent zero additional messages. Scheduled
+delivery was disabled throughout the check.
