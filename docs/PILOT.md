@@ -243,9 +243,13 @@ whose stored text differs from the matched publication.
 Compare deferred publication and profile-selection counts with model request
 counts and failures in `model_comparison`, `model_selection`, and
 `model_excerpt`. Failures use the fixed categories `timeout`,
-`invalid_input`, `invalid_response`, `policy`, and `unavailable`. The JSON contains timing and
-aggregate counts. Publication text, prompts, source links, credentials, and
-session data are omitted.
+`invalid_input`, `invalid_response`, `policy`, and `unavailable`. The comparison
+stage also reports `invalid_response_*` counts for malformed JSON, an
+invalid response envelope, a size limit, an invalid decision or invalid
+story and publication references. Each count contributes to the same
+`invalid_response` failure total, and the publication remains eligible for
+retry. The JSON contains timing and aggregate counts. Publication text,
+prompts, source links, credentials, and session data are omitted.
 
 ## Back up and recover the application database
 

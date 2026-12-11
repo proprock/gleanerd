@@ -185,6 +185,66 @@ def test_cycle_records_comparison_timeout_and_preserves_pending(cycle, monkeypat
         }
 
 
+@pytest.mark.parametrize(
+    ("content", "reason"),
+    [
+        ("{private malformed reply", "malformed_json"),
+        (
+            json.dumps(
+                {
+                    "decision": "repeat",
+                    "story_id": "private-unknown-story",
+                    "publication_ids": [2, 1],
+                }
+            ),
+            "invalid_reference",
+        ),
+    ],
+)
+def test_cycle_breaks_down_invalid_comparison_and_preserves_pending(
+    cycle, monkeypatch, content, reason
+):
+    path, run = cycle
+
+    class Endpoint:
+        def open(self, request, *, timeout):
+            envelope = {"choices": [{"message": {"content": content}}]}
+            return io.BytesIO(json.dumps(envelope).encode())
+
+    monkeypatch.setattr(app, "export_due_digest", lambda config: app.DispatchResult())
+    with closing(open_database(path)) as db:
+        save_publication(
+            db, Publication("news", "1", "The telescope observed ACME-314.", _NOW)
+        )
+        save_publication(
+            db,
+            Publication(
+                "news",
+                "2",
+                "The telescope privately corrected ACME-314.",
+                _NOW,
+                original_url="https://private.example.org/correction",
+            ),
+        )
+
+    event, output = run(Endpoint())
+    comparison = event["stages"]["model_comparison"]
+    assert comparison["failures"] == {"invalid_response": 1}
+    assert comparison["counts"] == {"requests": 1, f"invalid_response_{reason}": 1}
+    assert event["counts"]["deferred"] == 1
+    for private_data in (
+        "ACME-314",
+        "private.example.org",
+        "private malformed reply",
+        "private-unknown-story",
+        "Choose a candidate",
+    ):
+        assert private_data not in output.err
+    with closing(open_database(path)) as db:
+        (pending,) = pending_publications(db, limit=5)
+        assert pending.publication.native_id == "2"
+
+
 def test_cycle_distinguishes_selection_and_digest_failures(cycle, monkeypatch):
     path, run = cycle
     now = _NOW

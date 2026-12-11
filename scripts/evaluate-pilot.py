@@ -276,6 +276,13 @@ def _replay(
             else 0
             for name in ("comparison", "selection", "excerpt")
         },
+        "comparison_validation_errors": {
+            name.removeprefix("invalid_response_"): count
+            for name, count in comparison.counts.items()
+            if name.startswith("invalid_response_")
+        }
+        if (comparison := stages.get("model_comparison"))
+        else {},
         "selection_backlog_candidates": selection_backlog,
         "peak_replay_process_bytes": peak if sys.platform == "darwin" else peak * 1024,
         "metrics": _summarize(cases, observed, presented),

@@ -6,7 +6,7 @@ from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass, replace
 from ipaddress import ip_address
 from threading import Lock
-from typing import Protocol
+from typing import Literal, Protocol
 from urllib.error import URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
@@ -72,7 +72,21 @@ class ModelTimeout(ModelError):
 
 
 class ModelResponseError(ModelError):
-    pass
+    def __init__(
+        self,
+        message: str,
+        *,
+        reason: Literal[
+            "malformed_json",
+            "invalid_envelope",
+            "invalid_decision",
+            "invalid_reference",
+            "size_limit",
+        ]
+        | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.reason = reason
 
 
 class ModelInputError(ModelResponseError):
@@ -94,8 +108,10 @@ def observe_model(stage: str) -> Generator[None]:
         except ModelInputError:
             model_failure(stage, "invalid_input")
             raise
-        except ModelResponseError:
+        except ModelResponseError as error:
             model_failure(stage, "invalid_response")
+            if stage == "model_comparison" and error.reason is not None:
+                count(stage, **{f"invalid_response_{error.reason}": 1})
             raise
         except ModelPolicyError:
             model_failure(stage, "policy")
@@ -379,15 +395,29 @@ class ModelClient:
                 ) from None
 
         if len(body) > _RESPONSE_LIMIT:
-            raise ModelResponseError("The model response exceeded its size limit.")
+            raise ModelResponseError(
+                "The model response exceeded its size limit.", reason="size_limit"
+            )
         try:
-            content = json.loads(body)["choices"][0]["message"]["content"]
+            envelope = json.loads(body)
+        except ValueError:
+            raise ModelResponseError(
+                "The model returned malformed JSON.", reason="malformed_json"
+            ) from None
+        try:
+            content = envelope["choices"][0]["message"]["content"]
             if not isinstance(content, str):
                 raise TypeError
-            return json.loads(content)
-        except UnicodeError, ValueError, IndexError, KeyError, TypeError:
+        except IndexError, KeyError, TypeError:
             raise ModelResponseError(
-                "The model returned an invalid response."
+                "The model returned an invalid response envelope.",
+                reason="invalid_envelope",
+            ) from None
+        try:
+            return json.loads(content)
+        except ValueError:
+            raise ModelResponseError(
+                "The model returned malformed JSON.", reason="malformed_json"
             ) from None
 
 
@@ -424,27 +454,37 @@ def _candidate_payload(
 def _parse_decision(
     value: object, incoming_id: int, candidates: Mapping[str, ModelSource]
 ) -> ModelDecision:
-    if isinstance(value, dict):
-        label, story_id, ids = (
-            value.get("decision"),
-            value.get("story_id"),
-            value.get("publication_ids"),
+    if not isinstance(value, dict):
+        raise ModelResponseError(
+            "The model returned an invalid comparison decision.",
+            reason="invalid_decision",
         )
-        if (
-            isinstance(label, str)
-            and isinstance(ids, list)
-            and all(type(item) is int for item in ids)
-        ):
-            if label in _SEPARATE_LABELS and story_id is None and ids == [incoming_id]:
-                return ModelDecision(label, None, (incoming_id,))
-            if (
-                label in _LINKED_LABELS
-                and isinstance(story_id, str)
-                and story_id in candidates
-                and len(ids) == len(set(ids))
-                and set(ids) == {incoming_id, candidates[story_id].id}
-            ):
-                return ModelDecision(label, story_id, tuple(ids))
+
+    label = value.get("decision")
+    story_id = value.get("story_id")
+    ids = value.get("publication_ids")
+    if (
+        not isinstance(label, str)
+        or label not in _SEPARATE_LABELS | _LINKED_LABELS
+        or not isinstance(ids, list)
+        or any(type(item) is not int for item in ids)
+    ):
+        raise ModelResponseError(
+            "The model returned an invalid comparison decision.",
+            reason="invalid_decision",
+        )
+
+    if label in _SEPARATE_LABELS and story_id is None and ids == [incoming_id]:
+        return ModelDecision(label, None, (incoming_id,))
+    if (
+        label in _LINKED_LABELS
+        and isinstance(story_id, str)
+        and story_id in candidates
+        and len(ids) == len(set(ids))
+        and set(ids) == {incoming_id, candidates[story_id].id}
+    ):
+        return ModelDecision(label, story_id, tuple(ids))
     raise ModelResponseError(
-        "The model returned an invalid decision or publication reference."
+        "The model returned an invalid comparison reference.",
+        reason="invalid_reference",
     )
