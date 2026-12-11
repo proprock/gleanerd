@@ -29,6 +29,9 @@ and interest rules that will match a pilot item. The example uses
 `processing = "local"` for both sources. Keep the optional
 `[export.schedule]` section commented out until the preview has been checked.
 
+For a Telegram input URL, include the `https://` prefix. A public username
+or numeric Bot API channel ID can also be used as described in the README.
+
 Put the following variables in `.local/pilot.env` as shell assignments with
 quoted values. Use a local editor so the values stay out of terminal history.
 
@@ -36,49 +39,20 @@ quoted values. Use a local editor so the values stay out of terminal history.
 - `GLEANERD_TELEGRAM_BOT_TOKEN` comes from [BotFather](https://core.telegram.org/bots/tutorial#obtain-your-bot-token). The listener uses your user account and has its own credentials.
 - `GLEANERD_MODEL_API_KEY` is optional when the configured model server requires authentication.
 
-Load the file in the terminal used for the pilot:
-
-```sh
-set -a
-. ./.local/pilot.env
-set +a
-```
+Uncomment the assignments you need and replace the empty values in the
+template. Handle the values in the file only.
 
 ## Sign in to Telegram
 
 Join each input broadcast channel with your Telegram user account before
-initializing the session. Save this script under `.local/` and run it
-interactively so it can read the phone number, login code and any two-step
-verification password from the terminal.
+initializing the session. The sign-in script loads `.local/pilot.env` directly.
+Run it in a terminal to enter the phone number, login code and any two-step
+verification password when prompted.
 
 ```sh
 umask 077
-cat > .local/sign-in-telegram.py <<'PY'
-import asyncio
-import os
-
-from telethon import TelegramClient
-
-
-async def main():
-    client = TelegramClient(
-        ".local/telegram.session",
-        int(os.environ["TELEGRAM_API_ID"]),
-        os.environ["TELEGRAM_API_HASH"],
-    )
-    try:
-        await client.start()
-        if await client.is_bot():
-            raise SystemExit("Use your Telegram user account for this session.")
-        await client.get_dialogs()
-    finally:
-        await client.disconnect()
-
-
-asyncio.run(main())
-PY
+cp scripts/sign-in-telegram.py .local/sign-in-telegram.py
 ./.venv/bin/python .local/sign-in-telegram.py
-chmod 600 .local/telegram.session
 ```
 
 Reading dialogs lets Telethon cache private channel identities for later
@@ -91,7 +65,9 @@ Start your OpenAI-compatible inference server with a loopback listener. In
 `.local/config.toml`, set `model.endpoint` to its API base, such as
 `http://127.0.0.1:8080/v1`. Set `model.name` to the identifier reported by
 that server and keep `timeout_seconds = 20` for the first run. Use the
-server's model listing or startup output to confirm the identifier. Any
+server's model listing or startup output to confirm the identifier. For Ollama
+running on its default port, `curl -fsS http://127.0.0.1:11434/v1/models` lists
+the local models. Any
 non-loopback endpoint requires HTTPS and per-source external permission.
 
 ## Configure the output channels
@@ -106,18 +82,37 @@ See [Telegram's channel permissions guide](https://telegram.org/tour/channels).
 
 ## Verify ingestion and preview with delivery disabled
 
+Create the owner-only wrapper below if it is missing. It loads the credentials
+for each invocation, including commands run from a new terminal.
+
+```sh
+umask 077
+if [ ! -e .local/run-gleanerd ]; then
+    cat > .local/run-gleanerd <<'SH'
+#!/bin/sh
+set -eu
+umask 077
+set -a
+. ./.local/pilot.env
+set +a
+exec ./.venv/bin/gleanerd --config .local/config.toml "$@"
+SH
+    chmod 700 .local/run-gleanerd
+fi
+```
+
 Start the listener in a foreground terminal:
 
 ```sh
-./.venv/bin/gleanerd --config .local/config.toml --listen-telegram
+.local/run-gleanerd --listen-telegram
 ```
 
-In a second terminal, source `.local/pilot.env` as above and run:
+In a second terminal, run:
 
 ```sh
-./.venv/bin/gleanerd --config .local/config.toml
-./.venv/bin/gleanerd --config .local/config.toml --status
-./.venv/bin/gleanerd --config .local/config.toml --preview-digest
+.local/run-gleanerd
+.local/run-gleanerd --status
+.local/run-gleanerd --preview-digest
 ```
 
 The normal cycle polls RSS, groups pending Telegram and RSS items, and runs
@@ -155,23 +150,12 @@ the Telegram listener and the other runs a cycle every five minutes. Install
 them after the foreground checks. Leave the schedule disabled until the
 preview destination is confirmed.
 
-From the checkout, create an owner-only wrapper and generate the agent files.
-The wrapper sources the local environment file. The property lists contain
-only paths and arguments.
+From the checkout, generate the agent files. The property lists contain
+only paths and arguments. The wrapper from the foreground check supplies the
+local environment.
 
 ```sh
 umask 077
-cat > .local/run-gleanerd <<'SH'
-#!/bin/sh
-set -eu
-umask 077
-set -a
-. ./.local/pilot.env
-set +a
-exec ./.venv/bin/gleanerd --config .local/config.toml "$@"
-SH
-chmod 700 .local/run-gleanerd
-
 ./.venv/bin/python - "$HOME/Library/LaunchAgents" <<'PY'
 import plistlib
 import sys
@@ -273,6 +257,11 @@ and the stored source link. The backup could be reopened with its cursor
 intact and passed `PRAGMA integrity_check`. Existing offline tests also
 exercised the listener fixture, cursor recovery after reopening the database,
 and preview without sending.
+
+The direct sign-in command was also checked in a fresh process, both with
+synthetic assignments in `pilot.env` and with the assignments absent.
+The selected RSS feed was retrieved into a temporary database, and a
+synthetic request to local inference passed the application response checks.
 
 The live check still needs the owner's selected sources, signed-in session and
 expected destination. Complete the restart and preview checks before turning
