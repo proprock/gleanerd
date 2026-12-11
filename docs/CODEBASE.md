@@ -91,6 +91,13 @@ Use a numeric Bot API chat ID for a private channel. For convenience, also accep
 
 Process incoming Russian and English texts directly. Keep each digest entry in the language of its supporting publication. A topic channel can contain both languages. For a cross-language repeat, retain the selected original and link the other coverage. If another source adds a material fact or correction, summarize that contribution in its own language and attach its link.
 
+For the initial digest entry, a Telegram forward reference from the
+representative publication or its exact copies identifies the upstream post.
+Place an unambiguous upstream link first, including when that post was not
+ingested. Use the stored public URL when the matching original belongs to the
+story. Keep copy and forward links for attribution. Material updates and
+corrections keep their own contributing source first.
+
 The export formatter builds one sequence of Telegram HTML parts per primary
 topic. It escapes publication text and link attributes, splits between
 entries and shortens oversized entries while retaining the representative

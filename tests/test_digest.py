@@ -139,3 +139,82 @@ def test_invalid_summary_falls_back_to_attributed_source_excerpt(tmp_path, reply
         (entry,) = build_digest_entries(db, _CONFIG, client=client)
         assert entry.render_text() == f"{_RUSSIAN}\n\nru https://ru.example.org/story"
         assert entry.source_links[0].publication_id == 1
+
+
+def test_digest_leads_with_the_telegram_original_even_when_copy_is_ingested_first(
+    tmp_path,
+):
+    from gleanerd.digest import build_digest_entries
+    from gleanerd.export.telegram import render_topic_parts
+
+    config = Config(
+        topics={"science": {"terms": ["телескоп"]}},
+        destinations={"science": -1001234567890},
+    )
+    with closing(open_database(tmp_path / "test.sqlite3")) as db:
+        source_rows = [
+            ("copy", "200", "9", "https://t.me/copy_channel/9", "https://t.me/c/100/3"),
+            ("origin", "100", "3", "https://t.me/original_channel/3", None),
+        ]
+        for source, channel, native_id, link, ref in source_rows:
+            save_source(db, Source(source, "telegram", channel))
+            save_publication(
+                db,
+                Publication(
+                    source,
+                    native_id,
+                    _RUSSIAN,
+                    _NOW,
+                    original_url=link,
+                    forward_reference=ref,
+                ),
+            )
+            (item,) = pending_publications(db, limit=1)
+            assert save_processing_result(
+                db,
+                item,
+                Story("forwarded-story", _RUSSIAN, "", 0, 1),
+                contribution="original" if ref else "repeat",
+                record_update=bool(ref),
+            )
+        select_stories(db, config, client=None, limit=10)
+        (entry,) = build_digest_entries(db, config, client=None)
+        assert [(link.url, link.contribution) for link in entry.source_links] == [
+            ("https://t.me/original_channel/3", "original"),
+            ("https://t.me/copy_channel/9", "repeat"),
+        ]
+        (part,) = render_topic_parts([entry], config.destinations)
+        assert "copy (copy)" in part.html
+
+
+def test_digest_keeps_telegram_reference_when_original_is_not_ingested(tmp_path):
+    from gleanerd.digest import build_digest_entries
+
+    config = Config(topics={"science": {"terms": ["телескоп"]}})
+    with closing(open_database(tmp_path / "test.sqlite3")) as db:
+        save_source(db, Source("news", "telegram", "200"))
+        save_publication(
+            db,
+            Publication(
+                "news",
+                "9",
+                _RUSSIAN,
+                _NOW,
+                original_url="https://t.me/news_channel/9",
+                forward_reference="https://t.me/c/100/3",
+            ),
+        )
+        (item,) = pending_publications(db, limit=1)
+        assert save_processing_result(
+            db,
+            item,
+            Story("forwarded-story", _RUSSIAN, "", 0, 1),
+            contribution="original",
+            record_update=True,
+        )
+        select_stories(db, config, client=None, limit=10)
+        (entry,) = build_digest_entries(db, config, client=None)
+        assert [(link.url, link.contribution) for link in entry.source_links] == [
+            ("https://t.me/c/100/3", "original"),
+            ("https://t.me/news_channel/9", "forward"),
+        ]
