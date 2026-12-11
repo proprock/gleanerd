@@ -284,3 +284,33 @@ They produced one entry with both source links, with the confirmed
 Telegram original first. Neither copy introduced a substantive change.
 The live applications used their original checkout. The replays used
 temporary databases and sent no messages.
+
+## Stream baseline
+
+Use the same 30-publication fixture and model settings for later comparisons:
+
+```sh
+./.venv/bin/python scripts/evaluate-pilot.py --mode pipeline   --output .local/stream-baseline.json
+```
+
+The replay starts with an empty SQLite database, processes items in fixture
+order, and records the model, comparison window, shortlist limit and timeout.
+It emits labeled expectations, observed links and routes, and counts of
+selection candidates from earlier replay phases. Use pipeline mode in a
+fresh process to compare peak Python RSS. The commands do no live ingestion
+or delivery.
+
+On the M1, the final baseline took 91.85 seconds. It processed all 30
+publications and left zero pending. The 12 comparison, 3 selection and 18
+excerpt calls produced 18 entries across technology, science and transport.
+No story from an earlier phase was considered for selection at a later
+checkpoint. Peak Python RSS was 35.4 MiB. The server and its descendants
+peaked at 1,127 MiB RSS, sampled once per second across 89 samples. That
+server RSS figure is separate from accelerator memory usage.
+
+The transport example had one entry for the original and its plain forward,
+and a separate correction. The future ignore match was visible at baseline.
+The expected future highlight match was excluded in the final baseline, but
+the earlier comparable run emitted it. L21 tracks the difference. Compare
+early-filtering effects against the fixed labels and observed baseline
+because ordinary semantic selection can vary between otherwise matched runs.

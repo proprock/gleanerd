@@ -53,33 +53,29 @@ def observing_cycle() -> bool:
 
 
 @contextmanager
-def observe_cycle() -> Generator[None]:
+def observe_cycle(*, emit: bool = True) -> Generator[dict[str, _Stage]]:
     stages: dict[str, _Stage] = {}
     token = _cycle.set(stages)
     cycle_id = uuid4().hex
     outcome = "completed"
     try:
         with measure("cycle"):
-            yield
+            yield stages
     except BaseException:
         outcome = "failed"
         raise
     finally:
         _cycle.reset(token)
         cycle = stages.pop("cycle")
-        print(
-            json.dumps(
-                {
-                    "event": "processing_cycle",
-                    "cycle_id": cycle_id,
-                    "outcome": outcome,
-                    **cycle.report(),
-                    "stages": {name: stage.report() for name, stage in stages.items()},
-                }
-            ),
-            file=sys.stderr,
-            flush=True,
-        )
+        if emit:
+            report = {
+                "event": "processing_cycle",
+                "cycle_id": cycle_id,
+                "outcome": outcome,
+                **cycle.report(),
+                "stages": {name: stage.report() for name, stage in stages.items()},
+            }
+            print(json.dumps(report), file=sys.stderr, flush=True)
 
 
 @contextmanager

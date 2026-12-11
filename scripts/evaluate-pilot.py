@@ -2,20 +2,23 @@
 
 import argparse
 import json
+import sys
 from collections import Counter, defaultdict
 from collections.abc import Sequence
 from contextlib import closing
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from resource import RUSAGE_SELF, getrusage
 from sqlite3 import Connection
 from tempfile import TemporaryDirectory
 from time import monotonic
 
 from gleanerd.config import Config, load_config
 from gleanerd.digest import build_digest_entries
+from gleanerd.metrics import observe_cycle
 from gleanerd.model import ModelClient, configured_model
-from gleanerd.preferences import select_stories
+from gleanerd.preferences import select_stories, selection_profile_key
 from gleanerd.processing.candidates import find_candidates
 from gleanerd.processing.pipeline import process_batch
 from gleanerd.processing.repeats import comparison_key
@@ -24,12 +27,15 @@ from gleanerd.storage import (
     PendingPublication,
     Source,
     Story,
+    get_publication,
+    latest_story_update,
     mark_story_update_shown,
     open_database,
     pending_publications,
     save_processing_result,
     save_publication,
     save_source,
+    stories_for_selection,
     story_for_publication,
 )
 
@@ -49,6 +55,8 @@ class Case:
     phase: int
     text: str
     link: str
+    source: str = "synthetic"
+    forward_reference: str | None = None
 
 
 def _exact_baseline(
@@ -96,6 +104,7 @@ def _preview(
             {
                 "article": material[entry.story_id, entry.number],
                 "topic": entry.topic,
+                "destination": config.destinations[entry.topic],
                 "description": entry.description,
                 "contribution": entry.contribution,
                 "source_links": [link.url for link in entry.source_links],
@@ -177,6 +186,24 @@ def _summarize(
     }
 
 
+def _preview_with_backlog(
+    db: Connection,
+    config: Config,
+    model: ModelClient,
+    now: datetime,
+    active_phase: int,
+    phases_by_id: dict[str, int],
+) -> tuple[list[dict], int]:
+    profile = selection_profile_key(config, model)
+    backlog = 0
+    for story_id, _, _ in stories_for_selection(db, profile, limit=100):
+        if update := latest_story_update(db, story_id):
+            item = get_publication(db, update.publication_id)
+            if item and phases_by_id[item.publication.native_id] < active_phase:
+                backlog += 1
+    return _preview(db, config, model, now), backlog
+
+
 def _replay(
     database: Path,
     config: Config,
@@ -189,22 +216,31 @@ def _replay(
     presented = []
     shortlist = {}
     seen_text: dict[str, int] = {}
-    with closing(open_database(database)) as db:
+    phases_by_id = {case.id: case.phase for case in cases}
+    selection_backlog = 0
+    with observe_cycle(emit=False) as stages, closing(open_database(database)) as db:
         save_source(
             db, Source("synthetic", "rss", "https://pilot.example.org/feed.xml")
         )
+        for source in sorted({case.source for case in cases} - {"synthetic"}):
+            save_source(db, Source(source, "telegram", source))
         now = _REPLAY_START
         for index, case in enumerate(cases):
             if index and cases[index - 1].phase != case.phase:
-                presented.extend(_preview(db, config, model, now))
+                entries, backlog = _preview_with_backlog(
+                    db, config, model, now, cases[index - 1].phase, phases_by_id
+                )
+                presented.extend(entries)
+                selection_backlog += backlog
             now = _REPLAY_START + timedelta(minutes=index)
             publication = Publication(
-                "synthetic",
+                case.source,
                 case.id,
                 case.text,
                 now,
                 original_url=case.link,
                 language=case.language,
+                forward_reference=case.forward_reference,
             )
             save_publication(db, publication)
             if exact_only:
@@ -218,10 +254,30 @@ def _replay(
                     )
                 ]
                 process_batch(db, config, model, now=now, limit=1)
-        presented.extend(_preview(db, config, model, now))
+        if cases:
+            entries, backlog = _preview_with_backlog(
+                db, config, model, now, cases[-1].phase, phases_by_id
+            )
+            presented.extend(entries)
+            selection_backlog += backlog
         observed = _observations(db)
+    peak = getrusage(RUSAGE_SELF).ru_maxrss
     return {
         "elapsed_seconds": round(monotonic() - started, 2),
+        "processed": sum(
+            item["processing_state"] == "processed" for item in observed.values()
+        ),
+        "deferred": sum(
+            item["processing_state"] == "pending" for item in observed.values()
+        ),
+        "model_calls": {
+            name: stage.counts["requests"]
+            if (stage := stages.get(f"model_{name}"))
+            else 0
+            for name in ("comparison", "selection", "excerpt")
+        },
+        "selection_backlog_candidates": selection_backlog,
+        "peak_replay_process_bytes": peak if sys.platform == "darwin" else peak * 1024,
         "metrics": _summarize(cases, observed, presented),
         "shortlists": shortlist,
         "presented": presented,
@@ -248,7 +304,7 @@ def main() -> None:
     cases = [Case(**case) for case in fixture["publications"]]
     config = replace(
         settings,
-        sources={"synthetic": {"processing": "local"}},
+        sources={case.source: {"processing": "local"} for case in cases},
         topics=fixture["topics"],
         interests=fixture["interests"],
         destinations={
@@ -262,6 +318,9 @@ def main() -> None:
         "model": model.settings.name,
         "lookback_hours": config.comparison.lookback_hours,
         "candidate_limit": config.comparison.candidate_limit,
+        "timeout_seconds": model.settings.timeout,
+        "input_order": [case.id for case in cases],
+        "stream_expectations": fixture.get("stream_expectations", {}),
     }
     with TemporaryDirectory(prefix="gleanerd-eval-") as directory:
         for mode in modes:

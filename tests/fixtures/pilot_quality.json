@@ -1,5 +1,9 @@
 {
   "topics": {
+    "transport": {
+      "priority": 1,
+      "terms": ["transit service", "пригородный маршрут"]
+    },
     "technology": {
       "priority": 2,
       "terms": [
@@ -20,6 +24,7 @@
   },
   "interests": {
     "include": [
+      "transit service", "пригородный маршрут",
       "software update", "обновление программы",
       "sensor network", "сеть датчиков",
       "engineering lab", "инженерная лаборатория",
@@ -280,6 +285,103 @@
       "phase": 5,
       "text": "Brookmere corrected the original Juniper Track JT-410 software update notice: offline route export was supported on six handheld navigation models, not the eight originally reported. The notice did not lift the temporary withdrawal.",
       "link": "https://brookmere.example.org/pilot/juniper-track-correction"
+    },
+    {
+      "id": "l10-marchline-original",
+      "event": "l10-marchline",
+      "language": "en",
+      "role": "original",
+      "selected": true,
+      "phase": 6,
+      "text": "Marchline opened a weekend transit service to West Jetty. The first train departs at 08:15.",
+      "link": "https://t.me/c/710001/11",
+      "source": "710001"
+    },
+    {
+      "id": "l10-marchline-forward",
+      "event": "l10-marchline",
+      "language": "en",
+      "role": "repeat",
+      "selected": true,
+      "phase": 6,
+      "text": "Marchline opened a weekend transit service to West Jetty. The first train departs at 08:15.",
+      "link": "https://t.me/c/710002/65",
+      "source": "710002",
+      "forward_reference": "https://t.me/c/710001/11"
+    },
+    {
+      "id": "l10-sorrel-ignore",
+      "event": "l10-sorrel",
+      "language": "ru",
+      "role": "original",
+      "selected": true,
+      "phase": 6,
+      "text": "В Сорреле открыли пригородный маршрут для посетителей ежегодной ярмарки декоративных карт. Маршрут работает только в день ярмарки.",
+      "link": "https://t.me/c/710003/17",
+      "source": "710003"
+    },
+    {
+      "id": "l10-seaway-highlight",
+      "event": "l10-seaway",
+      "language": "ru",
+      "role": "original",
+      "selected": false,
+      "phase": 6,
+      "text": "Спонсорское рекламное объявление. Новый пригородный маршрут Прибрежной линии впервые обслуживает станцию местного аэропорта.",
+      "link": "https://t.me/c/710004/29",
+      "source": "710004"
+    },
+    {
+      "id": "l10-marchline-correction",
+      "event": "l10-marchline",
+      "language": "en",
+      "role": "correction",
+      "selected": true,
+      "phase": 7,
+      "text": "Marchline corrected the schedule for its weekend transit service to West Jetty. The first train departs at 08:45 instead of 08:15.",
+      "link": "https://t.me/c/710001/12",
+      "source": "710001"
     }
-  ]
+  ],
+  "stream_expectations": {
+    "l10-marchline-original": {
+      "criteria_matches": [],
+      "baseline_topic": "transport",
+      "filtered_topic": "transport",
+      "source_links": [
+        "https://t.me/c/710001/11",
+        "https://t.me/c/710002/65"
+      ]
+    },
+    "l10-sorrel-ignore": {
+      "criteria_matches": [
+        "ignore"
+      ],
+      "baseline_topic": "transport",
+      "filtered_topic": null,
+      "source_links": [
+        "https://t.me/c/710003/17"
+      ]
+    },
+    "l10-seaway-highlight": {
+      "criteria_matches": [
+        "highlight"
+      ],
+      "baseline_topic": null,
+      "filtered_topic": "transport",
+      "source_links": [
+        "https://t.me/c/710004/29"
+      ]
+    },
+    "l10-marchline-correction": {
+      "criteria_matches": [],
+      "baseline_topic": "transport",
+      "filtered_topic": "transport",
+      "source_links": [
+        "https://t.me/c/710001/12",
+        "https://t.me/c/710001/11",
+        "https://t.me/c/710002/65"
+      ]
+    }
+  }
 }
