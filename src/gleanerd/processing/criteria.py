@@ -15,7 +15,12 @@ _RULE_REVISION = 1
 
 
 def evaluate_criteria(
-    db: Connection, config: Config, client: ModelClient, item: PendingPublication
+    db: Connection,
+    config: Config,
+    client: ModelClient,
+    item: PendingPublication,
+    *,
+    shared: dict[tuple[str, str], CriterionEvaluation] | None = None,
 ) -> CriterionEvaluation | None:
     """Evaluate the current publication revision using only the local model."""
     publication = item.publication
@@ -38,8 +43,14 @@ def evaluate_criteria(
         ensure_ascii=False,
     )
     rules_key = sha256(version.encode()).hexdigest()
+    copy_key = (rules_key, publication.text)
     if cached := read_criterion_evaluation(db, item, rules_key):
+        if shared is not None:
+            shared[copy_key] = cached
         return cached
+    if shared is not None and (copy := shared.get(copy_key)) is not None:
+        save_criterion_evaluation(db, item, rules_key, copy)
+        return read_criterion_evaluation(db, item, rules_key)
 
     source = ModelSource(item.id, publication.text, permission)
     try:
@@ -56,4 +67,7 @@ def evaluate_criteria(
     else:
         evaluation = CriterionEvaluation("normal", matched)
     save_criterion_evaluation(db, item, rules_key, evaluation)
-    return read_criterion_evaluation(db, item, rules_key)
+    stored = read_criterion_evaluation(db, item, rules_key)
+    if shared is not None and stored is not None:
+        shared[copy_key] = stored
+    return stored

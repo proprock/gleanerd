@@ -314,3 +314,18 @@ The expected future highlight match was excluded in the final baseline, but
 the earlier comparable run emitted it. L21 tracks the difference. Compare
 early-filtering effects against the fixed labels and observed baseline
 because ordinary semantic selection can vary between otherwise matched runs.
+
+## Criteria observation
+
+Replay the stream baseline with `--observe-criteria` to record proposed
+decisions while running ordinary selection. In the 30-item replay, two
+criteria calls took 3.08 seconds combined. One ignore matched, one highlight
+matched, and the proposed exclusion agreed with its label. The ignored
+case had no comparison candidate, so it would not save a comparison call.
+The run took 95.37 seconds and left no publications pending. Ordinary
+selection again varied on the highlighted transport case as tracked in
+L21. The evaluator's recorded match did not determine preview eligibility.
+
+Offline overlap tests verify that equal text with identical bindings
+shares a request, a different binding uses its own request, and a
+highlighted copy prevents a proposed group skip without removing any links.

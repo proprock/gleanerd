@@ -12,8 +12,10 @@ from gleanerd.processing.candidates import (
     find_candidates,
 )
 from gleanerd.processing.comparison import compare_publication, model_source
+from gleanerd.processing.criteria import evaluate_criteria
 from gleanerd.processing.repeats import comparison_key, group_exact_copies
 from gleanerd.storage import (
+    CriterionEvaluation,
     PendingPublication,
     Story,
     defer_publication,
@@ -50,8 +52,13 @@ def process_batch(
         for item in pending:
             _count_forward_difference(db, item)
 
+    shared: dict[tuple[str, str], CriterionEvaluation] | None = (
+        {} if config.criteria_mode == "observe" and config.source_criteria else None
+    )
     for primary, *copies in groups:
-        story = _try_process(db, config, client, primary, now)
+        story = _try_process(
+            db, config, client, primary, now, copies=copies, shared=shared
+        )
         if story is None:
             for item in (primary, *copies):
                 defer_publication(db, item)
@@ -86,9 +93,12 @@ def _try_process(
     client: ModelClient,
     item: PendingPublication,
     now: datetime,
+    *,
+    copies: list[PendingPublication] | None = None,
+    shared: dict[tuple[str, str], CriterionEvaluation] | None = None,
 ) -> Story | None:
     try:
-        return _process_publication(db, config, client, item, now)
+        return _process_publication(db, config, client, item, now, copies or [], shared)
     except ModelError:
         return None
 
@@ -99,6 +109,8 @@ def _process_publication(
     client: ModelClient,
     item: PendingPublication,
     now: datetime,
+    copies: list[PendingPublication],
+    shared: dict[tuple[str, str], CriterionEvaluation] | None,
 ) -> Story | None:
     prior_story = story_for_publication(db, item.id)
     key = comparison_key(item.publication.text)
@@ -116,6 +128,10 @@ def _process_publication(
             )
         count("exact_copy_history", checked=1)
         if exact_story is not None:
+            if shared is not None:
+                _observe_criteria(
+                    db, config, client, [item, *copies], shared, comparing=False
+                )
             count("exact_copy_history", matches=1)
             if save_processing_result(
                 db,
@@ -160,7 +176,12 @@ def _process_publication(
             model_source(config, candidate.supporting_publication).permission
         )
     ]
-    if permitted and client.allows(model_source(config, item).permission):
+    comparing = bool(permitted) and client.allows(model_source(config, item).permission)
+    if shared is not None:
+        _observe_criteria(
+            db, config, client, [item, *copies], shared, comparing=comparing
+        )
+    if comparing:
         with observe_model("model_comparison"):
             decision = compare_publication(
                 db, config, client, item, now=now, candidates=permitted
@@ -206,6 +227,34 @@ def _process_publication(
             count("model_comparison", repeats_with_changed_text=1)
         return story
     return None
+
+
+def _observe_criteria(
+    db: Connection,
+    config: Config,
+    client: ModelClient,
+    group: list[PendingPublication],
+    shared: dict[tuple[str, str], CriterionEvaluation],
+    *,
+    comparing: bool,
+) -> None:
+    if not any(item.publication.source_id in config.source_criteria for item in group):
+        return
+    with measure("early_criteria"):
+        decisions = [
+            result.decision
+            if (result := evaluate_criteria(db, config, client, item, shared=shared))
+            else "normal"
+            for item in group
+        ]
+    proposed_skip = all(decision == "ignore" for decision in decisions)
+    count(
+        "early_criteria",
+        groups=1,
+        highlighted_groups=int("highlight" in decisions),
+        proposed_skips=int(proposed_skip),
+        potential_comparison_skips=int(proposed_skip and comparing),
+    )
 
 
 def _count_exact_link(stage: str, item: PendingPublication) -> None:

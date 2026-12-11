@@ -343,6 +343,14 @@
       "source": "710001"
     }
   ],
+  "criteria": {
+    "fair_only_route": "The transit service runs only for visitors to a decorative map fair.",
+    "airport_transit": "A transit route begins serving a passenger airport station."
+  },
+  "source_criteria": {
+    "710003": {"fair_only_route": "ignore"},
+    "710004": {"airport_transit": "highlight"}
+  },
   "stream_expectations": {
     "l10-marchline-original": {
       "criteria_matches": [],

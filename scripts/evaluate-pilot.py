@@ -118,10 +118,13 @@ def _observations(db: Connection) -> dict[str, dict]:
     rows = db.execute(
         """
         SELECT p.native_id, p.processing_state, p.processing_attempts,
-               s.id AS story_id, s.topic, a.contribution, selection.reason
+               s.id AS story_id, s.topic, a.contribution, selection.reason,
+               criteria.decision AS criterion_decision
         FROM publications AS p
         LEFT JOIN story_sources AS a ON a.publication_id = p.id
         LEFT JOIN stories AS s ON s.id = a.story_id
+        LEFT JOIN publication_criteria AS criteria
+            ON criteria.publication_id = p.id AND criteria.revision = p.revision
         LEFT JOIN story_selections AS selection
             ON selection.story_id = s.id AND selection.update_number = s.update_number
         ORDER BY p.id
@@ -283,6 +286,12 @@ def _replay(
         }
         if (comparison := stages.get("model_comparison"))
         else {},
+        "early_criteria": observation.report()
+        if (observation := stages.get("early_criteria"))
+        else {},
+        "model_criteria": evaluation.report()
+        if (evaluation := stages.get("model_criteria"))
+        else {},
         "selection_backlog_candidates": selection_backlog,
         "peak_replay_process_bytes": peak if sys.platform == "darwin" else peak * 1024,
         "metrics": _summarize(cases, observed, presented),
@@ -302,6 +311,11 @@ def main() -> None:
         required=True,
         help="Write the synthetic results as JSON.",
     )
+    parser.add_argument(
+        "--observe-criteria",
+        action="store_true",
+        help="Evaluate synthetic source criteria without applying them.",
+    )
     args = parser.parse_args()
     settings = load_config(args.config)
     model = configured_model(settings)
@@ -319,6 +333,11 @@ def main() -> None:
             for number, topic in enumerate(fixture["topics"], 1)
         },
         export_schedule=None,
+        criteria_mode="observe" if args.observe_criteria else "off",
+        criteria=fixture.get("criteria", {}),
+        source_criteria=fixture.get("source_criteria", {})
+        if args.observe_criteria
+        else {},
     )
     modes = ("exact", "pipeline") if args.mode == "both" else (args.mode,)
     result: dict[str, object] = {
@@ -326,6 +345,7 @@ def main() -> None:
         "lookback_hours": config.comparison.lookback_hours,
         "candidate_limit": config.comparison.candidate_limit,
         "timeout_seconds": model.settings.timeout,
+        "criteria_mode": config.criteria_mode,
         "input_order": [case.id for case in cases],
         "stream_expectations": fixture.get("stream_expectations", {}),
     }
@@ -339,6 +359,16 @@ def main() -> None:
                 cases,
                 exact_only=mode == "exact",
             )
+            observed["false_proposed_exclusions"] = [
+                case.id
+                for case in cases
+                if observed["observations"][case.id]["criterion_decision"] == "ignore"
+                and bool(
+                    fixture["stream_expectations"][case.id]["filtered_topic"]
+                    if case.id in fixture.get("stream_expectations", {})
+                    else case.selected
+                )
+            ]
             result[mode] = observed
             metrics = observed["metrics"]
             print(

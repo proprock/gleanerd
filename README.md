@@ -72,6 +72,10 @@ explicitly, use its current source key to preserve the cursor. Restart the
 listener after adding criteria to a folder so it records the membership of
 explicit channels too. Criteria do not change source processing permissions.
 
+Set `criteria_mode = "observe"` in `[processing]` to record proposed
+decisions alongside the ordinary output. The default `off` adds no criteria
+requests. The processing log reports aggregate decision counts and timing.
+
 Set `TELEGRAM_API_ID` and `TELEGRAM_API_HASH` in the environment. Place an
 existing signed-in user session at `.local/telegram.session` with permissions
 `0600`. Then run:
