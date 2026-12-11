@@ -203,3 +203,48 @@ Russian nebula translation still showed separately. It had no matching
 lexical candidate. These are fixture results with a nondeterministic local
 model. The running pilot continues on its existing checkout while the
 week-long workload observation is pending.
+
+## Comparison context compaction
+
+L7 measured about 42 minutes 48 seconds across 65 comparisons in a
+48-minute pilot cycle. Lexical retrieval took about 9 seconds. L8 therefore
+started with comparison requests. The same candidate's identical bounded text
+for one publication now appears once, with the current excerpt taking
+precedence. Different wording from a prior revision and evidence from a
+different publication remain available. Comparison requests still use the
+same shortlist and model decision validation.
+
+On the M1, the baseline (`48340df`) and the compact comparison each replayed
+the same 18 labeled synthetic publications once in a fresh temporary database.
+Both runs used the warm local `qwen3:4b-instruct-2507-q4_K_M`, a 168-hour
+comparison window, five shortlist slots, and a 60-second timeout. The
+scheduled cycle was paused for the replay.
+
+| Metric | Baseline | Compact comparison |
+| --- | ---: | ---: |
+| End-to-end replay time | 61.07 s | 55.08 s |
+| Publications per hour, extrapolated from the replay | 1,061 | 1,176 |
+| Model requests across all stages | 19 | 19 |
+| Comparison requests | 7 | 7 |
+| Comparison prompt tokens reported by Ollama | 3,569 | 3,428 |
+| Total comparison request time | 20.89 s | 20.03 s |
+| Median comparison request time | 2.85 s | 2.69 s |
+| Peak Python RSS | 35.3 MiB | 35.7 MiB |
+| Peak sampled Ollama and child-process RSS | 3,982 MiB | 4,036 MiB |
+| Publications deferred at the end of replay | 0 | 0 |
+
+Both replays produced the same story groups and the same ten article/topic
+pairs in the digest. Neither missed a material correction, merged unrelated
+events, emitted an unsupported excerpt, or included an excluded
+advertisement. One cross-language repeat remained separate in each run.
+The Russian river correction appeared in both, as an update in the baseline
+and as a correction with compaction. Offline regression tests cover
+preservation of the distinct excerpts and associated publication IDs and
+source links.
+
+Comparison prompt tokens fell by 4%. The comparison stage accounted for
+0.86 seconds of the 5.99-second difference in total runtime. Timing
+differences in selection and excerpt generation occurred with the same
+inputs and code at those stages. The two replays give no reliable estimate
+of production throughput or memory savings. Server RSS was sampled once
+per second and is separate from accelerator memory usage.

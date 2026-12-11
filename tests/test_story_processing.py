@@ -96,9 +96,8 @@ def test_replay_preserves_correction_and_only_material_versions_are_eligible(tmp
         )
 
     assert len(endpoint.payloads) == 2
-    assert (
-        "25 participants" in endpoint.payloads[1]["candidates"][0]["shown"][0]["text"]
-    )
+    (candidate,) = endpoint.payloads[1]["candidates"]
+    assert "25 participants" in candidate["current"]["text"]
 
 
 def test_exact_repeat_attaches_link_without_inference(tmp_path):

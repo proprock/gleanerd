@@ -30,7 +30,8 @@ even if the same organization announces both at the same location.
 If no candidate describes the same event, use unrelated or uncertain.
 
 For the same event, use repeat when the material facts are already in the
-candidate, current excerpt, or shown excerpts. A translation, paraphrase,
+candidate, current excerpt, or shown excerpts. If the candidate has no top-level
+text, its current excerpt contains the same text. A translation, paraphrase,
 reordering, or headline emphasis is a repeat if it adds no material fact.
 Use update only for a material new fact about that event. Use correction for
 an explicit correction or an incompatible claim about the same fact, including
@@ -244,14 +245,9 @@ class ModelClient:
         data = {
             "incoming": _source_payload(incoming),
             "candidates": [
-                {
-                    "story_id": alias,
-                    **_source_payload(candidates[key]),
-                    "shown": [_source_payload(entry) for entry in shown.get(key, ())],
-                    "current": _source_payload(current[key])
-                    if key in current
-                    else None,
-                }
+                _candidate_payload(
+                    alias, candidates[key], shown.get(key, ()), current.get(key)
+                )
                 for alias, key in aliases.items()
             ],
         }
@@ -394,6 +390,32 @@ class ModelClient:
 
 def _source_payload(source: ModelSource) -> dict[str, int | str]:
     return {"publication_id": source.id, "text": source.text[:_TEXT_LIMIT]}
+
+
+def _candidate_payload(
+    alias: str,
+    supporting: ModelSource,
+    shown: Sequence[ModelSource],
+    current: ModelSource | None,
+) -> dict[str, object]:
+    source = _source_payload(supporting)
+    latest = _source_payload(current) if current is not None else None
+    seen = {(source["publication_id"], source["text"])}
+    if latest is not None:
+        seen.add((latest["publication_id"], latest["text"]))
+
+    history = []
+    for item in shown:
+        entry = _source_payload(item)
+        key = (entry["publication_id"], entry["text"])
+        if key not in seen:
+            history.append(entry)
+            seen.add(key)
+
+    if source == latest:
+        # Keep the current role explicit and the candidate ID at the top level.
+        source = {"publication_id": supporting.id}
+    return {"story_id": alias, **source, "shown": history, "current": latest}
 
 
 def _parse_decision(

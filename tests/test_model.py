@@ -157,3 +157,35 @@ def test_comparison_resolves_candidate_alias_to_stored_story():
     )
     assert decision.story_id == "c1fd780342934df2979ff43c699a9b13"
     assert decision.publication_ids == (1, 3)
+
+
+def test_comparison_sends_shared_text_once_and_keeps_distinct_history():
+    from gleanerd.model import ModelClient, ModelSettings, ModelSource
+
+    result = {"decision": "correction", "story_id": "S1", "publication_ids": [1, 2]}
+    endpoint = _Endpoint(json.dumps(result))
+    client = ModelClient(
+        ModelSettings("http://127.0.0.1:8080/v1", "fixture"), opener=endpoint
+    )
+    current = ModelSource(2, "The confirmed count is 52.", "local")
+    older_revision = ModelSource(2, "The announced count was 25.", "local")
+    independent_copy = ModelSource(3, current.text, "local")
+
+    decision = client.compare(
+        ModelSource(1, "The count was corrected to 53.", "local"),
+        {"story": current},
+        current={"story": current},
+        shown={"story": [current, older_revision, independent_copy]},
+    )
+
+    assert decision.story_id == "story"
+    ((request, _),) = endpoint.requests
+    messages = json.loads(request.data)["messages"]
+    (candidate,) = json.loads(messages[1]["content"])["candidates"]
+    assert candidate["publication_id"] == 2
+    assert "text" not in candidate
+    assert candidate["current"] == {"publication_id": 2, "text": current.text}
+    assert candidate["shown"] == [
+        {"publication_id": 2, "text": older_revision.text},
+        {"publication_id": 3, "text": independent_copy.text},
+    ]

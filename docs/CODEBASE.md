@@ -57,8 +57,10 @@ Pending batches are assigned to stories when inference is enabled. Exact
 repeats attach their source without opening another story update. A material
 update or correction adds an eligible version with its contributing
 publication and a bounded excerpt. The model sees authorized current excerpts
-and previously shown facts. Uncertain decisions and distinct opinions become
-separate stories. A failed comparison leaves its publication pending while
+and previously shown facts. Identical bounded text for the same publication
+is sent once per candidate, with the current excerpt taking precedence.
+Different text from a prior revision and evidence from other publications
+are retained. Uncertain decisions and distinct opinions become separate stories. A failed comparison leaves its publication pending while
 other groups can proceed.
 
 Selection stores relevance, one primary topic, secondary tags and a short
