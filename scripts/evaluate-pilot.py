@@ -98,6 +98,7 @@ def _preview(
                 "topic": entry.topic,
                 "description": entry.description,
                 "contribution": entry.contribution,
+                "source_links": [link.url for link in entry.source_links],
             }
         )
         mark_story_update_shown(db, entry.story_id, entry.number, shown_at=now)
@@ -210,13 +211,12 @@ def _replay(
                 (item,) = pending_publications(db, limit=1)
                 _exact_baseline(db, item, seen_text)
             else:
-                if case.role != "original":
-                    shortlist[case.id] = [
-                        match.supporting_publication.publication.native_id
-                        for match in find_candidates(
-                            db, publication, now=now, settings=config.comparison
-                        )
-                    ]
+                shortlist[case.id] = [
+                    match.supporting_publication.publication.native_id
+                    for match in find_candidates(
+                        db, publication, now=now, settings=config.comparison
+                    )
+                ]
                 process_batch(db, config, model, now=now, limit=1)
         presented.extend(_preview(db, config, model, now))
         observed = _observations(db)

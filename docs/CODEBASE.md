@@ -39,7 +39,11 @@ caps the shortlist. A match carries the shared links, names, dates, identifiers
 and words as evidence. If an incoming publication names a formal reference,
 shared names alone are insufficient. A candidate needs a shared link, shared
 identifier, both a shared name and date, or three shared words other than the
-matched names. Retrieving a candidate leaves the publication pending.
+matched names. If both sides cite distinct letter-prefixed notice IDs, the
+candidate needs a shared link or stronger lexical evidence: a shared name
+and at least five shared words beyond the matched names. The check considers
+recent publications for the whole story, since a retelling can omit its ID.
+Retrieving a candidate leaves the publication pending.
 
 Model requests use the configured Chat Completions endpoint. A model name is
 required to enable inference. The adapter sends one request at a time, with up

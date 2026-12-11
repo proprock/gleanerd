@@ -1,10 +1,11 @@
 # Pilot grouping and filtering evaluation
 
-The [synthetic corpus](../tests/fixtures/pilot_quality.json) contains 18
-publications across nine events, including seven repeats, five cross-language
-pairs, two corrections and two advertisements. The titles, links and article
+The initial [synthetic corpus](../tests/fixtures/pilot_quality.json) consisted
+of 18 publications across nine events, including seven repeats, five
+cross-language pairs, two corrections and two advertisements. The titles, links and article
 bodies are fictitious. Phase 1 establishes what the reader would already have
-seen. Phase 2 introduces both corrections and the pricing exception.
+seen. Phase 2 introduces both corrections and the pricing exception. The
+later notice-grouping cases occupy phases 3 through 5.
 
 Replay the corpus against the configured loopback model:
 
@@ -248,3 +249,38 @@ differences in selection and excerpt generation occurred with the same
 inputs and code at those stages. The two replays give no reliable estimate
 of production throughput or memory savings. Server RSS was sampled once
 per second and is separate from accelerator memory usage.
+
+## Pilot notice grouping
+
+On the M1, the baseline (`e3ca61a`) and the notice-grouping change replayed
+the same 25 labeled publications in the same order, against the same local
+model and comparison settings. Each run started with an empty SQLite
+database. The seven added cases cover two retellings of a release, two
+similar announcements, a later withdrawal and a numerical correction.
+
+| Outcome | Baseline | Notice grouping |
+| --- | ---: | ---: |
+| Previewed entries | 14 | 15 |
+| Stories combining distinct labeled events | 1 | 0 |
+| Separately previewed repeats | 2 | 1 |
+| Important corrections missing from preview | 0 | 0 |
+| Expected original announcements missing from preview | 2 | 0 |
+| Publications left pending | 0 | 0 |
+
+In the baseline, generic shared language shortlisted the orbit recorder
+story for the navigation release. The comparison merged them and also
+claimed the withdrawal corrected the earlier announcement. With the change,
+the navigation release and its two retellings produced one initial entry
+with three links. The other releases appeared separately. The withdrawal
+appeared as an update and the changed model count appeared as a correction.
+The remaining separate repeat is the known cross-language nebula case,
+whose correct story was absent from the lexical shortlist.
+
+A separate read-only pilot replay verified three versions of one engine
+announcement with no confirmed upstream metadata, yielding one preview
+entry with all three observed links. The resumed Telegram listener recovered
+two exact copies of the Astra 6.3 announcement in the recorded window.
+They produced one entry with both source links, with the confirmed
+Telegram original first. Neither copy introduced a substantive change.
+The live applications used their original checkout. The replays used
+temporary databases and sent no messages.
