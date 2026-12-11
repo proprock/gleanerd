@@ -37,6 +37,16 @@ CREATE TABLE IF NOT EXISTS story_selections (
     reason TEXT NOT NULL
 )
 """
+_STORY_FEEDBACK = """
+CREATE TABLE IF NOT EXISTS story_feedback (
+    story_id TEXT PRIMARY KEY NOT NULL REFERENCES stories(id),
+    judgment TEXT NOT NULL CHECK (
+        judgment IN ('interesting', 'irrelevant', 'incorrectly-grouped')
+    ),
+    phrase TEXT,
+    phrase_key TEXT
+)
+"""
 _DELIVERY_EDITIONS = """
 CREATE TABLE IF NOT EXISTS delivery_editions (
     edition_key TEXT PRIMARY KEY NOT NULL,
@@ -138,7 +148,8 @@ CREATE INDEX IF NOT EXISTS story_sources_story ON story_sources (story_id);
 {_STORY_UPDATES};
 {_STORY_SELECTIONS};
 {_EDITION_DRAFTS};
-PRAGMA user_version = 8;
+{_STORY_FEEDBACK};
+PRAGMA user_version = 9;
 COMMIT;
 """
 
@@ -406,7 +417,7 @@ def open_database(path: Path) -> sqlite3.Connection:
         version = db.execute("PRAGMA user_version").fetchone()[0]
         if version == 0:
             db.executescript(_SCHEMA)
-        elif version in {1, 2, 3, 4, 5, 6, 7}:
+        elif 1 <= version <= 8:
             with write_transaction(db):
                 current = db.execute("PRAGMA user_version").fetchone()[0]
                 if current == 1:
@@ -440,8 +451,10 @@ def open_database(path: Path) -> sqlite3.Connection:
                     db.execute(_DELIVERY_UPDATES)
                 if current in {1, 2, 3, 4, 5, 6, 7}:
                     db.execute(_EDITION_DRAFTS)
-                    db.execute("PRAGMA user_version = 8")
-        elif version != 8:
+                if 1 <= current <= 8:
+                    db.execute(_STORY_FEEDBACK)
+                    db.execute("PRAGMA user_version = 9")
+        elif version != 9:
             raise sqlite3.DatabaseError(
                 f"Unsupported database schema version {version}. "
                 "Use a compatible version of gleanerd."
@@ -450,6 +463,63 @@ def open_database(path: Path) -> sqlite3.Connection:
         db.close()
         raise
     return db
+
+
+def recent_feedback_stories(
+    db: sqlite3.Connection, *, limit: int
+) -> list[tuple[str, str, str | None]]:
+    rows = db.execute(
+        """
+        SELECT stories.id, stories.description, story_feedback.judgment
+        FROM stories
+        LEFT JOIN story_updates
+            ON story_updates.story_id = stories.id
+            AND story_updates.number = stories.update_number
+        LEFT JOIN publications ON publications.id = story_updates.publication_id
+        LEFT JOIN story_feedback ON story_feedback.story_id = stories.id
+        ORDER BY publications.retrieved_at DESC, publications.id DESC, stories.id
+        LIMIT ?
+        """,
+        (limit,),
+    )
+    return [(row[0], row[1], row[2]) for row in rows]
+
+
+def record_story_feedback(
+    db: sqlite3.Connection,
+    story_id: str,
+    judgment: str,
+    phrase: str | None,
+    phrase_key: str | None,
+) -> bool:
+    result = db.execute(
+        """
+        INSERT INTO story_feedback (story_id, judgment, phrase, phrase_key)
+        SELECT id, ?, ?, ? FROM stories WHERE id = ?
+        ON CONFLICT (story_id) DO UPDATE SET
+            judgment = excluded.judgment,
+            phrase = excluded.phrase,
+            phrase_key = excluded.phrase_key
+        """,
+        (judgment, phrase, phrase_key, story_id),
+    )
+    return result.rowcount == 1
+
+
+def repeated_story_feedback(
+    db: sqlite3.Connection,
+) -> list[tuple[str, str, str, int]]:
+    rows = db.execute(
+        """
+        SELECT phrase_key, MIN(phrase), MIN(judgment), COUNT(*)
+        FROM story_feedback
+        WHERE phrase_key IS NOT NULL AND judgment != 'incorrectly-grouped'
+        GROUP BY phrase_key
+        HAVING COUNT(*) >= 2 AND COUNT(DISTINCT judgment) = 1
+        ORDER BY phrase_key
+        """
+    )
+    return [(row[0], row[1], row[2], row[3]) for row in rows]
 
 
 def save_source(db: sqlite3.Connection, source: Source) -> None:

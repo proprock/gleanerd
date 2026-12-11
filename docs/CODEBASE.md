@@ -64,6 +64,12 @@ model can interpret unmatched free-text rules. Profiles stay local. Editing
 the profile makes existing selections eligible for reevaluation on the next
 cycle.
 
+The local feedback commands read story IDs and store one judgment per story
+in the application database. Agreement on a phrase across at least two
+stories can suggest a profile edit. Grouping judgments and conflicting votes
+do not produce filter rules. Suggestions read the current TOML and leave
+applying the edit to the reader.
+
 Digest entries use a bounded extract from the corresponding material
 update. The adapter verifies the cited publication ID and requires complete
 sentences in the original wording before accepting model output. Unusable
@@ -107,7 +113,7 @@ Use a local application SQLite database. Keep reader's feed cache and Telethon's
 | Story | Stable ID, current short description, topic, relevance and update number |
 | Story source | Story ID, publication ID, contribution such as repeat or correction |
 | Delivery | Destination, edition or story update key, rendered payload, status and returned message ID |
-| Feedback (later) | Story ID and explicit user judgement |
+| Feedback | Stable story ID, current judgment and optional profile phrase |
 
 The RSS adapter refreshes each enabled feed through reader and then streams
 its cached entries into the application database, even after a failed refresh.

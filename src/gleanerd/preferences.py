@@ -64,13 +64,13 @@ def _rules(value: object, key: str) -> tuple[str, ...]:
     return tuple(value)
 
 
-def _phrase(text: str) -> str:
+def normalize_phrase(text: str) -> str:
     return " ".join(_WORD.findall(text.casefold()))
 
 
-def _matching(text: str, rules: tuple[str, ...]) -> str | None:
+def match_profile_rule(text: str, rules: tuple[str, ...]) -> str | None:
     for rule in rules:
-        phrase = _phrase(rule)
+        phrase = normalize_phrase(rule)
         if phrase and f" {phrase} " in text:
             return rule
     return None
@@ -79,14 +79,16 @@ def _matching(text: str, rules: tuple[str, ...]) -> str | None:
 def _local_selection(
     story_id: str, text: str, profile: InterestProfile
 ) -> StorySelection:
-    body = f" {_phrase(text)} "
-    exception = _matching(body, profile.exceptions)
-    exclusion = _matching(body, profile.exclude)
-    inclusion = _matching(body, profile.include)
+    body = f" {normalize_phrase(text)} "
+    exception = match_profile_rule(body, profile.exceptions)
+    exclusion = match_profile_rule(body, profile.exclude)
+    inclusion = match_profile_rule(body, profile.include)
     if exclusion and not exception:
         return StorySelection(story_id, None, (), 0.0, f"Excluded by '{exclusion}'.")
 
-    topics = tuple(rule.key for rule in profile.topics if _matching(body, rule.terms))
+    topics = tuple(
+        rule.key for rule in profile.topics if match_profile_rule(body, rule.terms)
+    )
     if not topics:
         return StorySelection(story_id, None, (), 0.0, "No enabled topic matched.")
     if profile.include and not inclusion and not exception:
