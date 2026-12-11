@@ -67,3 +67,43 @@ grounding on the corpus. It does not assess general factual accuracy.
   diagnosing unresolved filter decisions.
 
 The recorded failures are tracked for follow-up in [TODO.md](../TODO.md).
+
+## M1 throughput and memory
+
+A separate replay on the same Mac mini processed 17 of 18 publications in
+77.43 seconds, including selection and excerpt generation. That extrapolates
+to about 790 publications per hour from this short run. One publication stayed
+pending and was eight minutes old on the simulated clock, which advances one
+minute per publication. This replay previewed 12 entries, illustrating
+run-to-run variation in the model's decisions.
+
+The model was already warm. Ollama reported `qwen3:4b-instruct-2507-q4_K_M`
+using 3.3 GB of GPU memory with an 8,192-token context and one parallel
+request. With a one-second sampling interval and 75 samples, peak resident
+memory was 34.4 MiB for the Python replay and 822 MiB for Ollama and its child
+processes combined. Process RSS excludes some Metal allocations on Apple
+Silicon. The RSS and GPU figures are separate measurements and cannot be added
+to estimate total peak memory.
+
+## Cross-language candidate retrieval
+
+The retrieval evaluator replays the same corpus with earlier stories assigned
+their labeled event IDs. It compares normal lexical retrieval with a shortlist
+that keeps lexical candidates and adds up to two encoder candidates with cosine
+similarity of at least 0.55. The configured shortlist limit still applies.
+It counts correct story hits and unrelated candidates across the five labeled
+cross-language pairs. Earlier events use known labels so the measure isolates
+retrieval from earlier grouping mistakes. The JSON report also records encoder
+batch time, disk size and the resident size reported by Ollama.
+
+```sh
+./.venv/bin/python scripts/evaluate-retrieval.py --output .local/pilot-retrieval-results.json
+```
+
+Pass `--port` to use a separate loopback Ollama instance. The lexical baseline
+found the correct story for four of the five pairs. The missing candidate was
+for the Russian nebula observation. The downloaded `embeddinggemma:300m` model
+failed to load on Homebrew Ollama 0.40.21 because that build lacks the required
+llama.cpp compatibility patch. Encoder quality and memory remain unmeasured.
+[Ollama issue](https://github.com/ollama/ollama/issues/20129) ·
+[Homebrew fix](https://github.com/Homebrew/homebrew-core/pull/330950)
