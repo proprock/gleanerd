@@ -124,3 +124,40 @@ story comparison and excerpt generation.
 Keep lexical-only retrieval in the pilot. One additional hit on five pairs
 does not justify the unrelated candidates and a second model in routine use.
 The planned encoder comparison is tracked in [TODO.md](../TODO.md).
+
+### Encoder comparison on M1
+
+A dedicated Ollama 0.40.21 instance used a temporary model store with a
+2,048-token context and one parallel request. Both encoders used the same
+shortlist limit of five, at most two semantic additions and a cosine cutoff of
+0.55. EmbeddingGemma used its sentence-similarity prefix. Qwen3 Embedding Q8
+encoded both sides as plain text for symmetric comparison.
+
+```sh
+./.venv/bin/python scripts/evaluate-retrieval.py --config config.example.toml --port 11435 --encoder embeddinggemma:300m --output embeddinggemma.json
+./.venv/bin/python scripts/evaluate-retrieval.py --config config.example.toml --port 11435 --encoder qwen3-embedding:0.6b-q8_0 --prefix '' --output qwen3-embedding.json
+```
+
+| Metric | Lexical | EmbeddingGemma | Qwen3 Embedding Q8 |
+| --- | ---: | ---: | ---: |
+| Correct stories in five cross-language shortlists | 4/5 | 5/5 | 5/5 |
+| Correct candidates among all returned candidates | 4/4 | 5/8 | 5/5 |
+| First embedding request for 18 publications | — | 1.158 s | 1.950 s |
+| Next embedding request with model resident | — | 0.370 s | 0.832 s |
+| Model files reported by Ollama | — | 622 MB | 639 MB |
+| GPU memory reported while model loaded | — | 686 MB | 878 MB |
+| Peak summed server and runner process RSS | — | 754 MiB | 913 MiB |
+
+The lexical replay including temporary SQLite setup took 17 ms. Embedding
+request times exclude the SQLite replay. The first request had no resident
+encoder, but the OS file cache was not cleared. Peak RSS was sampled every
+100 ms across both requests per encoder. Process RSS and Ollama's GPU memory
+are separate views of memory on the M1.
+
+Both encoders retrieved the previously missed nebula story. Qwen3 added only
+that candidate in this run. Its warm request was about twice as long, and
+Ollama reported 192 MB more GPU memory while it was loaded. Keep lexical
+retrieval in the running pilot pending a broader labeled sample. The isolated
+model store was removed after the run.
+
+[Qwen3 Embedding model tags](https://ollama.com/library/qwen3-embedding/tags)
