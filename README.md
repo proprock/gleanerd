@@ -4,6 +4,7 @@ gleanerd is a proposed personal news daemon for a Mac mini M1. It collects selec
 
 The design targets one user, Python with uv, local SQLite storage, embedded source adapters and a local OpenAI-compatible model endpoint. The local CLI currently supports a single application cycle.
 
+- [Personal pilot runbook](docs/PILOT.md)
 - [Architecture and data flow](docs/CODEBASE.md)
 - [Staged implementation tasks](TODO.md) and [completed tasks](DONE.md)
 - [Project constraints for contributors and agents](AGENTS.md)

@@ -1,0 +1,279 @@
+# Personal pilot runbook
+
+Run the pilot from one checkout on the Mac that will keep the SQLite files
+and Telethon session. Start with one owner-selected RSS or Atom feed and one
+Telegram broadcast channel the account has joined. Use sources you are allowed
+to store and process. Choose one or two topic keys and write down which
+owner-managed private channel should receive each topic.
+
+## Configure the checkout
+
+From the repository root, install the locked runtime and prepare the local
+directory:
+
+```sh
+uv sync --locked --no-dev
+umask 077
+mkdir -p .local/logs .local/backups
+chmod 700 .local .local/logs .local/backups
+if [ ! -e .local/config.toml ]; then
+    cp config.example.toml .local/config.toml
+fi
+touch .local/pilot.env
+chmod 600 .local/config.toml .local/pilot.env
+```
+
+Edit `.local/config.toml`. Replace the synthetic source references, enable the
+chosen entries and configure their processing permissions. Set topic terms
+and interest rules that will match a pilot item. The example uses
+`processing = "local"` for both sources. Keep the optional
+`[export.schedule]` section commented out until the preview has been checked.
+
+Put the following variables in `.local/pilot.env` as shell assignments with
+quoted values. Use a local editor so the values stay out of terminal history.
+
+- `TELEGRAM_API_ID` and `TELEGRAM_API_HASH` come from [Telegram's API development tools instructions](https://core.telegram.org/api/obtaining_api_id).
+- `GLEANERD_TELEGRAM_BOT_TOKEN` comes from [BotFather](https://core.telegram.org/bots/tutorial#obtain-your-bot-token). The listener uses your user account and has its own credentials.
+- `GLEANERD_MODEL_API_KEY` is optional when the configured model server requires authentication.
+
+Load the file in the terminal used for the pilot:
+
+```sh
+set -a
+. ./.local/pilot.env
+set +a
+```
+
+## Sign in to Telegram
+
+Join each input broadcast channel with your Telegram user account before
+initializing the session. Save this script under `.local/` and run it
+interactively so it can read the phone number, login code and any two-step
+verification password from the terminal.
+
+```sh
+umask 077
+cat > .local/sign-in-telegram.py <<'PY'
+import asyncio
+import os
+
+from telethon import TelegramClient
+
+
+async def main():
+    client = TelegramClient(
+        ".local/telegram.session",
+        int(os.environ["TELEGRAM_API_ID"]),
+        os.environ["TELEGRAM_API_HASH"],
+    )
+    try:
+        await client.start()
+        if await client.is_bot():
+            raise SystemExit("Use your Telegram user account for this session.")
+        await client.get_dialogs()
+    finally:
+        await client.disconnect()
+
+
+asyncio.run(main())
+PY
+./.venv/bin/python .local/sign-in-telegram.py
+chmod 600 .local/telegram.session
+```
+
+Reading dialogs lets Telethon cache private channel identities for later
+lookups by ID. Keep `.local/telegram.session` and its sidecars private. See
+[Telethon's session documentation](https://docs.telethon.dev/en/stable/concepts/sessions.html).
+
+## Start the local model
+
+Start your OpenAI-compatible inference server with a loopback listener. In
+`.local/config.toml`, set `model.endpoint` to its API base, such as
+`http://127.0.0.1:8080/v1`. Set `model.name` to the identifier reported by
+that server and keep `timeout_seconds = 20` for the first run. Use the
+server's model listing or startup output to confirm the identifier. Any
+non-loopback endpoint requires HTTPS and per-source external permission.
+
+## Configure the output channels
+
+In Telegram, create a private broadcast channel for each enabled topic and
+add the export bot as an administrator with permission to post messages.
+Copy a private post link from each channel and use it in
+`export.telegram.channels` under the corresponding topic key. A numeric
+Bot API channel ID also works. A private post link looks like
+`https://t.me/c/1234567890/42`. The middle component identifies the channel.
+See [Telegram's channel permissions guide](https://telegram.org/tour/channels).
+
+## Verify ingestion and preview with delivery disabled
+
+Start the listener in a foreground terminal:
+
+```sh
+./.venv/bin/gleanerd --config .local/config.toml --listen-telegram
+```
+
+In a second terminal, source `.local/pilot.env` as above and run:
+
+```sh
+./.venv/bin/gleanerd --config .local/config.toml
+./.venv/bin/gleanerd --config .local/config.toml --status
+./.venv/bin/gleanerd --config .local/config.toml --preview-digest
+```
+
+The normal cycle polls RSS, groups pending Telegram and RSS items, and runs
+topic selection. In status, check the last successful fetch and the pending
+count. In preview, find a selected item and verify the corresponding
+`topic → destination` header and stored source link. If configuring from a
+private post link, compare against the normalized Bot API channel ID rather
+than the post ID. For ordinary channel IDs it is
+`-(1000000000000 + channel_id)`.
+[Telegram Bot API dialog IDs](https://core.telegram.org/api/bots/ids#supergroup-channel-ids)
+
+For the restart check, stop the foreground listener with Ctrl-C. Record the
+source cursor using the read-only query below. Wait for a new post from a
+selected channel while the listener is stopped, then run the same listener
+command again with the same session and application database. Check that the
+cursor advanced and the missed post is stored. The query displays source keys,
+cursors and counts. Keep it local.
+
+```sh
+sqlite3 -readonly .local/gleanerd.sqlite3 "
+SELECT s.id, s.cursor, count(p.id)
+FROM sources AS s LEFT JOIN publications AS p ON p.source_id = s.id
+WHERE s.kind = 'telegram'
+GROUP BY s.id ORDER BY s.id;"
+```
+
+Repeat the cycle and preview after the restart. Record the checked source keys,
+the recovered post ID, and the expected and displayed topic destination in
+private notes. Preview remains available without a delivery schedule.
+
+## Run under launchd
+
+Use two per-user LaunchAgents while the Mac account is logged in. One maintains
+the Telegram listener and the other runs a cycle every five minutes. Install
+them after the foreground checks. Leave the schedule disabled until the
+preview destination is confirmed.
+
+From the checkout, create an owner-only wrapper and generate the agent files.
+The wrapper sources the local environment file. The property lists contain
+only paths and arguments.
+
+```sh
+umask 077
+cat > .local/run-gleanerd <<'SH'
+#!/bin/sh
+set -eu
+umask 077
+set -a
+. ./.local/pilot.env
+set +a
+exec ./.venv/bin/gleanerd --config .local/config.toml "$@"
+SH
+chmod 700 .local/run-gleanerd
+
+./.venv/bin/python - "$HOME/Library/LaunchAgents" <<'PY'
+import plistlib
+import sys
+from pathlib import Path
+
+root = Path.cwd()
+agents = Path(sys.argv[1])
+agents.mkdir(parents=True, exist_ok=True)
+jobs = (
+    ("local.gleanerd.telegram", ["--listen-telegram"], {"KeepAlive": True, "ThrottleInterval": 30}),
+    ("local.gleanerd.cycle", [], {"StartInterval": 300}),
+)
+for label, arguments, trigger in jobs:
+    logfile = root / ".local" / "logs" / f"{label}.log"
+    logfile.touch(mode=0o600)
+    config = {
+        "Label": label,
+        "WorkingDirectory": str(root),
+        "ProgramArguments": ["/bin/sh", str(root / ".local/run-gleanerd"), *arguments],
+        "RunAtLoad": True,
+        "StandardOutPath": str(logfile),
+        "StandardErrorPath": str(logfile),
+        **trigger,
+    }
+    filename = agents / f"{label}.plist"
+    with filename.open("wb") as file:
+        plistlib.dump(config, file)
+PY
+```
+
+Stop the foreground listener before loading the agents. Validate and load the
+property lists as the logged-in user:
+
+```sh
+domain="gui/$(id -u)"
+agents="$HOME/Library/LaunchAgents"
+plutil -lint "$agents/local.gleanerd.telegram.plist" "$agents/local.gleanerd.cycle.plist"
+launchctl bootstrap "$domain" "$agents/local.gleanerd.telegram.plist"
+launchctl bootstrap "$domain" "$agents/local.gleanerd.cycle.plist"
+launchctl print "$domain/local.gleanerd.telegram"
+launchctl print "$domain/local.gleanerd.cycle"
+```
+
+Once the restart and preview checks pass, enable `[export.schedule]` and
+choose a local time and IANA time zone. The cycle loads the file on each run
+and can send the daily edition when due. Inspect delivery state with
+`--status`. Use the following commands to stop the jobs before maintenance
+or restore:
+
+```sh
+domain="gui/$(id -u)"
+launchctl bootout "$domain/local.gleanerd.cycle"
+launchctl bootout "$domain/local.gleanerd.telegram"
+```
+
+See [Apple's launchd guide](https://support.apple.com/guide/terminal/script-management-with-launchd-apdc6c1077b-5d5d-4d35-9c19-60f2397b2369/mac).
+
+## Back up and recover the application database
+
+The application database is `.local/gleanerd.sqlite3`. Use SQLite's backup
+API to make a consistent snapshot while writers are active. This does not
+copy Telethon's credentials or reader's separately managed feed cache.
+
+```sh
+umask 077
+./.venv/bin/python - <<'PY'
+import sqlite3
+from contextlib import closing
+from datetime import UTC, datetime
+from pathlib import Path
+
+source = Path(".local/gleanerd.sqlite3").resolve()
+backup_dir = Path(".local/backups")
+stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
+backup = backup_dir / f"gleanerd-{stamp}.sqlite3"
+with closing(sqlite3.connect(f"{source.as_uri()}?mode=ro", uri=True)) as origin:
+    with closing(sqlite3.connect(backup)) as target:
+        origin.backup(target)
+print(backup)
+PY
+```
+
+Check the proposed backup with
+`sqlite3 -readonly /path/to/backup.sqlite3 'PRAGMA integrity_check;'`.
+Before a restore, stop both agents and any foreground jobs. Disable scheduled
+export in the local TOML. Preserve the current database and any `-wal`,
+`-shm` or `-journal` sidecars together in a private recovery directory.
+Copy the checked backup to `.local/gleanerd.sqlite3` and run `--status`.
+Compare the restored delivery records with Telegram before resuming export.
+An older backup may lack keys for parts already accepted by Telegram. Leave
+export disabled if that history is unresolved. See [SQLite's backup API](https://sqlite.org/backup.html).
+
+## Verification record
+
+The offline rehearsal used a synthetic SQLite database and a private
+temporary directory. Both generated agents passed `plutil -lint`. The
+wrapper displayed source status, the expected normalized Telegram destination
+and the stored source link. The backup could be reopened with its cursor
+intact and passed `PRAGMA integrity_check`. Existing offline tests also
+exercised the listener fixture, cursor recovery after reopening the database,
+and preview without sending.
+
+The live check still needs the owner's selected sources, signed-in session and
+expected destination. Complete the restart and preview checks before turning
+on the schedule.
