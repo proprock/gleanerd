@@ -100,10 +100,27 @@ batch time, disk size and the resident size reported by Ollama.
 ./.venv/bin/python scripts/evaluate-retrieval.py --output .local/pilot-retrieval-results.json
 ```
 
-Pass `--port` to use a separate loopback Ollama instance. The lexical baseline
-found the correct story for four of the five pairs. The missing candidate was
-for the Russian nebula observation. The downloaded `embeddinggemma:300m` model
-failed to load on Homebrew Ollama 0.40.21 because that build lacks the required
-llama.cpp compatibility patch. Encoder quality and memory remain unmeasured.
-[Ollama issue](https://github.com/ollama/ollama/issues/20129) ·
-[Homebrew fix](https://github.com/Homebrew/homebrew-core/pull/330950)
+Pass `--port` to use a separate loopback Ollama instance. The comparison used
+`embeddinggemma:300m` on the official macOS release of Ollama 0.40.21. The
+Homebrew build of the same version could not load the model because it lacked
+the required llama.cpp compatibility patch.
+[Ollama issue](https://github.com/ollama/ollama/issues/20129)
+
+| Metric | Lexical | Lexical with EmbeddingGemma |
+| --- | ---: | ---: |
+| Correct stories in five cross-language shortlists | 4 | 5 |
+| Unrelated candidates in those shortlists | 0 | 3 |
+
+The encoder recovered the Russian nebula observation at 0.8709 cosine
+similarity. It also suggested a river story for a coastline report and added
+an advertisement and an engineering lab story for a pricing report.
+
+The first batch of 18 articles took 8.67 seconds, including 7.90 seconds to
+load the model. The encoder occupied 622 MB on disk and Ollama reported
+686 MB of GPU memory while it was loaded. The chat model stayed resident
+during the batch. These timings describe one cold encoder run and exclude
+story comparison and excerpt generation.
+
+Keep lexical-only retrieval in the pilot. One additional hit on five pairs
+does not justify the unrelated candidates and a second model in routine use.
+The planned encoder comparison is tracked in [TODO.md](../TODO.md).
