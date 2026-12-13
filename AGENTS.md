@@ -19,6 +19,9 @@
 
 ## Stage branches and task commits
 
+- Before editing code or performing an operation that depends on it, verify the local branch, working tree and revision. Check the relevant remote branches on the Git server, and check the deployed revision when the task targets a running service. Compare the revisions and start from the newest relevant source.
+- Keep the main checkout current with the accepted development code. Fast-forward it when safe and preserve local work.
+- Pin and record an older revision only when the task specifically requires it, such as a historical replay. Ask the owner before proceeding if freshness cannot be verified or if divergent revisions, deployment state or task scope make the correct source unclear.
 - Before the first edit for a new implementation stage, verify the current branch and the last three commits of the active development branch. Create a dedicated branch for the stage from that development branch. Use a separate worktree if the current checkout contains unfinished work or serves the live pilot.
 - At each task boundary, run the acceptance checks, review the staged diff and make a local commit on the stage branch. Only report a task as complete after verifying the commit with `git log -1` and checking `git status --short` for remaining task changes. Move the task to `DONE.md` in that commit.
 - If a task is interrupted or cannot pass its acceptance checks, keep it open and record the branch, remaining changes and blocker in the handoff. Before starting another task in that checkout, isolate the unfinished work in a local WIP commit or a separate worktree.
