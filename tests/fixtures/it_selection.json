@@ -1,0 +1,14 @@
+[
+  [true,"Вышла новая версия компилятора Rust с ускорением сборки пакетов."],
+  [true,"Разработчики ядра Linux добавили поддержку новых сетевых адаптеров."],
+  [true,"Компания выпустила обновление браузера, устраняющее зависания при открытии вкладок."],
+  [true,"Команда опубликовала языковую модель с открытыми весами и инструкцию по запуску на ноутбуке."],
+  [true,"Сервис облачного хранения восстановил доступ к файлам после сбоя."],
+  [true,"PostgreSQL released a maintenance update with fixes for query planning."],
+  [true,"The new graphics processor supports larger language models on desktops."],
+  [true,"The game engine now compiles shaders in the background."],
+  [false,"Реклама. Купите подписку на облачное хранилище со скидкой 30% по промокоду."],
+  [false,"Sponsored post. Buy a subscription to our coding course and save 40% today."],
+  [false,"В городе открылась выставка живописи и скульптуры."],
+  [false,"The national football team won the final after extra time."]
+]
