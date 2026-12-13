@@ -125,6 +125,9 @@ A model repeat with one-sided denial wording, mismatched district or
 industrial park numbers, conflicting simple place names in opening
 announcements, divergent versions of a shared named product or a
 one-sided additional quantity follows the same separate-story or edited-version path.
+The same applies when one text explicitly announces a collection of all
+episodes and the other explicitly announces a single episode, provided neither
+text contains both cues. This rule does not infer a conflict from topic alone.
 The check compares the incoming text to the candidate support. It does
 not infer geography or translate place names. It can retain extra articles.
 Updates and corrections classified by the model are unaffected.

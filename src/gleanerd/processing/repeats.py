@@ -41,6 +41,20 @@ _OPENING = re.compile(
     r"\b(?:open(?:s|ed|ing)?|inaugurat\w*|откр(?:ыл|ыт)\w*)\b", re.IGNORECASE
 )
 _NAMED_PLACE = re.compile(r"\b(?:[Ii]n|[Вв])\s+([A-ZА-ЯЁ][a-zа-яё-]{2,})\b")
+_ALL_EPISODES = re.compile(
+    r"\b(?:all\s+(?:the\s+)?(?:episodes|installments)|"
+    r"вс(?:е|ё|ех|еми)\s+(?:(?:коротк\w*|нов\w*)\s+)?"
+    r"(?:серии|серий|эпизоды|эпизодов|выпуски|выпусков))\b",
+    re.IGNORECASE,
+)
+_ONE_EPISODE = re.compile(
+    r"\b(?:(?:first|second|third|fourth|fifth|final|last)\s+"
+    r"(?:episode|installment)|(?:episode|installment)\s+(?:\d+|one|two|three)|"
+    r"(?:перв\w*|втор\w*|трет\w*|четв[её]рт\w*|пят\w*|"
+    r"финальн\w*|заключительн\w*|последн\w*)\s+"
+    r"(?:сери(?:я|и|ю|ей|ю)|эпизод\w*|выпуск\w*))\b",
+    re.IGNORECASE,
+)
 
 
 def _places(text: str) -> set[tuple[str, str]]:
@@ -103,6 +117,10 @@ def repeat_conflict(incoming: str, retained: str) -> str | None:
     """Keep a disputed claim reviewable even if comparison labels it a repeat."""
     if bool(_DENIAL.search(incoming)) != bool(_DENIAL.search(retained)):
         return "denial_conflict"
+    left = (bool(_ALL_EPISODES.search(incoming)), bool(_ONE_EPISODE.search(incoming)))
+    right = (bool(_ALL_EPISODES.search(retained)), bool(_ONE_EPISODE.search(retained)))
+    if {left, right} == {(True, False), (False, True)}:
+        return "series_conflict"
     new_products, old_products = _products(incoming), _products(retained)
     if any(
         new_products[key].isdisjoint(old_products[key])

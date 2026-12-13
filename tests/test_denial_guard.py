@@ -151,6 +151,61 @@ def test_model_repeat_cannot_hide_new_numbered_product_or_expansion(
     assert new.contribution == reason
 
 
+@pytest.mark.parametrize(
+    ("collection", "episode"),
+    [
+        (
+            "Собрали все серии сериала Маяк: архитектура системы.",
+            "В первой серии сериала Маяк разбираем архитектуру системы.",
+        ),
+        (
+            "Все выпуски сериала Маяк об архитектуре системы доступны.",
+            "В заключительном выпуске сериала Маяк разбираем архитектуру системы.",
+        ),
+        (
+            "All episodes of Beacon series explore system architecture.",
+            "The first episode of Beacon series explores system architecture.",
+        ),
+    ],
+)
+@pytest.mark.parametrize("reverse", [False, True])
+def test_collection_and_individual_episode_do_not_become_repeat(
+    tmp_path, collection, episode, reverse
+):
+    first, second = (episode, collection) if reverse else (collection, episode)
+    (old, new), _ = _replay(tmp_path, first, second)
+    assert old.story_id != new.story_id
+    assert new.contribution == "series_conflict"
+
+
+def test_collection_and_episode_can_be_explicit_model_update(tmp_path):
+    collection = "Собрали все серии сериала Маяк: архитектура системы."
+    episode = "В первой серии сериала Маяк разбираем архитектуру системы."
+    (old, new), _ = _replay(tmp_path, collection, episode, "update")
+    assert old.story_id == new.story_id
+    assert new.contribution == "update"
+
+
+def test_episode_repeat_is_not_split_by_series_guard(tmp_path):
+    (old,), links = _replay(
+        tmp_path,
+        "Первая серия сериала Маяк: архитектура системы.",
+        "Первая серия сериала Маяк подробно раскрывает архитектуру системы.",
+    )
+    assert old.number == 1
+    assert len(links) == 2
+
+
+def test_ambiguous_collection_that_also_names_an_episode_is_not_split(tmp_path):
+    (old,), links = _replay(
+        tmp_path,
+        "Все серии сериала Маяк, включая первую серию об архитектуре системы.",
+        "Первая серия сериала Маяк подробно раскрывает архитектуру системы.",
+    )
+    assert old.number == 1
+    assert len(links) == 2
+
+
 def test_translated_expansion_still_matches_as_repeat(tmp_path):
     (_story,), links = _replay(
         tmp_path,

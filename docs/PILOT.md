@@ -387,7 +387,7 @@ continues to determine scheduling. Only comparison timeouts and invalid
 responses use the three-attempt allowance. `model_comparison.details.alias_requests`
 counts calls using request-local publication IDs, including retries.
 `grouping.details` counts committed `comparison_fallback`,
-`denial_conflict` and `location_conflict` contributions. Review them using
+`denial_conflict`, `location_conflict` and `series_conflict` contributions. Review them using
 the current decision view and the history command after selection.
 `grouping.details.late_highlights` counts previous ordinary selections
 invalidated by a new highlight on an unsent version. Further highlights

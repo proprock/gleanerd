@@ -475,6 +475,7 @@ def _process_publication(
             "location_conflict",
             "product_conflict",
             "additional_quantity",
+            "series_conflict",
         }:
             detail("grouping", **{contribution: 1})
         if (

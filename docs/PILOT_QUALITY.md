@@ -1547,3 +1547,50 @@ labeled as new facts kept their links and were classified as repeats.
 The extended chronological replay of 358 originals was stopped before
 completion. The reported measurements cover the frozen exports, the
 recorded story prefixes, and the focused real replay.
+
+### L69 grouping comparison probes
+
+The completed full-copy rebuild still joined a collection of KasperskyOS
+episodes to three individually announced episodes, and a separate course
+was grouped with another course. One Nano Banana new-fact source was separated.
+The grouping trace was unavailable for the original decisions. On an
+approximately reconstructed pre-decision state, the two-candidate comparison
+reproduced the course merge; the correct Nano Banana candidate was first but
+the model rejected both candidates. Comparing that candidate alone linked it.
+The reconstruction is not an exact replay of all original batches.
+
+On 22 selected labeled pairs, direct one-candidate comparison retained four
+of five positive links and merged four of 17 unrelated pairs. Explicitly
+prompting the model to separate episodes from a collection separated only one
+of three such pairs. These probes are not a full pipeline evaluation.
+
+The existing multilingual MiniLM NLI probe assessed all five positive pairs
+and 153 of 335 unrelated pairs in both directions. The other 182 unrelated
+pairs exceeded its 512-token limit and were left unscored. At a bidirectional
+entailment threshold of 0.8, four positive pairs were rejected and one
+unrelated pair passed. NLI cannot be used as a hard same-event filter here.
+
+EmbeddingGemma scored all owner-labeled pairs. A 0.5 cosine threshold retained
+all five positives, but accepted 27 of 335 unrelated pairs and 351 of 386
+unrelated pairs from the independent synthetic shortlist. It is not a
+standalone grouping decision.
+
+An isolated CPU probe used the int8 ONNX conversion of
+[BGE reranker v2 m3](https://huggingface.co/woxpas-ai/bge-reranker-v2-m3-onnx)
+at revision `c44ebc43de724ae8816668bb44d2e728e17faa18`. The 570 MB model and
+tokenizer hashes matched the publisher's metadata. At a maximum of 1,024 tokens,
+it scored all five positive and 293 unrelated labeled pairs; 42 unrelated pairs
+were unscored. At 0.5 it retained five positives and six unrelated pairs, and
+retained all 39 synthetic repeat, correction and update pairs while accepting
+27 of 386 unrelated synthetic pairs. However, the same threshold rejected 14
+of 30 directional comparisons between six known Astra 6.3 sources. These pair
+scores do not measure final grouping and the threshold was not independently
+calibrated. No new runtime dependency or production model was added.
+
+For the explicit collection-versus-episode ambiguity, a deterministic repeat
+guard separates texts only when one has an all-episodes cue and the other a
+single-episode cue, without both cues in either text. The focused real replay
+separated the collection and all three episodes; the guard did not fire on the
+five labeled positive pairs or 36 directional real-release controls. Corrections
+and model-classified updates retain their existing handling. Other L69 grouping
+errors remain open.
