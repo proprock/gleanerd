@@ -125,7 +125,9 @@ def test_l68_rerenders_rated_versions_without_later_links(
         publications,
     )
     assert frozen["unrelated"] == 335
-    assert frozen["duplicate"] + frozen["new_fact"] + frozen["related"] == 5
+    assert (
+        sum(frozen.get(label, 0) for label in ("duplicate", "new_fact", "related")) == 5
+    )
     with closing(open_database(tmp_path / "captured-stories.sqlite3")) as db:
         _restore_processed_publications(
             db,

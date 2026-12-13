@@ -1,6 +1,7 @@
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass
+from datetime import datetime
 from sqlite3 import Connection
 from urllib.parse import urlsplit
 
@@ -33,6 +34,7 @@ class SourceLink:
     url: str
     contribution: str
     title: str | None = None
+    published_at: datetime | None = None
 
     @property
     def label(self) -> str:
@@ -305,6 +307,7 @@ def _links(
                 url,
                 contribution,
                 titles.get(publication.source_id),
+                publication.published_at,
             )
         )
     return tuple(links)
@@ -346,6 +349,7 @@ def _telegram_original(
                 url if url and is_source_url(url) else reference,
                 "original",
                 titles.get(publication.source_id),
+                publication.published_at,
             )
     return SourceLink(forwarded.id, "Telegram original", reference, "original")
 

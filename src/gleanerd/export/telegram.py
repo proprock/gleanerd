@@ -1,6 +1,7 @@
 import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
+from datetime import UTC
 from html import escape
 from typing import Protocol
 
@@ -200,9 +201,19 @@ def _render_debug_part(
             str(index) if compact else f"{index}. {link.label}"
             for index, link in enumerate(links, 1)
         ]
-        plain_links = "\n".join(labels)
+        times = [
+            link.published_at.astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
+            if link.published_at is not None
+            and link.published_at.utcoffset() is not None
+            else "time unknown"
+            for link in links
+        ]
+        plain_links = "\n".join(
+            f"{label} · {time}" for label, time in zip(labels, times, strict=True)
+        )
         html_links = "\n".join(
-            _anchor(label, link.url) for label, link in zip(labels, links, strict=True)
+            f"{_anchor(label, link.url)} · {time}"
+            for label, link, time in zip(labels, links, times, strict=True)
         )
         suffix = "\n\n".join(filter(None, (html_links, footer_html)))
         suffix_units = _units("\n\n".join(filter(None, (plain_links, footer))))

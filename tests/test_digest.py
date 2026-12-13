@@ -2,7 +2,7 @@ import io
 import json
 from contextlib import closing
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -169,6 +169,7 @@ def test_digest_leads_with_the_telegram_original_even_when_copy_is_ingested_firs
                     _NOW,
                     original_url=link,
                     forward_reference=ref,
+                    published_at=_NOW if ref else _NOW - timedelta(days=1),
                 ),
             )
             (item,) = pending_publications(db, limit=1)
@@ -184,6 +185,10 @@ def test_digest_leads_with_the_telegram_original_even_when_copy_is_ingested_firs
         assert [(link.url, link.contribution) for link in entry.source_links] == [
             ("https://t.me/original_channel/3", "original"),
             ("https://t.me/copy_channel/9", "repeat"),
+        ]
+        assert [link.published_at for link in entry.source_links] == [
+            _NOW - timedelta(days=1),
+            _NOW,
         ]
         (part,) = render_topic_parts([entry], config.destinations)
         assert "@copy_channel (copy)" in part.html
@@ -204,6 +209,7 @@ def test_digest_keeps_telegram_reference_when_original_is_not_ingested(tmp_path)
                 _NOW,
                 original_url="https://t.me/news_channel/9",
                 forward_reference="https://t.me/c/100/3",
+                published_at=_NOW,
             ),
         )
         (item,) = pending_publications(db, limit=1)
@@ -220,6 +226,7 @@ def test_digest_keeps_telegram_reference_when_original_is_not_ingested(tmp_path)
             ("https://t.me/c/100/3", "original"),
             ("https://t.me/news_channel/9", "forward"),
         ]
+        assert [link.published_at for link in entry.source_links] == [None, _NOW]
 
 
 def test_direct_excerpt_reuses_complete_original_and_links(tmp_path):
