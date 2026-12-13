@@ -12,6 +12,11 @@
 - Use synthetic or permitted fixtures for tests. Routine tests must work offline without sending Telegram messages or requiring a running model.
 - Document changed contracts, operating assumptions and task status alongside the change. Keep operational complexity proportionate to a pet project.
 
+## Owner-authorized Telegram tests
+
+- When the owner requests a test publication to their configured private test channel, content available to their Telegram reader session may be published there without separate approval of each item. This applies to the owner's requested exports in that channel.
+- Preserve existing test posts when the owner asks to append another sample. Record the publishing identity, destination and confirmed message IDs so the requested test posts can be removed when the owner asks.
+
 ## Stage branches and task commits
 
 - Before the first edit for a new implementation stage, verify the current branch and the last three commits of the active development branch. Create a dedicated branch for the stage from that development branch. Use a separate worktree if the current checkout contains unfinished work or serves the live pilot.
