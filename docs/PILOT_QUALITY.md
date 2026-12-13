@@ -1544,3 +1544,6 @@ lookup was restricted to the first report. The focused replay kept all
 five correct links and rejected all 23 judged unrelated links. Both release
 controls kept every source in one version-one story. The two materials
 labeled as new facts kept their links and were classified as repeats.
+The extended chronological replay of 358 originals was stopped before
+completion. The reported measurements cover the frozen exports, the
+recorded story prefixes, and the focused real replay.
