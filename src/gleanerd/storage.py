@@ -2,7 +2,7 @@ import json
 import sqlite3
 from collections.abc import Generator, Iterable, Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from hashlib import sha256
 from pathlib import Path
@@ -1162,17 +1162,31 @@ def story_for_publication(db: sqlite3.Connection, publication_id: int) -> Story 
     )
 
 
-def recent_story_publications(
+def recent_story_roots(
     db: sqlite3.Connection, *, since: datetime
 ) -> Iterator[tuple[Story, PendingPublication]]:
+    """Use recent activity for eligibility and only the first report for identity."""
     rows = db.execute(
         """
-        SELECT publications.*, stories.id AS story_id, description, topic, relevance, update_number
-        FROM publications
-        JOIN story_sources ON story_sources.publication_id = publications.id
-        JOIN stories ON stories.id = story_sources.story_id
-        WHERE publications.processing_state = 'processed' AND publications.retrieved_at >= ?
-          AND publications.skip_reason IS NULL
+        WITH active_stories AS (
+            SELECT DISTINCT story_sources.story_id FROM publications
+            JOIN story_sources ON story_sources.publication_id = publications.id
+            WHERE publications.processing_state = 'processed' AND publications.retrieved_at >= ?
+              AND publications.skip_reason IS NULL
+        )
+        SELECT publications.*, stories.id AS story_id, description, topic, relevance,
+               update_number, first.excerpt AS first_excerpt
+        FROM active_stories
+        JOIN stories ON stories.id = active_stories.story_id
+        LEFT JOIN story_updates first ON first.story_id = stories.id AND first.number = 1
+        JOIN publications ON publications.id = coalesce(first.publication_id, (
+            SELECT min(story_sources.publication_id) FROM story_sources
+            WHERE story_sources.story_id = stories.id
+              AND story_sources.contribution NOT IN ('repeat', 'update', 'correction')
+        ))
+        WHERE (first.number IS NOT NULL AND trim(first.excerpt) <> '')
+           OR (first.number IS NULL AND publications.processing_state = 'processed'
+               AND publications.skip_reason IS NULL)
         ORDER BY publications.retrieved_at DESC, publications.id
         """,
         (_as_utc(since),),
@@ -1185,7 +1199,12 @@ def recent_story_publications(
             row["relevance"],
             row["update_number"],
         )
-        yield story, PendingPublication(row["id"], row["revision"], _publication(row))
+        publication = _publication(row)
+        if (excerpt := row["first_excerpt"]) is not None and (
+            row["revision"] != 1 or not publication.text.strip().startswith(excerpt)
+        ):
+            publication = replace(publication, text=excerpt)
+        yield story, PendingPublication(row["id"], row["revision"], publication)
 
 
 def save_processing_result(

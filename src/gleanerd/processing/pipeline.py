@@ -39,6 +39,7 @@ from gleanerd.storage import (
     Story,
     defer_publication,
     finish_blank,
+    first_story_update,
     flush_albums,
     get_publication,
     invalidate_for_highlight,
@@ -46,7 +47,7 @@ from gleanerd.storage import (
     latest_story_update,
     pending_publications,
     queue_snapshot,
-    recent_story_publications,
+    recent_story_roots,
     record_comparison_failure,
     save_processing_result,
     shown_story_updates,
@@ -167,8 +168,9 @@ def _process_publication(
             exact_story = next(
                 (
                     story
-                    for story, existing in recent_story_publications(db, since=since)
+                    for story, existing in recent_story_roots(db, since=since)
                     if (prior_story is None or prior_story.id == story.id)
+                    and existing.revision == 1
                     and comparison_key(existing.publication.text) == key
                 ),
                 None,
@@ -235,12 +237,13 @@ def _process_publication(
             )
     if (
         prior_story
-        and (latest := latest_story_update(db, prior_story.id))
-        and (support := get_publication(db, latest.publication_id))
+        and (first := first_story_update(db, prior_story.id))
+        and first.excerpt.strip()
+        and (support := get_publication(db, first.publication_id))
     ):
         prior_support = support
         snapshot = replace(
-            support, publication=replace(support.publication, text=latest.excerpt)
+            support, publication=replace(support.publication, text=first.excerpt)
         )
         candidates = [
             StoryCandidate(prior_story, snapshot, MatchEvidence()),

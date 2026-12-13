@@ -90,8 +90,12 @@ use the usual criterion name and `criteria_ignore` reason. Aggregate
 without logging identifiers.
 
 Pending batches are assigned to stories when inference is enabled. Exact
-repeats attach their source without opening another story update. A material
-update or correction adds an eligible version with its contributing
+repeats attach their source without opening another story update. Candidate
+retrieval and exact historical matches compare each incoming publication
+with the first report of a story. Recent activity determines which stories
+are eligible, and later reports supply no search evidence. If an edit
+replaced the first report's text, retrieval uses the stored first excerpt.
+A material update or correction adds an eligible version with its contributing
 publication and a bounded excerpt. Comparison uses the authorized current
 excerpt and previously shown facts. When the model proposes linking another
 publication to a story with several versions, a separate check compares

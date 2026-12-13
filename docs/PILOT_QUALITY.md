@@ -1503,6 +1503,7 @@ and an endpoint stub that fails on any request yielded two rejections and
 zero model calls. This small check does not measure precision on unseen ads.
 The setting was enabled on 29 sources. No selection backlog was created.
 The historical accepted update retains its previous export eligibility.
+
 ## L68 Telegram source-link review
 
 The frozen pilot export has 15 scored versions, 335 unrelated secondary
@@ -1531,3 +1532,15 @@ versions. The processing replay uses the configured local model, the stored
 current revisions and temporary SQLite databases. With selection criteria
 disabled, the report measures grouping and link rendering. The private
 originals and labels are required inputs.
+
+The optional pytest run uses `--l68-data PATH`. It rerenders the frozen
+versions from `historical-context.json`, replays the marked publication
+against the recorded prefix of its story, and checks the focused review
+cases and both release controls. The historical snapshot contains only
+recorded story versions and publication memberships.
+
+The full pytest suite with this option passed 532 tests after candidate
+lookup was restricted to the first report. The focused replay kept all
+five correct links and rejected all 23 judged unrelated links. Both release
+controls kept every source in one version-one story. The two materials
+labeled as new facts kept their links and were classified as repeats.

@@ -387,6 +387,18 @@ uv run --locked ty check
 uv run --locked pytest
 ```
 
+Include the optional L68 link regression tests when the private pilot data
+is available:
+
+```sh
+uv run --locked pytest --l68-data .local/l68
+```
+
+The directory contains the frozen export, original publications, owner
+labels, release originals, and `historical-context.json`. Its parent
+directory supplies `config.toml` with the local model. Tests replay the
+stored history in temporary databases and report case and link numbers.
+
 ### Processing options and upgrades
 
 The local database upgrades to schema 21 on open. Back up the application

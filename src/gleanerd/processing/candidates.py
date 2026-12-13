@@ -9,7 +9,7 @@ from gleanerd.publications import Publication
 from gleanerd.storage import (
     PendingPublication,
     Story,
-    recent_story_publications,
+    recent_story_roots,
     telegram_channel_ids,
 )
 
@@ -224,7 +224,7 @@ def find_candidates(
         )
         return direct, any("-" in key for key in evidence.identifiers), evidence.score
 
-    for story, item in recent_story_publications(db, since=since):
+    for story, item in recent_story_roots(db, since=since):
         recent = _signals(item.publication, channel_ids)
         if incoming_notices:
             story_notices.setdefault(story.id, set()).update(
@@ -261,7 +261,7 @@ def find_candidates(
                 best_with_details[story.id] = candidate
     for story_id, notices in story_notices.items():
         if story_id in best and notices and notices.isdisjoint(incoming_notices):
-            # A retelling can omit the notice number even when the story has one.
+            # Independent event evidence can justify comparing different notice IDs.
             if story_id in best_with_details:
                 best[story_id] = best_with_details[story_id]
             else:
