@@ -1603,3 +1603,25 @@ replay left the courses separate. In a small owner-labeled control, the two
 distinct positive comparisons still matched when confirmed alone. The extra
 model call is limited to lower-ranked repeat matches, and its failure uses the
 existing comparison retry policy. This does not resolve the Nano Banana miss.
+
+An experimental recovery of an unrelated multi-candidate decision compared
+the top candidate alone only when both inputs named the same unique product
+and version. In an approximately restored context, it linked the missed Nano
+Banana source, but the model labeled the owner's new-fact source as a repeat.
+That would not create a version for the new fact. An extra model question
+about new facts answered true for the new-fact pair but also for two pairs the
+owner labeled repeats. The experiment was discarded: preserving substantive
+content and media must not depend on incorrectly treating them as duplicates,
+and producing a version for every disagreement would risk version inflation.
+Three owner-labeled competing-model reports also mention the same product and
+version; the model rejected or abstained on each in both directions. Six
+synthetic same-product price, outage, security and lawsuit controls likewise
+remained separate. These checks are bounded samples and do not establish
+general safety.
+
+In 40 synthetic negative shortlist comparisons, the raw model proposed 23
+repeats, 16 uncertain decisions and one unrelated decision. All 23 proposed
+repeats had an explicit location conflict detected by the existing local
+guard. These are isolated comparison probes, not a measured live error rate.
+Only one of the 40 reached the proposed unrelated-result fallback, so this
+sample cannot validate that fallback's false-merge rate.
