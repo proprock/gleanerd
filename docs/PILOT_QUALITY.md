@@ -1548,7 +1548,7 @@ The extended chronological replay of 358 originals was stopped before
 completion. The reported measurements cover the frozen exports, the
 recorded story prefixes, and the focused real replay.
 
-### L69 grouping comparison probes
+### L73 grouping comparison probes
 
 The completed full-copy rebuild still joined a collection of KasperskyOS
 episodes to three individually announced episodes, and a separate course
@@ -1592,7 +1592,7 @@ guard separates texts only when one has an all-episodes cue and the other a
 single-episode cue, without both cues in either text. The focused real replay
 separated the collection and all three episodes; the guard did not fire on the
 five labeled positive pairs or 36 directional real-release controls. Corrections
-and model-classified updates retain their existing handling. Other L69 grouping
+and model-classified updates retain their existing handling. Other L73 grouping
 errors remain open.
 
 A separate local probe approximately reconstructed the context of the course
