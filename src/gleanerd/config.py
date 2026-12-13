@@ -119,6 +119,7 @@ class Config:
     telegram_transport: TelegramTransport = "bot"
     single_media: bool = False
     include_code: bool = False
+    telegram_debug: bool = False
     announcement_mode: AnnouncementMode | None = None
     announcement_max_chars: int = DEFAULT_ANNOUNCEMENT_MAX_CHARS
 
@@ -160,6 +161,9 @@ def load_config(path: Path) -> Config:
         raise ConfigError("export.telegram.include_code must be a boolean.")
     if include_code and transport != "mtproto":
         raise ConfigError("export.telegram.include_code requires MTProto transport.")
+    telegram_debug = telegram.get("debug", False)
+    if not isinstance(telegram_debug, bool):
+        raise ConfigError("export.telegram.debug must be a boolean.")
     schedule = _export_schedule(export)
     if delivery_mode == "stream" and schedule is not None:
         raise ConfigError("Remove export.schedule to enable stream delivery.")
@@ -285,6 +289,7 @@ def load_config(path: Path) -> Config:
         telegram_transport="mtproto" if transport == "mtproto" else "bot",
         single_media=single_media,
         include_code=include_code,
+        telegram_debug=telegram_debug,
         telegram_folders=_telegram_folders(data, criteria),
         criteria=criteria,
         criteria_mode=mode,

@@ -187,3 +187,79 @@ def test_normal_export_code_matches_preview_and_is_opt_in(tmp_path, monkeypatch)
     assert export_digest(config, data_dir=tmp_path, clock=lambda: now).sent == 1
     assert sent == [preview.html]
     assert set(code_calls) == {(-1000000000123, 2)}
+
+
+def test_cli_exports_story_file_in_exact_order_with_debug_labels(tmp_path, monkeypatch):
+    from gleanerd.app import main
+
+    monkeypatch.chdir(tmp_path)
+    config = tmp_path / "config.toml"
+    config.write_text("""
+        [topics.tech]
+        [export.telegram]
+        transport = "mtproto"
+        debug = true
+        [export.telegram.channels]
+        tech = -1001234567890
+    """)
+    local = tmp_path / ".local"
+    local.mkdir()
+    now = datetime(2026, 12, 12, tzinfo=UTC)
+    with closing(open_database(local / "gleanerd.sqlite3")) as db:
+        save_source(db, Source("news", "telegram", "123", title="Fixture"))
+        for name in ("first", "second"):
+            save_publication(
+                db,
+                Publication(
+                    "news",
+                    name,
+                    name,
+                    now,
+                    original_url=f"https://t.me/fixture/{1 if name == 'first' else 2}",
+                ),
+            )
+            (item,) = pending_publications(db, limit=1)
+            assert save_processing_result(
+                db,
+                item,
+                Story(name, name, "", 0, 1),
+                contribution="original",
+                record_update=True,
+            )
+        db.execute(
+            "UPDATE story_updates SET shown_at = ? WHERE story_id = 'first'",
+            (now.isoformat(),),
+        )
+    file = tmp_path / "stories.txt"
+    file.write_text("second 1\nfirst 1\n")
+    sent = []
+
+    class Sender:
+        def send(self, destination, html):
+            sent.append(html)
+            return len(sent)
+
+    @contextmanager
+    def open_sender(data_dir, destinations):
+        yield Sender()
+
+    monkeypatch.setattr("gleanerd.app.open_mtproto_sender", open_sender)
+    assert (
+        main(
+            [
+                "--config",
+                str(config),
+                "--test-send-digest",
+                "tech",
+                "--test-digest-file",
+                str(file),
+            ]
+        )
+        == 0
+    )
+    assert len(sent) == 2
+    for html, story in zip(sent, ("second", "first"), strict=True):
+        assert html.index("1.") < html.index("ID:") < html.rindex(story)
+    with closing(open_database(local / "gleanerd.sqlite3")) as db:
+        assert db.execute("SELECT count(*) FROM deliveries").fetchone()[0] == 0
+        assert db.execute("SELECT count(*) FROM telegram_test_parts").fetchone()[0] == 2

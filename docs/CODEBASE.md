@@ -332,6 +332,13 @@ edition reservations or advance `shown_at`. Send and undo hold the export
 lock. Undo removes each journal row after successful deletion, so a retry
 can resume after interruption. Unknown sends require manual reconciliation.
 
+An explicit test list resolves exact story IDs and update numbers from the
+local database before contacting Telegram. All entries use the requested
+configured test destination and the list order. It reads stored versions,
+including already delivered ones, and uses the ordinary reversible test journal.
+Debug rendering keeps one numbered source list and story/version per text
+message and separates debug drafts from ordinary ones.
+
 Schema 20 stores the transport with each test journal row. The undo command
 uses the recorded transport and destination even if the current transport
 setting has changed. Explicit source selection accepts up to ten eligible

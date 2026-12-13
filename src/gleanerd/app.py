@@ -58,6 +58,7 @@ from gleanerd.export.test_run import (
     test_run_transport,
     undo_test_parts,
 )
+from gleanerd.export.test_selection import read_story_versions, resolve_story_versions
 from gleanerd.feedback import run_feedback
 from gleanerd.metrics import count, measure, observe_cycle
 from gleanerd.model import configured_model
@@ -273,6 +274,8 @@ def _pending_parts(
         config.announcement_max_chars,
         "mtproto-caption" if config.telegram_transport == "mtproto" else "bot",
     ]
+    if config.telegram_debug:
+        draft_scope.append("debug-links")
     if config.single_media:
         draft_scope.append("single-media")
     if config.uses_legacy_announcements:
@@ -287,7 +290,8 @@ def _pending_parts(
     media = {
         (update.story_id, update.number): media
         for _, update in updates
-        if (
+        if not config.telegram_debug
+        and (
             media := _article_media(
                 db, update, sender=sender, single_media=config.single_media
             )
@@ -295,7 +299,11 @@ def _pending_parts(
     }
     if media:
         draft_scope.extend(("album_versions", sorted(media)))
-    code_blocks = _article_codes(db, updates, sender) if config.include_code else {}
+    code_blocks = (
+        _article_codes(db, updates, sender)
+        if config.include_code and not config.telegram_debug
+        else {}
+    )
     if code_blocks:
         draft_scope.extend(("code-blocks", sorted(code_blocks.items())))
     if config.group_articles:
@@ -335,6 +343,7 @@ def _pending_parts(
         album_versions=frozenset(media),
         caption_media=config.telegram_transport == "mtproto",
         code_blocks=code_blocks,
+        debug=config.telegram_debug,
     )
     count("digest_preparation", entries=len(entries), parts=len(parts))
     return (
@@ -421,6 +430,7 @@ def export_test_digest(
     limit: int = 3,
     media_only: bool = False,
     sources: Sequence[str] = (),
+    source_file: Path | None = None,
     with_code: bool = False,
     data_dir: Path = Path(".local"),
     sender: TestRunSender | None = None,
@@ -438,12 +448,21 @@ def export_test_digest(
         raise ConfigError(
             "Choose up to ten distinct original links without the media-only filter."
         )
+    if source_file is not None and (sources or media_only or limit != 3 or with_code):
+        raise ConfigError("Use a test digest file by itself to choose the articles.")
+    if config.telegram_debug and (media_only or with_code):
+        raise ConfigError("Debug export uses text without media or original code.")
     if with_code and (not sources or config.telegram_transport != "mtproto"):
         raise ConfigError(
             "Showing original code requires specific source links and MTProto transport."
         )
+    versions = read_story_versions(source_file) if source_file is not None else ()
     database = data_dir / "gleanerd.sqlite3"
     if not database.exists():
+        if versions:
+            raise ConfigError(
+                "Create the local gleanerd database before using an export list."
+            )
         return DispatchResult()
     with (
         export_lock(data_dir),
@@ -451,9 +470,13 @@ def export_test_digest(
         ExitStack() as stack,
     ):
         require_no_test_run(db)
-        candidates = selected_story_updates(
-            db, topics=(topic,), limit=None if media_only or sources else limit
-        )
+        if versions:
+            candidates = iter(resolve_story_versions(db, topic, versions))
+            limit = len(versions)
+        else:
+            candidates = selected_story_updates(
+                db, topics=(topic,), limit=None if media_only or sources else limit
+            )
         if sources:
             found = {}
             for pair in candidates:
@@ -466,14 +489,20 @@ def export_test_digest(
                 )
             candidates = iter(found[url] for url in sources)
             limit = len(sources)
-        if sender is None and config.telegram_transport == "mtproto":
+        if (
+            sender is None
+            and config.telegram_transport == "mtproto"
+            and not config.telegram_debug
+        ):
             sender = stack.enter_context(open_mtproto_sender(data_dir, (destination,)))
         updates = []
         media = {}
         for routed_topic, update in candidates:
             version = (update.story_id, update.number)
-            if attachment := _article_media(
-                db, update, sender=sender, single_media=config.single_media
+            if not config.telegram_debug and (
+                attachment := _article_media(
+                    db, update, sender=sender, single_media=config.single_media
+                )
             ):
                 media[version] = attachment
             elif media_only:
@@ -484,11 +513,11 @@ def export_test_digest(
         if not updates:
             return DispatchResult()
         entries = describe_digest_entries(
-            db, config, updates, client=configured_model(config)
+            db, config, updates, client=None if versions else configured_model(config)
         )
         code_blocks = (
             _article_codes(db, updates, sender)
-            if with_code or config.include_code
+            if not config.telegram_debug and (with_code or config.include_code)
             else {}
         )
         if with_code:
@@ -511,9 +540,15 @@ def export_test_digest(
                 album_versions=frozenset(media),
                 caption_media=config.telegram_transport == "mtproto",
                 code_blocks=code_blocks,
+                debug=config.telegram_debug,
             )
         if sender is None:
-            sender = BotSender(os.environ.get("GLEANERD_TELEGRAM_BOT_TOKEN", ""))
+            if config.telegram_transport == "mtproto":
+                sender = stack.enter_context(
+                    open_mtproto_sender(data_dir, (destination,))
+                )
+            else:
+                sender = BotSender(os.environ.get("GLEANERD_TELEGRAM_BOT_TOKEN", ""))
         return send_test_parts(
             db,
             sender,
@@ -879,6 +914,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="Select an eligible article by its original URL. Repeat to set the order.",
     )
     parser.add_argument(
+        "--test-digest-file",
+        type=Path,
+        metavar="PATH",
+        help="Select exact story versions from a local file in its listed order.",
+    )
+    parser.add_argument(
         "--test-digest-with-code",
         action="store_true",
         help="Include original code in a test selected by URL using MTProto.",
@@ -915,9 +956,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         args.test_digest_limit is not None
         or args.test_digest_with_media
         or args.test_digest_source
+        or args.test_digest_file is not None
         or args.test_digest_with_code
     ):
         parser.error("Test sample options require --test-send-digest.")
+    if args.test_digest_file is not None and (
+        args.test_digest_source
+        or args.test_digest_limit is not None
+        or args.test_digest_with_media
+        or args.test_digest_with_code
+    ):
+        parser.error("--test-digest-file cannot be combined with other sample options.")
     if args.test_digest_source and args.test_digest_limit is not None:
         parser.error("--test-digest-source sets the sample size.")
     if args.confirm_test_removed and not args.undo_test_digest:
@@ -990,6 +1039,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 limit=3 if args.test_digest_limit is None else args.test_digest_limit,
                 media_only=args.test_digest_with_media,
                 sources=args.test_digest_source or (),
+                source_file=args.test_digest_file,
                 with_code=args.test_digest_with_code,
             )
             _print_dispatch(delivery)

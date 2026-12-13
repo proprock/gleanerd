@@ -72,6 +72,8 @@ transport = "bot"
 single_media = false
 # Include a compact code block from the Telegram original. Requires MTProto.
 include_code = false
+# Send each article as text with every source link numbered and the story ID below.
+debug = false
 # Set to "stream" to send each nonempty cycle. Remove export.schedule first.
 mode = "daily"
 # List articles sharing a proper name together after routing.

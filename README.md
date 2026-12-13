@@ -233,6 +233,29 @@ uv run --locked gleanerd --config .local/config.toml --test-send-digest test \
   --test-digest-with-code
 ```
 
+To review exact story versions, use `--test-digest-file PATH` with
+`--test-send-digest TOPIC`. List one story ID and positive version number per
+line, separated by whitespace. Blank lines and lines starting with `#` are
+ignored. The file sets the selection and order, including archived versions,
+without changing the original delivery state. It cannot be combined with the
+other sample options.
+
+```text
+# Story ID and version
+sample-story-id 2
+```
+
+```sh
+uv run --locked gleanerd --config .local/review-config.toml \
+  --test-send-digest test --test-digest-file .local/review-stories.txt
+```
+
+Set `debug = true` under `[export.telegram]` in the review configuration.
+New exports and previews render each article as a separate text message with
+numbered links, then its story ID and version. Debug messages omit media and
+original code so the full source list can fit. If it still exceeds Telegram's
+message limits, preparation fails before sending. Debug defaults to false.
+
 Only one test export can be active per database. Undo deletes the text and
 every confirmed media item using the destination and transport stored in
 the test journal. The articles stay eligible for normal delivery and for

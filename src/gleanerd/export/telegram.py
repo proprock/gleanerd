@@ -64,6 +64,7 @@ def render_topic_parts(
     album_versions: frozenset[StoryVersion] = frozenset(),
     caption_media: bool = False,
     code_blocks: Mapping[StoryVersion, str] | None = None,
+    debug: bool = False,
 ) -> list[DigestPart]:
     """Build Telegram messages in topic order, preserving entry boundaries."""
     if not 1 <= max_units <= TELEGRAM_TEXT_LIMIT:
@@ -77,6 +78,13 @@ def render_topic_parts(
                 f"Topic '{entry.topic}' is missing a Telegram destination."
             )
         by_topic.setdefault(entry.topic, []).append(entry)
+
+    if debug:
+        return [
+            _render_debug_part(entry, destinations[topic], max_units)
+            for topic, batch in by_topic.items()
+            for entry in batch
+        ]
 
     parts = []
     code_blocks = code_blocks or {}
@@ -176,6 +184,42 @@ def _render_parts(
         updates.append(version)
     if html:
         yield part()
+
+
+def _render_debug_part(
+    entry: DigestEntry, destination: Destination, max_units: int
+) -> DigestPart:
+    links = entry.source_links
+    if any(not is_source_url(link.url) for link in links):
+        raise ConfigError("Debug export contains an invalid source link.")
+    footer = f"ID: {entry.story_id} / v{entry.number}"
+    footer_html = escape(footer, quote=False)
+    versions = ((entry.story_id, entry.number),)
+    for compact in (False, True):
+        labels = [
+            str(index) if compact else f"{index}. {link.label}"
+            for index, link in enumerate(links, 1)
+        ]
+        plain_links = "\n".join(labels)
+        html_links = "\n".join(
+            _anchor(label, link.url) for label, link in zip(labels, links, strict=True)
+        )
+        suffix = "\n\n".join(filter(None, (html_links, footer_html)))
+        suffix_units = _units("\n\n".join(filter(None, (plain_links, footer))))
+        suffix_bytes = len(suffix.encode())
+        if suffix_units > max_units or suffix_bytes > _TELEGRAM_HTML_LIMIT:
+            continue
+        description = _shorten(entry.description.strip(), max_units - suffix_units - 2)
+        description = _shorten_escaped(
+            description, _TELEGRAM_HTML_LIMIT - suffix_bytes - 2
+        )
+        if description:
+            suffix = escape(description, quote=False) + "\n\n" + suffix
+            suffix_units += _units(description) + 2
+        return DigestPart(entry.topic, destination, suffix, suffix_units, versions)
+    raise ConfigError(
+        "Debug export cannot fit all source links and the story ID in one message."
+    )
 
 
 def _render_entry(entry: DigestEntry, max_units: int) -> tuple[str, int]:
