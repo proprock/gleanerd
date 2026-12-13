@@ -178,6 +178,7 @@ def apply_folder_sources(config: Config, data_dir: Path) -> Config:
         )
 
     sources = {}
+    keep_uncertain: set[str] = set()
     inherited: dict[str, dict[str, CriterionBinding]] = {}
     for key, folder in config.telegram_folders.items():
         group = state.get(key)
@@ -194,6 +195,8 @@ def apply_folder_sources(config: Config, data_dir: Path) -> Config:
                 raise ConfigError(
                     "Resolved Telegram folder channel IDs must be integers."
                 )
+            if folder.keep_uncertain:
+                keep_uncertain.add(source_id)
             if folder.criteria:
                 bindings = inherited.setdefault(source_id, {})
                 for name, action in folder.criteria.items():
@@ -212,5 +215,6 @@ def apply_folder_sources(config: Config, data_dir: Path) -> Config:
     return replace(
         config,
         sources={**sources, **config.sources},
+        keep_uncertain_sources=frozenset(keep_uncertain),
         source_criteria=resolve_source_criteria(inherited, config.criterion_overrides),
     )

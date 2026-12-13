@@ -1,5 +1,6 @@
 import re
-from dataclasses import dataclass
+from collections import Counter
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from sqlite3 import Connection
 
@@ -103,6 +104,7 @@ class StoryCandidate:
     story: Story
     supporting_publication: PendingPublication
     evidence: MatchEvidence
+    unique_notice: bool = False
 
 
 @dataclass(frozen=True)
@@ -145,6 +147,50 @@ def _signals(publication: Publication, channel_ids: dict[str, str]) -> _Signals:
     )
 
 
+def _rank_by_evidence(
+    matches: list[StoryCandidate],
+    publication: Publication,
+) -> list[StoryCandidate]:
+    """Discount signals shared across competing stories before truncating the list."""
+    links = Counter(url for c in matches for url in c.evidence.links)
+    words = Counter(word for c in matches for word in c.evidence.words)
+    ranked = []
+    for candidate in matches:
+        e = candidate.evidence
+        specific = [
+            url
+            for url in e.links
+            if links[url] < 3
+            or url
+            in (
+                publication.forward_reference,
+                publication.original_url,
+                candidate.supporting_publication.publication.forward_reference,
+                candidate.supporting_publication.publication.original_url,
+            )
+        ]
+        anchor = bool(specific or e.identifiers or (e.names and e.dates))
+        if not anchor and not (e.words or e.names or e.dates):
+            # Only a frequently reused URL links these stories.
+            continue
+        score = (
+            12 * len(specific)
+            + 10 * len(e.identifiers)
+            + 3 * len(e.dates)
+            + 2 * len(e.names)
+            + min(8, sum(1 / words[word] for word in e.words))
+        )
+        ranked.append((score, anchor, candidate))
+    if not any(anchor for _, anchor, _ in ranked):
+        ranked = [(c.evidence.score, False, c) for _, _, c in ranked]
+    ranked.sort(key=lambda row: (-row[0], row[2].story.id))
+    return [
+        candidate
+        for score, anchor, candidate in ranked
+        if anchor or score >= ranked[0][0] - 4
+    ]
+
+
 def find_candidates(
     db: Connection,
     publication: Publication,
@@ -162,6 +208,22 @@ def find_candidates(
     story_notices: dict[str, set[str]] = {}
     best: dict[str, StoryCandidate] = {}
     best_with_details: dict[str, StoryCandidate] = {}
+
+    def priority(candidate: StoryCandidate) -> tuple[bool, bool, int]:
+        evidence = candidate.evidence
+        other = candidate.supporting_publication.publication
+        direct = any(
+            link in evidence.links
+            for link in (
+                publication.forward_reference,
+                publication.original_url,
+                other.forward_reference,
+                other.original_url,
+            )
+            if link
+        )
+        return direct, any("-" in key for key in evidence.identifiers), evidence.score
+
     for story, item in recent_story_publications(db, since=since):
         recent = _signals(item.publication, channel_ids)
         if incoming_notices:
@@ -178,7 +240,11 @@ def find_candidates(
         if not evidence.qualifies(incoming_has_identifier=bool(incoming.identifiers)):
             continue
         candidate = StoryCandidate(story, item, evidence)
-        if story.id not in best or evidence.score > best[story.id].evidence.score:
+        if story.id not in best or (
+            evidence.score > best[story.id].evidence.score
+            if settings.adaptive_candidates
+            else priority(candidate) > priority(best[story.id])
+        ):
             best[story.id] = candidate
         if incoming_notices and (
             evidence.links
@@ -200,7 +266,21 @@ def find_candidates(
                 best[story_id] = best_with_details[story_id]
             else:
                 del best[story_id]
-    return sorted(
-        best.values(),
-        key=lambda candidate: (-candidate.evidence.score, candidate.story.id),
-    )[: settings.candidate_limit]
+    # Resolve ambiguity across the full window before limiting the shortlist.
+    if len(incoming_notices) == 1:
+        owners = [
+            key for key, notices in story_notices.items() if notices & incoming_notices
+        ]
+        if (
+            len(owners) == 1
+            and (owner := best.get(owners[0]))
+            and incoming_notices.intersection(owner.evidence.identifiers)
+        ):
+            best[owners[0]] = replace(owner, unique_notice=True)
+    if settings.adaptive_candidates:
+        return _rank_by_evidence(list(best.values()), publication)[
+            : settings.candidate_limit
+        ]
+    # Preserve stable story ID order for ties. Never infer a repeat from rank.
+    ordered = sorted(best.values(), key=lambda candidate: candidate.story.id)
+    return sorted(ordered, key=priority, reverse=True)[: settings.candidate_limit]

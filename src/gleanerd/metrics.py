@@ -19,17 +19,26 @@ class _Stage:
     elapsed: float = 0
     runs: int = 0
     counts: Counter[str] = field(default_factory=Counter)
+    details: Counter[str] = field(default_factory=Counter)
     failures: Counter[str] = field(default_factory=Counter)
+    latencies: list[float] = field(default_factory=list)
 
     def report(self) -> dict[str, object]:
-        return {
+        result: dict[str, object] = {
             "started_at": self.started_at,
             "ended_at": self.ended_at,
             "elapsed_ms": round(self.elapsed * 1000, 3),
             "runs": self.runs,
             "counts": dict(self.counts),
+            "details": dict(self.details),
             "failures": dict(self.failures),
         }
+        if self.latencies:
+            # Nearest rank over all measured attempts, including failures.
+            result["p95_ms"] = round(
+                sorted(self.latencies)[-1 - len(self.latencies) // 20] * 1000, 3
+            )
+        return result
 
 
 _cycle: ContextVar[dict[str, _Stage] | None] = ContextVar("cycle_metrics", default=None)
@@ -87,10 +96,23 @@ def measure(name: str) -> Generator[None]:
     if stage.started_at is None:
         stage.started_at = _utc_timestamp()
     start = perf_counter()
+    failed = False
     try:
         yield
+    except Exception:
+        failed = True
+        raise
     finally:
-        stage.elapsed += perf_counter() - start
+        elapsed = perf_counter() - start
+        stage.elapsed += elapsed
+        if name.startswith("model_"):
+            stage.latencies.append(elapsed)
+            if failed:
+                stage.details["failed_ms"] += round(elapsed * 1000)
+            bucket = next(
+                (f"lt_{s}s" for s in (1, 5, 15, 30, 60) if elapsed < s), "ge_60s"
+            )
+            stage.details[f"latency_{bucket}"] += 1
         stage.ended_at = _utc_timestamp()
         stage.runs += 1
 
@@ -98,6 +120,30 @@ def measure(name: str) -> Generator[None]:
 def count(name: str, **counts: int) -> None:
     if stage := _stage(name):
         stage.counts.update(counts)
+
+
+def detail(name: str, **values: int) -> None:
+    if stage := _stage(name):
+        stage.details.update(values)
+
+
+def queue_details(
+    name: str, snapshot: tuple[int, int, int, int], *, attempts: int | None = None
+) -> None:
+    pending, age, retries, invalidated = snapshot
+    if attempts is None:
+        detail(name, pending_after=pending, oldest_after_s=age)
+    else:
+        # Both queues order never-attempted work before retries.
+        fresh = min(attempts, pending - retries)
+        detail(
+            name,
+            pending_before=pending,
+            oldest_before_s=age,
+            fresh_attempts=fresh,
+            retry_attempts=attempts - fresh,
+            profile_invalidations=invalidated,
+        )
 
 
 def model_failure(name: str, reason: str) -> None:

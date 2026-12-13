@@ -8,6 +8,12 @@ from hashlib import sha256
 from pathlib import Path
 from typing import Literal
 
+from gleanerd import albums
+from gleanerd.decisions import (
+    install_decision_history,
+    prior_selection,
+    upgrade_decision_history,
+)
 from gleanerd.publications import Publication
 
 _FETCH_FAILURES = """
@@ -83,6 +89,13 @@ CREATE TABLE IF NOT EXISTS delivery_updates (
     FOREIGN KEY (destination, delivery_key) REFERENCES deliveries(destination, delivery_key)
 )
 """
+_TELEGRAM_TEST_PARTS = """
+CREATE TABLE IF NOT EXISTS telegram_test_parts (
+    part_number INTEGER PRIMARY KEY,
+    destination INTEGER NOT NULL,
+    message_ids TEXT
+)
+"""
 _PUBLICATION_CRITERIA = """
 CREATE TABLE IF NOT EXISTS publication_criteria (
     publication_id INTEGER PRIMARY KEY REFERENCES publications(id) ON DELETE CASCADE,
@@ -127,6 +140,7 @@ CREATE TABLE IF NOT EXISTS publications (
     source_updated_at TEXT,
     revision INTEGER NOT NULL DEFAULT 1,
     processing_attempts INTEGER NOT NULL DEFAULT 0,
+    skip_reason TEXT,
     processing_state TEXT NOT NULL DEFAULT 'pending'
         CHECK (processing_state IN ('pending', 'processed')),
     UNIQUE (source_id, native_id)
@@ -161,7 +175,7 @@ CREATE INDEX IF NOT EXISTS story_sources_story ON story_sources (story_id);
 {_EDITION_DRAFTS};
 {_STORY_FEEDBACK};
 {_PUBLICATION_CRITERIA};
-PRAGMA user_version = 11;
+PRAGMA user_version = 12;
 COMMIT;
 """
 
@@ -174,6 +188,7 @@ class Source:
     enabled: bool = True
     cursor: str | None = None
     last_successful_fetch: datetime | None = None
+    title: str | None = None
 
 
 @dataclass(frozen=True)
@@ -217,20 +232,76 @@ class StorySelection:
     reason: str
 
 
+_NEEDS_SELECTION = """
+    stories.description <> '' AND (
+        story_selections.story_id IS NULL OR stories.selection_attempts > 0
+        OR story_selections.update_number <> stories.update_number
+    ) AND NOT EXISTS (
+        SELECT 1 FROM story_updates AS archived
+        WHERE archived.story_id=stories.id AND archived.number=stories.update_number
+          AND archived.shown_at IS NOT NULL
+    )
+"""
+
+
+def is_retry(db: sqlite3.Connection, key: int | str) -> bool:
+    sql = (
+        "SELECT processing_attempts FROM publications WHERE id=?"
+        if isinstance(key, int)
+        else "SELECT selection_attempts FROM stories WHERE id=?"
+    )
+    row = db.execute(sql, (key,)).fetchone()
+    return bool(row and row[0])
+
+
+def queue_snapshot(
+    db: sqlite3.Connection, now: datetime, *, profile_key: str | None = None
+) -> tuple[int, int, int, int]:
+    """Return queued count, oldest input age, retries and changed profiles."""
+    if profile_key is None:
+        row = db.execute("""
+            SELECT COUNT(*), MIN(retrieved_at), COUNT(*) FILTER (WHERE processing_attempts > 0), 0
+            FROM publications WHERE processing_state = 'pending'
+        """).fetchone()
+    else:
+        row = db.execute(
+            f"""
+            SELECT COUNT(*), MIN(publications.retrieved_at),
+                COUNT(*) FILTER (WHERE selection_attempts > 0),
+                COUNT(*) FILTER (WHERE substr(profile_key,1,64) <> ?)
+            FROM stories
+            LEFT JOIN story_selections ON story_selections.story_id = stories.id
+            LEFT JOIN story_updates u ON u.story_id = stories.id AND u.number = stories.update_number
+            LEFT JOIN publications ON publications.id = u.publication_id
+            WHERE {_NEEDS_SELECTION}
+        """,
+            (profile_key,),
+        ).fetchone()
+    age = (
+        max(0, int((now - datetime.fromisoformat(row[1])).total_seconds()))
+        if row[1]
+        else 0
+    )
+    return row[0], age, row[2], row[3]
+
+
 def stories_for_selection(
     db: sqlite3.Connection, profile_key: str, *, limit: int
-) -> list[tuple[str, int, str]]:
+) -> list[tuple[str, int, str, str]]:
     return [
-        (row["id"], row["update_number"], row["description"])
+        (row["id"], row["update_number"], row["description"], row["cause"])
         for row in db.execute(
-            """
-            SELECT stories.id, stories.update_number, stories.description FROM stories
+            f"""
+            SELECT stories.id, stories.update_number, stories.description,
+                CASE WHEN stories.selection_attempts > 0 THEN 'retry'
+                     WHEN story_selections.story_id IS NULL THEN 'unselected'
+                     ELSE 'version' END AS cause
+            FROM stories
             LEFT JOIN story_selections ON story_selections.story_id = stories.id
-            WHERE story_selections.story_id IS NULL OR profile_key <> ?
-               OR story_selections.update_number <> stories.update_number
+            WHERE {_NEEDS_SELECTION}
             ORDER BY stories.selection_attempts, stories.rowid LIMIT ?
             """,
-            (profile_key, limit),
+            (limit,),
         )
     ]
 
@@ -240,7 +311,13 @@ def save_story_selection(
 ) -> bool:
     with write_transaction(db):
         changed = db.execute(
-            "UPDATE stories SET topic = ?, relevance = ?, selection_attempts = 0 WHERE id = ? AND update_number = ?",
+            """
+            UPDATE stories SET topic = ?, relevance = ?, selection_attempts = 0
+            WHERE id = ? AND update_number = ? AND NOT EXISTS (
+                SELECT 1 FROM story_updates u WHERE u.story_id=stories.id
+                  AND u.number=stories.update_number AND u.shown_at IS NOT NULL
+            )
+            """,
             (
                 selection.primary_topic or "",
                 selection.relevance,
@@ -336,25 +413,43 @@ def eligible_story_updates(db: sqlite3.Connection) -> list[StoryUpdate]:
 
 
 def selected_story_updates(
-    db: sqlite3.Connection, profile_key: str, *, limit: int
+    db: sqlite3.Connection, *, limit: int | None, topics: tuple[str, ...] | None = None
 ) -> Iterator[tuple[str, StoryUpdate]]:
+    route_filter = ""
+    if topics is not None:
+        if not topics:
+            return
+        route_filter = "AND topic IN (" + ",".join("?" for _ in topics) + ")"
     rows = db.execute(
-        """
-        SELECT story_updates.*, publications.source_id, stories.topic
-        FROM story_updates
-        JOIN publications ON publications.id = publication_id
-        JOIN stories ON stories.id = story_updates.story_id
-        JOIN story_selections ON story_selections.story_id = stories.id
-        WHERE shown_at IS NULL AND topic <> '' AND relevance > 0
-          AND story_selections.update_number = stories.update_number AND profile_key = ?
-          AND NOT EXISTS (
-              SELECT 1 FROM delivery_updates
-              WHERE delivery_updates.story_id = story_updates.story_id
-                AND delivery_updates.number = story_updates.number
-          )
-        ORDER BY (stories.relevance > 1) DESC, story_updates.rowid LIMIT ?
+        f"""
+        WITH eligible AS (
+            SELECT u.*, p.source_id, u.rowid AS sequence,
+                   CASE WHEN old.id IS NOT NULL THEN old.topic
+                        WHEN v.update_number = s.update_number AND s.selection_attempts = 0
+                             AND s.relevance > 0 THEN s.topic END AS topic,
+                   CASE WHEN old.id IS NULL THEN s.relevance > 1
+                        ELSE old.criterion_decision = 'highlight' END AS priority
+            FROM story_updates u
+            JOIN publications p ON p.id=u.publication_id
+            JOIN stories s ON s.id=u.story_id
+            LEFT JOIN story_selections v ON v.story_id=s.id
+            LEFT JOIN decision_log old ON u.number < s.update_number
+                AND old.id=({prior_selection("u.number")})
+            WHERE u.shown_at IS NULL AND u.excerpt <> ''
+              AND NOT EXISTS (
+                  SELECT 1 FROM story_updates archived
+                  WHERE archived.story_id=s.id AND archived.shown_at IS NOT NULL
+                    AND archived.publication_id=u.publication_id
+              )
+              AND NOT EXISTS (
+                  SELECT 1 FROM delivery_updates d
+                  WHERE d.story_id=u.story_id AND d.number=u.number
+              )
+        )
+        SELECT * FROM eligible WHERE topic <> '' {route_filter}
+        ORDER BY coalesce(priority,0) DESC, sequence LIMIT ?
         """,
-        (profile_key, limit),
+        (*(topics or ()), -1 if limit is None else limit),
     )
     for row in rows:
         yield (
@@ -371,16 +466,25 @@ def selected_story_updates(
 
 
 def story_publications(
-    db: sqlite3.Connection, story_id: str, *, processed_only: bool = False
+    db: sqlite3.Connection,
+    story_id: str,
+    *,
+    processed_only: bool = False,
+    unshown_only: bool = False,
 ) -> Iterator[tuple[PendingPublication, str]]:
     rows = db.execute(
         """
         SELECT publications.*, story_sources.contribution FROM publications
         JOIN story_sources ON story_sources.publication_id = publications.id
         WHERE story_id = ? AND (NOT ? OR processing_state = 'processed')
+          AND (NOT ? OR NOT EXISTS (
+              SELECT 1 FROM story_updates u WHERE u.story_id=story_sources.story_id
+                AND u.shown_at IS NOT NULL AND (u.publication_id=publications.id
+                  OR story_sources.contribution='repeat')
+          ))
         ORDER BY publications.id
         """,
-        (story_id, processed_only),
+        (story_id, processed_only, unshown_only),
     )
     for row in rows:
         yield (
@@ -436,7 +540,8 @@ def open_database(path: Path) -> sqlite3.Connection:
         version = db.execute("PRAGMA user_version").fetchone()[0]
         if version == 0:
             db.executescript(_SCHEMA)
-        elif 1 <= version <= 10:
+            version = 12
+        if 1 <= version <= 19:
             with write_transaction(db):
                 current = db.execute("PRAGMA user_version").fetchone()[0]
                 if current == 1:
@@ -479,9 +584,47 @@ def open_database(path: Path) -> sqlite3.Connection:
                         "ALTER TABLE publication_criteria ADD COLUMN suppressed "
                         "INTEGER NOT NULL DEFAULT 0 CHECK (suppressed IN (0, 1))"
                     )
-                if 1 <= current <= 10:
-                    db.execute("PRAGMA user_version = 11")
-        elif version != 11:
+                if 1 <= current <= 11:
+                    db.execute("ALTER TABLE publications ADD COLUMN skip_reason TEXT")
+                    db.execute("""
+                        UPDATE publications SET skip_reason = CASE
+                            WHEN revision > 1 THEN 'caption_removed' ELSE 'no_text' END
+                        WHERE processing_state = 'processed'
+                          AND trim(text, char(9,10,11,12,13,32)) = ''
+                    """)
+                if 1 <= current <= 12:
+                    install_decision_history(db)
+                if 1 <= current <= 13:
+                    db.execute("""
+                        CREATE TABLE comparison_failures (
+                            publication_id INTEGER PRIMARY KEY REFERENCES publications(id) ON DELETE CASCADE,
+                            revision INTEGER NOT NULL,
+                            failures INTEGER NOT NULL,
+                            reason TEXT NOT NULL
+                        )
+                    """)
+                    db.execute("PRAGMA user_version = 14")
+                if 1 <= current <= 14:
+                    albums.install(db)
+                    db.execute("PRAGMA user_version = 15")
+                if 13 <= current <= 15:
+                    upgrade_decision_history(db)
+                if 1 <= current <= 16:
+                    db.execute(
+                        "ALTER TABLE publications ADD COLUMN has_media INTEGER "
+                        "CHECK (has_media IN (0, 1))"
+                    )
+                if 1 <= current <= 17:
+                    db.execute(_TELEGRAM_TEST_PARTS)
+                if 1 <= current <= 18:
+                    db.execute("ALTER TABLE sources ADD COLUMN title TEXT")
+                if 1 <= current <= 19:
+                    db.execute("""
+                        ALTER TABLE telegram_test_parts ADD COLUMN transport
+                        TEXT NOT NULL DEFAULT 'bot' CHECK (transport IN ('bot', 'mtproto'))
+                    """)
+                    db.execute("PRAGMA user_version = 20")
+        elif version != 20:
             raise sqlite3.DatabaseError(
                 f"Unsupported database schema version {version}. "
                 "Use a compatible version of gleanerd."
@@ -552,12 +695,13 @@ def repeated_story_feedback(
 def save_source(db: sqlite3.Connection, source: Source) -> None:
     written = db.execute(
         """
-        INSERT INTO sources (id, kind, native_identity, enabled, cursor, last_successful_fetch)
-        VALUES (?, ?, ?, ?, ?, ?)
+        INSERT INTO sources (id, kind, native_identity, enabled, cursor, last_successful_fetch, title)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT (id) DO UPDATE SET
             enabled = excluded.enabled,
             cursor = COALESCE(excluded.cursor, sources.cursor),
-            last_successful_fetch = COALESCE(excluded.last_successful_fetch, sources.last_successful_fetch)
+            last_successful_fetch = COALESCE(excluded.last_successful_fetch, sources.last_successful_fetch),
+            title = COALESCE(excluded.title, sources.title)
         WHERE sources.kind = excluded.kind AND sources.native_identity = excluded.native_identity
         """,
         (
@@ -567,6 +711,7 @@ def save_source(db: sqlite3.Connection, source: Source) -> None:
             source.enabled,
             source.cursor,
             _as_utc(source.last_successful_fetch),
+            (source.title or "").strip() or None,
         ),
     ).rowcount
     if not written:
@@ -646,15 +791,31 @@ def _parse_time(value: str | None) -> datetime | None:
     return datetime.fromisoformat(value) if value is not None else None
 
 
+# Used inside both conflict updates so a concurrent send cannot be undone.
+_UNARCHIVED_SOURCE = """
+    NOT EXISTS (
+        SELECT 1 FROM story_sources a JOIN story_updates u ON u.story_id=a.story_id
+        WHERE a.publication_id=publications.id
+          AND (u.shown_at IS NOT NULL OR EXISTS (
+              SELECT 1 FROM delivery_updates d
+              WHERE d.story_id=u.story_id AND d.number=u.number
+          ))
+          AND (u.publication_id=publications.id OR a.contribution='repeat')
+    )
+"""
+
+
 def save_publication(db: sqlite3.Connection, publication: Publication) -> bool:
-    """Store an incoming item and report whether it is new or changed."""
+    """Preserve the exact text of an exported source for future comparisons."""
+    if publication.album is not None:
+        return albums.store_member(db, publication, _UNARCHIVED_SOURCE)
     updated_at = _as_utc(publication.source_updated_at)
     written = db.execute(
-        """
+        f"""
         INSERT INTO publications (
             source_id, native_id, original_url, published_at, retrieved_at,
-            text, text_hash, language, forward_reference, source_updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            text, text_hash, language, forward_reference, source_updated_at, has_media
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT (source_id, native_id) DO UPDATE SET
             original_url = excluded.original_url,
             published_at = excluded.published_at,
@@ -664,10 +825,12 @@ def save_publication(db: sqlite3.Connection, publication: Publication) -> bool:
             language = excluded.language,
             forward_reference = excluded.forward_reference,
             source_updated_at = excluded.source_updated_at,
+            has_media = excluded.has_media,
             revision = publications.revision + 1,
             processing_attempts = 0,
+            skip_reason = NULL,
             processing_state = 'pending'
-        WHERE publications.text <> excluded.text
+        WHERE publications.text <> excluded.text AND {_UNARCHIVED_SOURCE}
           AND (publications.source_updated_at IS NULL
                OR excluded.source_updated_at >= publications.source_updated_at)
         """,
@@ -682,17 +845,19 @@ def save_publication(db: sqlite3.Connection, publication: Publication) -> bool:
             publication.language,
             publication.forward_reference,
             updated_at,
+            publication.has_media,
         ),
     ).rowcount
     if not written and updated_at is not None:
         db.execute(
-            """
-            UPDATE publications SET source_updated_at = ?
-            WHERE source_id = ? AND native_id = ? AND text = ?
+            f"""
+            UPDATE publications SET source_updated_at = ?, has_media = coalesce(?, has_media)
+            WHERE source_id = ? AND native_id = ? AND text = ? AND {_UNARCHIVED_SOURCE}
               AND (source_updated_at IS NULL OR source_updated_at < ?)
             """,
             (
                 updated_at,
+                publication.has_media,
                 publication.source_id,
                 publication.native_id,
                 publication.text,
@@ -700,6 +865,15 @@ def save_publication(db: sqlite3.Connection, publication: Publication) -> bool:
             ),
         )
     return written == 1
+
+
+def flush_albums(db: sqlite3.Connection, now: datetime) -> None:
+    if db.execute(
+        "SELECT 1 FROM telegram_album_members WHERE dirty=1 LIMIT 1"
+    ).fetchone():
+        with write_transaction(db):
+            for publication in albums.ready_publications(db, now):
+                save_publication(db, publication)
 
 
 def pending_publications(
@@ -715,6 +889,64 @@ def pending_publications(
         PendingPublication(row["id"], row["revision"], _publication(row))
         for row in rows
     ]
+
+
+def finish_blank(db: sqlite3.Connection, item: PendingPublication) -> bool:
+    """Keep earlier story evidence and the stored link, even when a caption disappears."""
+    return bool(
+        db.execute(
+            """
+        UPDATE publications SET processing_state = 'processed',
+            skip_reason = CASE WHEN revision > 1 THEN 'caption_removed' ELSE 'no_text' END
+        WHERE id = ? AND revision = ? AND processing_state = 'pending'
+        """,
+            (item.id, item.revision),
+        ).rowcount
+    )
+
+
+def uncaptioned_forwards(
+    db: sqlite3.Connection, original: PendingPublication
+) -> Iterator[PendingPublication]:
+    """Resolve metadata at preview time so either arrival order works."""
+    for row in db.execute(
+        """
+        SELECT copy.* FROM publications AS copy
+        JOIN sources AS origin ON origin.id = ? AND origin.kind = 'telegram'
+        JOIN sources AS sender ON sender.id = copy.source_id AND sender.kind = 'telegram'
+        WHERE copy.skip_reason = 'no_text'
+          AND copy.forward_reference = 'https://t.me/c/' || origin.native_identity || '/' || ?
+        ORDER BY copy.id
+        """,
+        (original.publication.source_id, original.publication.native_id),
+    ):
+        yield PendingPublication(row["id"], row["revision"], _publication(row))
+
+
+def comparison_failures(db: sqlite3.Connection, item: PendingPublication) -> int:
+    row = db.execute(
+        "SELECT failures FROM comparison_failures WHERE publication_id=? AND revision=?",
+        (item.id, item.revision),
+    ).fetchone()
+    return row[0] if row else 0
+
+
+def record_comparison_failure(
+    db: sqlite3.Connection, item: PendingPublication, reason: str
+) -> int:
+    row = db.execute(
+        """
+        INSERT INTO comparison_failures(publication_id,revision,failures,reason)
+        SELECT id,revision,1,? FROM publications
+        WHERE id=? AND revision=? AND processing_state='pending'
+        ON CONFLICT(publication_id) DO UPDATE SET
+            failures=CASE WHEN revision=excluded.revision THEN failures+1 ELSE 1 END,
+            revision=excluded.revision, reason=excluded.reason
+        RETURNING failures
+    """,
+        (reason, item.id, item.revision),
+    ).fetchone()
+    return row[0] if row else 0
 
 
 def defer_publication(db: sqlite3.Connection, item: PendingPublication) -> None:
@@ -738,6 +970,7 @@ def _publication(row: sqlite3.Row) -> Publication:
         language=row["language"],
         forward_reference=row["forward_reference"],
         source_updated_at=_parse_time(row["source_updated_at"]),
+        has_media=None if row["has_media"] is None else bool(row["has_media"]),
     )
 
 
@@ -831,51 +1064,23 @@ def suppress_ignored_publications(
     return True
 
 
-def reopen_ignored_publications(
-    db: sqlite3.Connection, active_rules: dict[str, str]
-) -> int:
-    stale = [
-        (row["id"], row["revision"], row["rules_key"])
-        for row in db.execute(
+def invalidate_for_highlight(db: sqlite3.Connection, story_id: str) -> bool:
+    """Only unsent versions may gain priority from a new contributor."""
+    return bool(
+        db.execute(
             """
-            SELECT publication.id, publication.revision, publication.source_id, evaluation.rules_key
-            FROM publication_criteria AS evaluation
-            JOIN publications AS publication ON publication.id = evaluation.publication_id
-            WHERE evaluation.suppressed = 1 AND evaluation.revision = publication.revision
-              AND publication.processing_state = 'processed'
-            """
+        DELETE FROM story_selections WHERE story_id=? AND EXISTS(
+            SELECT 1 FROM stories WHERE id=story_selections.story_id
+            AND update_number=story_selections.update_number AND relevance<=1
+            AND NOT EXISTS (
+                SELECT 1 FROM story_updates u WHERE u.story_id=stories.id
+                AND u.number=stories.update_number AND u.shown_at IS NOT NULL
+            )
         )
-        if row["rules_key"] != active_rules.get(row["source_id"])
-    ]
-    if not stale:
-        return 0
-    reopened = 0
-    with write_transaction(db):
-        for publication_id, revision, rules_key in stale:
-            changed = db.execute(
-                """
-                UPDATE publications SET processing_state = 'pending', processing_attempts = 0
-                WHERE id = ? AND revision = ? AND processing_state = 'processed'
-                  AND EXISTS (
-                      SELECT 1 FROM publication_criteria AS evaluation
-                      WHERE evaluation.publication_id = publications.id
-                        AND evaluation.revision = publications.revision
-                        AND evaluation.rules_key = ? AND evaluation.suppressed = 1
-                  )
-                """,
-                (publication_id, revision, rules_key),
-            ).rowcount
-            if changed:
-                db.execute(
-                    "UPDATE publication_criteria SET suppressed = 0 WHERE publication_id = ?",
-                    (publication_id,),
-                )
-                reopened += 1
-    return reopened
-
-
-def invalidate_story_selection(db: sqlite3.Connection, story_id: str) -> None:
-    db.execute("DELETE FROM story_selections WHERE story_id = ?", (story_id,))
+    """,
+            (story_id,),
+        ).rowcount
+    )
 
 
 def story_for_publication(db: sqlite3.Connection, publication_id: int) -> Story | None:
@@ -907,6 +1112,7 @@ def recent_story_publications(
         JOIN story_sources ON story_sources.publication_id = publications.id
         JOIN stories ON stories.id = story_sources.story_id
         WHERE publications.processing_state = 'processed' AND publications.retrieved_at >= ?
+          AND publications.skip_reason IS NULL
         ORDER BY publications.retrieved_at DESC, publications.id
         """,
         (_as_utc(since),),
@@ -999,6 +1205,55 @@ def telegram_channel_ids(db: sqlite3.Connection) -> dict[str, str]:
     return dict(
         db.execute("SELECT id, native_identity FROM sources WHERE kind = 'telegram'")
     )
+
+
+def telegram_channel_titles(db: sqlite3.Connection) -> dict[str, str]:
+    return dict(
+        db.execute(
+            "SELECT id, title FROM sources WHERE kind = 'telegram' AND title <> ''"
+        )
+    )
+
+
+def telegram_story_message(
+    db: sqlite3.Connection, story_id: str, number: int
+) -> tuple[int, int] | None:
+    """Identify the representative of a Telegram story version."""
+    return _telegram_story_message(db, story_id, number, standalone_media_only=False)
+
+
+def standalone_media_candidate(
+    db: sqlite3.Connection, story_id: str, number: int
+) -> tuple[int, int] | None:
+    """Identify a standalone Telegram post whose media can be checked remotely."""
+    return _telegram_story_message(db, story_id, number, standalone_media_only=True)
+
+
+def _telegram_story_message(
+    db: sqlite3.Connection, story_id: str, number: int, *, standalone_media_only: bool
+) -> tuple[int, int] | None:
+    row = db.execute(
+        """
+        SELECT s.native_identity, p.native_id
+        FROM story_updates u
+        JOIN publications p ON p.id = u.publication_id
+        JOIN sources s ON s.id = p.source_id
+        WHERE u.story_id = ? AND u.number = ? AND s.kind = 'telegram'
+          AND (NOT ? OR (p.has_media IS NOT 0 AND NOT EXISTS (
+              SELECT 1 FROM telegram_album_members m
+              WHERE m.source_id = p.source_id AND m.message_id = p.native_id
+          )))
+        """,
+        (story_id, number, standalone_media_only),
+    ).fetchone()
+    if row is None or any(
+        len(value) > 19 or not value.isascii() or not value.isdecimal() for value in row
+    ):
+        return None
+    channel, message = map(int, row)
+    if not (0 < channel < 2**63 - 1_000_000_000_000 and 0 < message < 2**31):
+        return None
+    return -1_000_000_000_000 - channel, message
 
 
 def read_history_cursor(db: sqlite3.Connection, source_id: str) -> int | None:

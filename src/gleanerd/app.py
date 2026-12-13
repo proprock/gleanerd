@@ -4,13 +4,14 @@ import json
 import os
 import sys
 from collections.abc import Callable, Sequence
-from contextlib import closing
+from contextlib import ExitStack, closing
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from pathlib import Path
 from sqlite3 import Connection
 
+from gleanerd.albums import attachments
 from gleanerd.config import (
     Config,
     ConfigError,
@@ -19,7 +20,8 @@ from gleanerd.config import (
     rss_sources,
     telegram_sources,
 )
-from gleanerd.digest import DigestEntry, build_digest_entries
+from gleanerd.decisions import print_decisions
+from gleanerd.digest import DigestEntry, build_digest_entries, describe_digest_entries
 from gleanerd.export.bot import BotSender
 from gleanerd.export.delivery import (
     DispatchResult,
@@ -36,8 +38,24 @@ from gleanerd.export.delivery import (
     reject_changed_routes,
     save_draft,
     stage_edition,
+    with_attachments,
 )
-from gleanerd.export.telegram import DigestPart, Sender, render_topic_parts
+from gleanerd.export.mtproto import open_mtproto_sender
+from gleanerd.export.telegram import (
+    BotAuthenticationError,
+    DigestPart,
+    RetryDelivery,
+    Sender,
+    StoryVersion,
+    render_topic_parts,
+)
+from gleanerd.export.test_run import (
+    TestRunSender,
+    require_no_test_run,
+    send_test_parts,
+    test_run_transport,
+    undo_test_parts,
+)
 from gleanerd.feedback import run_feedback
 from gleanerd.metrics import count, measure, observe_cycle
 from gleanerd.model import configured_model
@@ -59,17 +77,21 @@ from gleanerd.sources.telegram_folders import (
 from gleanerd.storage import (
     Source,
     SourceHealth,
+    StoryUpdate,
+    get_publication,
     open_database,
     pending_publications,
     record_fetch_failure,
     record_fetch_success,
-    reopen_ignored_publications,
     save_publication,
     save_source,
     selected_story_updates,
     source_health,
     source_retry_at,
+    standalone_media_candidate,
     story_publications,
+    telegram_channel_titles,
+    telegram_story_message,
 )
 
 _RETRY_DELAY = timedelta(minutes=5)
@@ -130,10 +152,10 @@ def run_cycle(
             result = replace(
                 result, processed=processed.processed, deferred=processed.deferred
             )
-        elif reopened := reopen_ignored_publications(db, {}):
-            count("early_criteria", reopened=reopened)
         with measure("profile_selection"):
-            saved = select_stories(db, config, client=client, limit=_PENDING_BATCH)
+            saved = select_stories(
+                db, config, client=client, limit=_PENDING_BATCH, now=clock()
+            )
         count("profile_selection", saved=saved)
     return result
 
@@ -185,15 +207,89 @@ class TelegramPreview:
     status: str | None = None
 
 
-def _pending_parts(db: Connection, config: Config, draft_key: str) -> list[DigestPart]:
+def _article_media(
+    db: Connection, update: StoryUpdate, *, sender: Sender | None, single_media: bool
+) -> tuple[int, tuple[int, ...]] | None:
+    if album := attachments(db, update.story_id, update.number):
+        peer, ids = album
+        return peer, ids[:1] if single_media else ids
+    probe = getattr(sender, "has_standalone", None)
+    if (
+        probe is not None
+        and (source := standalone_media_candidate(db, update.story_id, update.number))
+        and probe(*source)
+    ):
+        return source[0], (source[1],)
+    return None
+
+
+def _article_codes(
+    db: Connection, updates: Sequence[tuple[str, StoryUpdate]], sender: Sender | None
+) -> dict[StoryVersion, str]:
+    lookup = getattr(sender, "original_code", None)
+    if lookup is None:
+        if updates:
+            raise ConfigError("The export sender cannot retrieve original code.")
+        return {}
+    blocks = {}
+    for _, update in updates:
+        version = (update.story_id, update.number)
+        if (
+            (original := telegram_story_message(db, *version))
+            and (code := lookup(*original))
+            and len(code) <= 1000
+        ):
+            blocks[version] = code
+    return blocks
+
+
+def _pending_parts(
+    db: Connection, config: Config, draft_key: str, *, sender: Sender | None = None
+) -> list[DigestPart]:
     client = configured_model(config)
     profile = selection_profile_key(config, client)
     routes = sorted(config.destinations.items())
-    ordered = [
-        (topic, update.story_id, update.number)
-        for topic, update in selected_story_updates(db, profile, limit=_PENDING_BATCH)
+    updates = list(
+        selected_story_updates(
+            db, topics=tuple(config.destinations), limit=_PENDING_BATCH
+        )
+    )
+    ordered = [(topic, update.story_id, update.number) for topic, update in updates]
+    draft_scope: list[object] = [
+        profile,
+        routes,
+        sorted(telegram_channel_titles(db).items()),
+        config.announcement_mode or "lead",
+        config.announcement_max_chars,
+        "mtproto-caption" if config.telegram_transport == "mtproto" else "bot",
     ]
-    draft_scope: list[object] = [profile, routes]
+    if config.single_media:
+        draft_scope.append("single-media")
+    if config.uses_legacy_announcements:
+        draft_scope.extend(
+            (
+                "excerpt_options",
+                config.direct_excerpts,
+                config.direct_excerpt_max_chars,
+                config.indexed_excerpts,
+            )
+        )
+    media = {
+        (update.story_id, update.number): media
+        for _, update in updates
+        if (
+            media := _article_media(
+                db, update, sender=sender, single_media=config.single_media
+            )
+        )
+    }
+    if media:
+        draft_scope.extend(("album_versions", sorted(media)))
+    code_blocks = _article_codes(db, updates, sender) if config.include_code else {}
+    if code_blocks:
+        draft_scope.extend(("code-blocks", sorted(code_blocks.items())))
+    if config.group_articles:
+        draft_scope.extend(("group_articles", ordered))
     if config.criteria_mode == "apply":
         # A late highlight can change eligibility, priority, or the attribution links.
         links = {
@@ -211,18 +307,35 @@ def _pending_parts(db: Connection, config: Config, draft_key: str) -> list[Diges
     cached = read_draft(db, draft_key, draft_profile)
     if cached:
         if all(
-            (part.topic, story, number) in eligible
+            any((topic, story, number) in eligible for topic in part.topic.split(","))
             for part in cached
             for story, number in part.updates
         ):
             count("digest_preparation", cached_parts=len(cached))
-            return cached
+            return with_attachments(
+                media, cached, captions=config.telegram_transport == "mtproto"
+            )
         clear_draft(db, draft_key, draft_profile)
 
-    entries = build_digest_entries(db, config, client=client)
-    parts = render_topic_parts(entries, config.destinations)
+    entries = build_digest_entries(db, config, client=client, routed_only=True)
+    parts = render_topic_parts(
+        entries,
+        config.destinations,
+        group_articles=config.group_articles,
+        album_versions=frozenset(media),
+        caption_media=config.telegram_transport == "mtproto",
+        code_blocks=code_blocks,
+    )
     count("digest_preparation", entries=len(entries), parts=len(parts))
-    return save_draft(db, draft_key, draft_profile, parts) if parts else []
+    return (
+        with_attachments(
+            media,
+            save_draft(db, draft_key, draft_profile, parts),
+            captions=config.telegram_transport == "mtproto",
+        )
+        if parts
+        else []
+    )
 
 
 def preview_telegram(
@@ -237,7 +350,11 @@ def preview_telegram(
     database = data_dir / "gleanerd.sqlite3"
     if not database.exists():
         return []
-    with export_lock(data_dir), closing(open_database(database)) as db:
+    with (
+        export_lock(data_dir),
+        closing(open_database(database)) as db,
+        ExitStack() as stack,
+    ):
         previews = {
             item.key: TelegramPreview(
                 item.topic, item.destination, item.html, item.status
@@ -255,7 +372,19 @@ def preview_telegram(
             return list(previews.values())
         if config.export_schedule and slot is None:
             return list(previews.values())
-        parts = _pending_parts(db, config, slot or "manual-preview")
+        sender = None
+        if (
+            config.include_code
+            and next(
+                selected_story_updates(db, topics=tuple(config.destinations), limit=1),
+                None,
+            )
+            is not None
+        ):
+            sender = stack.enter_context(
+                open_mtproto_sender(data_dir, config.destinations.values())
+            )
+        parts = _pending_parts(db, config, slot or "manual-preview", sender=sender)
         return [
             *previews.values(),
             *(
@@ -275,6 +404,153 @@ def export_digest(
     return _run_export(config, data_dir, clock, sender, scheduled=False)
 
 
+def export_test_digest(
+    config: Config,
+    topic: str,
+    *,
+    limit: int = 3,
+    media_only: bool = False,
+    sources: Sequence[str] = (),
+    with_code: bool = False,
+    data_dir: Path = Path(".local"),
+    sender: TestRunSender | None = None,
+) -> DispatchResult:
+    destination = config.destinations.get(topic)
+    if not isinstance(destination, int):
+        raise ConfigError(
+            "Choose a configured topic with a numeric Telegram channel ID for test export."
+        )
+    if not 1 <= limit <= 10:
+        raise ConfigError("Test digest limit must be from 1 to 10 articles.")
+    if sources and (
+        len(sources) > 10 or len(set(sources)) != len(sources) or media_only
+    ):
+        raise ConfigError(
+            "Choose up to ten distinct original links without the media-only filter."
+        )
+    if with_code and (not sources or config.telegram_transport != "mtproto"):
+        raise ConfigError(
+            "Showing original code requires specific source links and MTProto transport."
+        )
+    database = data_dir / "gleanerd.sqlite3"
+    if not database.exists():
+        return DispatchResult()
+    with (
+        export_lock(data_dir),
+        closing(open_database(database)) as db,
+        ExitStack() as stack,
+    ):
+        require_no_test_run(db)
+        candidates = selected_story_updates(
+            db, topics=(topic,), limit=None if media_only or sources else limit
+        )
+        if sources:
+            found = {}
+            for pair in candidates:
+                item = get_publication(db, pair[1].publication_id)
+                if item and item.publication.original_url in sources:
+                    found.setdefault(item.publication.original_url, pair)
+            if any(url not in found for url in sources):
+                raise ConfigError(
+                    "One or more original links are not eligible for this test topic."
+                )
+            candidates = iter(found[url] for url in sources)
+            limit = len(sources)
+        if sender is None and config.telegram_transport == "mtproto":
+            sender = stack.enter_context(open_mtproto_sender(data_dir, (destination,)))
+        updates = []
+        media = {}
+        for routed_topic, update in candidates:
+            version = (update.story_id, update.number)
+            if attachment := _article_media(
+                db, update, sender=sender, single_media=config.single_media
+            ):
+                media[version] = attachment
+            elif media_only:
+                continue
+            updates.append((routed_topic, update))
+            if len(updates) == limit:
+                break
+        if not updates:
+            return DispatchResult()
+        entries = describe_digest_entries(
+            db, config, updates, client=configured_model(config)
+        )
+        code_blocks = (
+            _article_codes(db, updates, sender)
+            if with_code or config.include_code
+            else {}
+        )
+        if with_code:
+            parts = []
+            for entry in entries:
+                parts.extend(
+                    render_topic_parts(
+                        [entry],
+                        config.destinations,
+                        album_versions=frozenset(media),
+                        caption_media=True,
+                        code_blocks=code_blocks,
+                    )
+                )
+        else:
+            parts = render_topic_parts(
+                entries,
+                config.destinations,
+                group_articles=config.group_articles,
+                album_versions=frozenset(media),
+                caption_media=config.telegram_transport == "mtproto",
+                code_blocks=code_blocks,
+            )
+        if sender is None:
+            sender = BotSender(os.environ.get("GLEANERD_TELEGRAM_BOT_TOKEN", ""))
+        return send_test_parts(
+            db,
+            sender,
+            destination,
+            with_attachments(
+                media, parts, captions=config.telegram_transport == "mtproto"
+            ),
+            transport=config.telegram_transport,
+        )
+
+
+def undo_test_digest(
+    *,
+    data_dir: Path = Path(".local"),
+    sender: TestRunSender | None = None,
+    confirmed_removed: bool = False,
+) -> int:
+    database = data_dir / "gleanerd.sqlite3"
+    if not database.exists():
+        return 0
+    with (
+        export_lock(data_dir),
+        closing(open_database(database)) as db,
+        ExitStack() as stack,
+    ):
+        if confirmed_removed:
+            db.execute("DELETE FROM telegram_test_parts")
+            return 0
+        transport = test_run_transport(db)
+        if transport is None:
+            return 0
+        if sender is None:
+            if transport == "mtproto":
+                destinations = tuple(
+                    row[0]
+                    for row in db.execute(
+                        "SELECT DISTINCT destination FROM telegram_test_parts"
+                    )
+                )
+                sender = stack.enter_context(
+                    open_mtproto_sender(data_dir, destinations)
+                )
+            else:
+                sender = BotSender(os.environ.get("GLEANERD_TELEGRAM_BOT_TOKEN", ""))
+        return undo_test_parts(db, sender)
+
+
 def export_due_digest(
     config: Config,
     *,
@@ -282,6 +558,8 @@ def export_due_digest(
     clock: Callable[[], datetime] = _utc_now,
     sender: Sender | None = None,
 ) -> DispatchResult:
+    if config.telegram_mode == "stream":
+        return _run_export(config, data_dir, clock, sender, scheduled=False)
     if config.export_schedule is None:
         return DispatchResult()
     return _run_export(config, data_dir, clock, sender, scheduled=True)
@@ -298,7 +576,11 @@ def _run_export(
     database = data_dir / "gleanerd.sqlite3"
     if not database.exists():
         return DispatchResult()
-    with export_lock(data_dir), closing(open_database(database)) as db:
+    with (
+        export_lock(data_dir),
+        closing(open_database(database)) as db,
+        ExitStack() as stack,
+    ):
         recovered = recover_inflight(db)
         rejected = reject_changed_routes(db, config.destinations)
         now = clock()
@@ -307,9 +589,32 @@ def _run_export(
             if scheduled and config.export_schedule
             else None
         )
-        if not scheduled or (slot is not None and not edition_exists(db, slot)):
+        stage = not scheduled or (slot is not None and not edition_exists(db, slot))
+        if (
+            sender is None
+            and config.telegram_transport == "mtproto"
+            and (
+                ready_to_send(db, now)
+                or (
+                    stage
+                    and next(
+                        selected_story_updates(
+                            db, topics=tuple(config.destinations), limit=1
+                        ),
+                        None,
+                    )
+                    is not None
+                )
+            )
+        ):
+            sender = stack.enter_context(
+                open_mtproto_sender(data_dir, tuple(config.destinations.values()))
+            )
+        if stage:
             with measure("digest_preparation"):
-                parts = _pending_parts(db, config, slot or "manual-preview")
+                parts = _pending_parts(
+                    db, config, slot or "manual-preview", sender=sender
+                )
                 if parts:
                     stage_edition(
                         db, slot or _manual_edition_key(parts), parts, now=now
@@ -446,6 +751,29 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--status", action="store_true", help="Show source health and pending counts."
     )
     mode.add_argument(
+        "--decisions",
+        nargs="?",
+        const=20,
+        type=int,
+        metavar="COUNT",
+        help="Review local publication decisions as JSON Lines (default 20).",
+    )
+    parser.add_argument(
+        "--outcome",
+        choices=("accepted", "rejected", "duplicate", "skipped", "pending"),
+        help="Filter --decisions by outcome.",
+    )
+    parser.add_argument(
+        "--publication-id",
+        type=int,
+        help="Limit --decisions to one local publication ID.",
+    )
+    parser.add_argument(
+        "--history",
+        action="store_true",
+        help="Include earlier committed decisions with --decisions.",
+    )
+    mode.add_argument(
         "--preview-digest",
         action="store_true",
         help="Print Telegram destinations and rendered digest parts.",
@@ -454,6 +782,40 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--send-digest",
         action="store_true",
         help="Send selected entries to configured Telegram channels.",
+    )
+    mode.add_argument(
+        "--test-send-digest",
+        metavar="TOPIC",
+        help="Send a reversible sample to one configured Telegram topic.",
+    )
+    mode.add_argument(
+        "--undo-test-digest",
+        action="store_true",
+        help="Delete the active test export from Telegram and clear its journal.",
+    )
+    parser.add_argument(
+        "--test-digest-limit", type=int, help="Send 1 to 10 test articles (default 3)."
+    )
+    parser.add_argument(
+        "--test-digest-with-media",
+        action="store_true",
+        help="Sample only articles with copyable Telegram attachments.",
+    )
+    parser.add_argument(
+        "--test-digest-source",
+        action="append",
+        metavar="URL",
+        help="Select an eligible article by its original URL. Repeat to set the order.",
+    )
+    parser.add_argument(
+        "--test-digest-with-code",
+        action="store_true",
+        help="Include original code in a test selected by URL using MTProto.",
+    )
+    parser.add_argument(
+        "--confirm-test-removed",
+        action="store_true",
+        help="Clear the test journal after manually removing all remaining test posts.",
     )
     mode.add_argument(
         "--feedback-stories",
@@ -478,6 +840,31 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--feedback-term", help="Optional phrase for profile suggestions."
     )
     args = parser.parse_args(argv)
+    if args.test_send_digest is None and (
+        args.test_digest_limit is not None
+        or args.test_digest_with_media
+        or args.test_digest_source
+        or args.test_digest_with_code
+    ):
+        parser.error("Test sample options require --test-send-digest.")
+    if args.test_digest_source and args.test_digest_limit is not None:
+        parser.error("--test-digest-source sets the sample size.")
+    if args.confirm_test_removed and not args.undo_test_digest:
+        parser.error("--confirm-test-removed requires --undo-test-digest.")
+    if args.decisions is None and (
+        args.history or args.outcome or args.publication_id is not None
+    ):
+        parser.error("--history, --outcome and --publication-id require --decisions.")
+    if args.decisions is not None and not 1 <= args.decisions < 2**63:
+        parser.error(
+            "--decisions requires a positive count within the SQLite integer range."
+        )
+    if args.publication_id is not None and not 1 <= args.publication_id < 2**63:
+        parser.error("--publication-id requires a positive SQLite ID.")
+    if args.history and args.outcome == "pending":
+        parser.error(
+            "Pending work has no final decision. Use --decisions --outcome pending without --history."
+        )
     if args.feedback_term is not None and not args.feedback:
         parser.error("--feedback-term requires --feedback.")
     if args.feedback_stories is not None and args.feedback_stories < 1:
@@ -485,6 +872,18 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     try:
         config = load_config(args.config)
+        if args.decisions is not None:
+            database = Path(".local/gleanerd.sqlite3")
+            if database.is_file():
+                with closing(open_database(database)) as db:
+                    print_decisions(
+                        db,
+                        limit=args.decisions,
+                        outcome=args.outcome,
+                        publication_id=args.publication_id,
+                        history=args.history,
+                    )
+            return 0
         if not args.listen_telegram:
             config = apply_folder_sources(config, Path(".local"))
         if args.feedback_stories is not None or args.feedback or args.suggest_profile:
@@ -507,6 +906,21 @@ def main(argv: Sequence[str] | None = None) -> int:
             return int(
                 bool(delivery.retried or delivery.rejected or delivery.uncertain)
             )
+        if args.test_send_digest is not None:
+            delivery = export_test_digest(
+                config,
+                args.test_send_digest,
+                limit=3 if args.test_digest_limit is None else args.test_digest_limit,
+                media_only=args.test_digest_with_media,
+                sources=args.test_digest_source or (),
+                with_code=args.test_digest_with_code,
+            )
+            _print_dispatch(delivery)
+            return int(bool(delivery.rejected or delivery.uncertain))
+        if args.undo_test_digest:
+            removed = undo_test_digest(confirmed_removed=args.confirm_test_removed)
+            print(f"Test export cleared. Telegram messages removed: {removed}.")
+            return 0
         if args.status:
             _print_status()
             return 0
@@ -522,7 +936,12 @@ def main(argv: Sequence[str] | None = None) -> int:
                 deferred=result.deferred,
             )
             scheduled = export_due_digest(config)
-    except (ConfigError, TelegramSourceError) as error:
+    except (
+        ConfigError,
+        TelegramSourceError,
+        BotAuthenticationError,
+        RetryDelivery,
+    ) as error:
         parser.error(str(error))
 
     print(f"Received {result.received} items.")

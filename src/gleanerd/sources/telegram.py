@@ -16,12 +16,14 @@ from telethon.tl.types import (
     Channel,
     Message,
     MessageEmpty,
+    MessageMediaDocument,
+    MessageMediaPhoto,
     MessageService,
     PeerChannel,
 )
 
 from gleanerd.config import Destination
-from gleanerd.publications import Publication
+from gleanerd.publications import AlbumMember, Publication
 from gleanerd.storage import (
     Source,
     clear_fetch_failure,
@@ -61,7 +63,9 @@ class ChannelClient(EntityClient, HistoryClient, Protocol):
 
 
 @asynccontextmanager
-async def open_user_client(session: Path) -> AsyncGenerator[TelegramClient]:
+async def open_user_client(
+    session: Path, *, receive_updates: bool = True
+) -> AsyncGenerator[TelegramClient]:
     try:
         api_id = int(os.environ.get("TELEGRAM_API_ID", ""))
     except ValueError:
@@ -77,7 +81,12 @@ async def open_user_client(session: Path) -> AsyncGenerator[TelegramClient]:
 
     logging.getLogger("telethon").propagate = False
     client = TelegramClient(
-        str(session), api_id, api_hash, sequential_updates=True, flood_sleep_threshold=0
+        str(session),
+        api_id,
+        api_hash,
+        sequential_updates=True,
+        flood_sleep_threshold=0,
+        receive_updates=receive_updates,
     )
     try:
         await client.connect()
@@ -158,7 +167,17 @@ def publication_from_message(
 
     text = message.message or ""
     forward = message.fwd_from
-    if not text and not forward and not message.edit_date:
+    album = None
+    if message.grouped_id is not None:
+        blocked = None
+        if channel.noforwards or message.noforwards:
+            blocked = "protected"
+        elif not isinstance(message.media, (MessageMediaPhoto, MessageMediaDocument)):
+            blocked = "unsupported"
+        elif message.media.ttl_seconds:
+            blocked = "ephemeral"
+        album = AlbumMember(message.grouped_id, utils.get_peer_id(peer), blocked)
+    if not text and not forward and not message.edit_date and not album:
         return None
 
     original = channel.username or f"c/{channel.id}"
@@ -177,6 +196,9 @@ def publication_from_message(
         original_url=f"https://t.me/{original}/{message.id}",
         forward_reference=forward_reference,
         source_updated_at=message.edit_date or message.date,
+        album=album,
+        has_media=album is not None
+        or isinstance(message.media, (MessageMediaPhoto, MessageMediaDocument)),
     )
 
 
@@ -307,7 +329,15 @@ async def watch_channel(
                         "Telegram channel is already configured under another source key."
                     )
                 try:
-                    save_source(db, Source(source_id, "telegram", str(resolved.id)))
+                    save_source(
+                        db,
+                        Source(
+                            source_id,
+                            "telegram",
+                            str(resolved.id),
+                            title=resolved.title,
+                        ),
+                    )
                 except ValueError as error:
                     raise TelegramSourceError(str(error)) from None
                 except IntegrityError:

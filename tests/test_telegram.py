@@ -3,12 +3,17 @@ from contextlib import closing
 from datetime import UTC, datetime
 from types import SimpleNamespace
 
+import pytest
 from telethon.tl.types import (
     Channel,
     ChatPhotoEmpty,
     Message,
     MessageFwdHeader,
+    MessageMediaDocument,
+    MessageMediaPhoto,
+    MessageMediaWebPage,
     PeerChannel,
+    WebPageEmpty,
 )
 
 from gleanerd.storage import (
@@ -32,6 +37,26 @@ def _channel(channel_id, username=None):
         broadcast=True,
         username=username,
     )
+
+
+@pytest.mark.parametrize(
+    ("media", "attached"),
+    [
+        (None, False),
+        (MessageMediaWebPage(WebPageEmpty(42)), False),
+        (MessageMediaPhoto(), True),
+        (MessageMediaDocument(), True),
+        (MessageMediaDocument(video=True), True),
+    ],
+)
+def test_message_attachment_flag_ignores_link_previews(media, attached):
+    from gleanerd.sources.telegram import publication_from_message
+
+    channel = _channel(1234)
+    post = Message(8, PeerChannel(channel.id), _PUBLISHED, "Caption", media=media)
+    publication = publication_from_message("private", channel, post, _RECEIVED)
+    assert publication is not None
+    assert publication.has_media is attached
 
 
 def test_edited_private_caption_replaces_existing_publication(tmp_path):
@@ -198,3 +223,7 @@ def test_cli_listener_registers_new_messages_and_edits(tmp_path, monkeypatch):
         (item,) = pending_publications(db, limit=10)
         assert item.publication.native_id == "12"
         assert item.publication.text == "Edited caption"
+        assert (
+            db.execute("SELECT title FROM sources WHERE id='input'").fetchone()[0]
+            == "Synthetic fixture"
+        )

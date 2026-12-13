@@ -1,0 +1,332 @@
+"""Publish through the owner-authorized Telegram user session."""
+
+import sqlite3
+from asyncio import Runner, wait_for
+from collections.abc import Awaitable, Collection, Generator
+from contextlib import AsyncExitStack, closing, contextmanager
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from telethon import TelegramClient
+from telethon.errors import FloodWaitError, RPCError
+from telethon.tl.types import (
+    Channel,
+    Message,
+    MessageEntityCode,
+    MessageEntityPre,
+    MessageMediaDocument,
+    MessageMediaPhoto,
+)
+
+from gleanerd.config import ConfigError, Destination
+from gleanerd.export.telegram import (
+    BotAuthenticationError,
+    RejectDelivery,
+    RetryDelivery,
+    UncertainDelivery,
+)
+from gleanerd.sources.telegram import TelegramSourceError, open_user_client
+
+_TIMEOUT = 30
+
+
+class MtprotoSender:
+    def __init__(
+        self,
+        runner: Runner,
+        client: TelegramClient,
+        destinations: Collection[Destination],
+    ):
+        self._runner = runner
+        self._client = client
+        self._destinations = frozenset(destinations)
+        self._output_channels: dict[Destination, Channel] = {}
+
+    def send(self, destination: Destination, html: str, /) -> int:
+        channel = self._destination(destination)
+        message = self._call(
+            self._client.send_message(
+                channel, html, parse_mode="html", link_preview=False
+            )
+        )
+        message_id = _positive_message_id(message)
+        if message_id is None:
+            raise UncertainDelivery("Telegram did not confirm the MTProto message ID.")
+        return message_id
+
+    def copy_album(
+        self,
+        destination: Destination,
+        from_chat_id: int,
+        message_ids: tuple[int, ...],
+        /,
+    ) -> int:
+        confirmed = self.copy_album_messages(destination, from_chat_id, message_ids)
+        if len(confirmed) != len(message_ids):
+            raise UncertainDelivery(
+                "Telegram did not confirm every MTProto attachment."
+            )
+        return confirmed[0]
+
+    def copy_album_messages(
+        self,
+        destination: Destination,
+        from_chat_id: int,
+        message_ids: tuple[int, ...],
+        /,
+    ) -> tuple[int, ...]:
+        output = self._destination(destination)
+        source, _ = self._source_media(from_chat_id, message_ids)
+        results = self._call(
+            self._client.forward_messages(
+                output,
+                message_ids,
+                from_peer=source,
+                drop_author=True,
+                drop_media_captions=True,
+            )
+        )
+        return _confirmed_attachment_ids(results, len(message_ids))
+
+    def send_captioned_media(
+        self,
+        destination: Destination,
+        from_chat_id: int,
+        message_ids: tuple[int, ...],
+        html: str,
+        /,
+    ) -> tuple[int, ...]:
+        output = self._destination(destination)
+        _, media = self._source_media(from_chat_id, message_ids)
+        if len(media) == 1:
+            results = self._call(
+                self._client.send_file(
+                    output, media[0], caption=html, parse_mode="html"
+                )
+            )
+        else:
+            results = self._call(
+                self._client.send_file(
+                    output,
+                    media,
+                    caption=[html, *([""] * (len(media) - 1))],
+                    parse_mode="html",
+                )
+            )
+        return _confirmed_attachment_ids(results, len(message_ids))
+
+    def _source_media(
+        self, from_chat_id: int, message_ids: tuple[int, ...]
+    ) -> tuple[Channel, list[MessageMediaPhoto | MessageMediaDocument]]:
+        if (
+            not 1 <= len(message_ids) <= 10
+            or any(type(mid) is not int or mid <= 0 for mid in message_ids)
+            or tuple(sorted(set(message_ids))) != message_ids
+        ):
+            raise RejectDelivery("Invalid MTProto attachment IDs.")
+        source, messages = self._source_messages(from_chat_id, message_ids)
+        media = [item for message in messages if (item := _available_media(message))]
+        if len(media) != len(message_ids):
+            raise RejectDelivery(
+                "The Telegram source media is unavailable or restricted."
+            )
+        groups = {message.grouped_id for message in messages if message is not None}
+        if len(message_ids) > 1 and (len(groups) != 1 or None in groups):
+            raise RejectDelivery("The Telegram source messages do not form one album.")
+        return source, media
+
+    def delete_messages(
+        self, destination: int, message_ids: tuple[int, ...], /
+    ) -> None:
+        if not message_ids or any(
+            type(mid) is not int or mid <= 0 for mid in message_ids
+        ):
+            raise RejectDelivery("Invalid MTProto deletion IDs.")
+        channel = self._destination(destination)
+        result = self._call(
+            self._client.delete_messages(channel, message_ids, revoke=True)
+        )
+        if not result:
+            raise UncertainDelivery("Telegram did not confirm MTProto deletion.")
+
+    def has_standalone(self, peer: int, message_id: int) -> bool:
+        try:
+            _, (message,) = self._source_messages(peer, (message_id,))
+        except RejectDelivery:
+            return False
+        return (
+            message is not None
+            and _available_media(message) is not None
+            and message.grouped_id is None
+        )
+
+    def original_code(self, peer: int, message_id: int) -> str | None:
+        try:
+            _, (message,) = self._source_messages(peer, (message_id,))
+        except RejectDelivery:
+            return None
+        if message is None or message.noforwards or not message.message:
+            return None
+        entities = message.entities or ()
+        entity = next(
+            (item for item in entities if isinstance(item, MessageEntityPre)),
+            next(
+                (item for item in entities if isinstance(item, MessageEntityCode)), None
+            ),
+        )
+        if entity is None:
+            return None
+        start = entity.offset * 2
+        end = start + entity.length * 2
+        return message.message.encode("utf-16-le")[start:end].decode(
+            "utf-16-le", errors="replace"
+        )
+
+    def _destination(self, destination: Destination) -> Channel:
+        if destination not in self._destinations:
+            raise RejectDelivery(
+                "MTProto destination is outside the configured channels."
+            )
+        channel = self._output_channels.get(destination)
+        if channel is None:
+            channel = self._channel(destination)
+            self._output_channels[destination] = channel
+        return channel
+
+    def _channel(self, peer: Destination) -> Channel:
+        try:
+            channel = self._call(self._client.get_entity(peer), reading=True)
+        except ValueError:
+            raise RejectDelivery(
+                "MTProto could not resolve the Telegram channel."
+            ) from None
+        if not isinstance(channel, Channel) or not channel.broadcast or channel.left:
+            raise RejectDelivery(
+                "MTProto requires an accessible Telegram broadcast channel."
+            )
+        return channel
+
+    def _source_messages(
+        self, peer: int, message_ids: tuple[int, ...]
+    ) -> tuple[Channel, tuple[Message | None, ...]]:
+        channel = self._channel(peer)
+        if channel.noforwards:
+            raise RejectDelivery("Telegram protects media from this source channel.")
+        fetched = self._call(
+            self._client.get_messages(channel, ids=list(message_ids)), reading=True
+        )
+        if not isinstance(fetched, list):
+            raise RetryDelivery(
+                "Telegram did not confirm the requested source messages."
+            )
+        by_id = {
+            message.id: message for message in fetched if isinstance(message, Message)
+        }
+        return channel, tuple(by_id.get(mid) for mid in message_ids)
+
+    def _call[T](self, request: Awaitable[T], *, reading: bool = False) -> T:
+        try:
+            return self._runner.run(wait_for(request, timeout=_TIMEOUT))
+        except FloodWaitError as error:
+            raise RetryDelivery(
+                "Telegram requested an MTProto wait.", retry_after=error.seconds
+            ) from None
+        except RPCError as error:
+            if error.code == 401:
+                raise BotAuthenticationError(
+                    "Telegram rejected the MTProto user session."
+                ) from None
+            if isinstance(error.code, int) and 400 <= error.code < 500:
+                raise RejectDelivery(
+                    "Telegram rejected the MTProto operation."
+                ) from None
+            if reading:
+                raise RetryDelivery(
+                    "Telegram MTProto could not read the channel."
+                ) from None
+        except OSError, EOFError:
+            if reading:
+                raise RetryDelivery(
+                    "Telegram MTProto could not read the channel."
+                ) from None
+        raise UncertainDelivery("Telegram did not confirm the MTProto operation.")
+
+
+def _positive_message_id(message: object) -> int | None:
+    message_id = getattr(message, "id", None)
+    if type(message_id) is int and message_id > 0:
+        return message_id
+    return None
+
+
+def _confirmed_attachment_ids(results: object, expected: int) -> tuple[int, ...]:
+    messages = results if isinstance(results, list) else [results]
+    confirmed = tuple(
+        dict.fromkeys(
+            mid for item in messages if (mid := _positive_message_id(item)) is not None
+        )
+    )
+    if not confirmed or len(confirmed) > expected:
+        raise UncertainDelivery("Telegram did not confirm MTProto attachment IDs.")
+    return confirmed
+
+
+def _available_media(
+    message: Message | None,
+) -> MessageMediaPhoto | MessageMediaDocument | None:
+    if (
+        message is not None
+        and not message.noforwards
+        and isinstance(message.media, (MessageMediaPhoto, MessageMediaDocument))
+        and not message.media.ttl_seconds
+    ):
+        return message.media
+    return None
+
+
+@contextmanager
+def open_mtproto_sender(
+    data_dir: Path, destinations: Collection[Destination]
+) -> Generator[MtprotoSender]:
+    """Take a private session snapshot so the reader keeps its own SQLite connection."""
+    original = data_dir / "telegram.session"
+    with (
+        TemporaryDirectory(prefix="gleanerd-mtproto-") as directory,
+        Runner() as runner,
+    ):
+        session = Path(directory) / "telegram.session"
+        try:
+            if not original.is_file() or original.stat().st_mode & 0o077:
+                raise ConfigError(
+                    "Provide an existing owner-only Telegram user session."
+                )
+            session.touch(mode=0o600)
+            with (
+                closing(
+                    sqlite3.connect(f"{original.resolve().as_uri()}?mode=ro", uri=True)
+                ) as reader,
+                closing(sqlite3.connect(session)) as snapshot,
+            ):
+                reader.backup(snapshot)
+        except OSError, sqlite3.Error:
+            raise ConfigError(
+                "Could not read the Telegram user session for MTProto export."
+            ) from None
+
+        stack = AsyncExitStack()
+        try:
+            try:
+                client = runner.run(
+                    wait_for(
+                        stack.enter_async_context(
+                            open_user_client(session, receive_updates=False)
+                        ),
+                        timeout=_TIMEOUT,
+                    )
+                )
+            except (TelegramSourceError, TimeoutError) as error:
+                message = str(error) or "Telegram MTProto connection timed out."
+                raise ConfigError(message) from None
+            yield MtprotoSender(runner, client, destinations)
+        finally:
+            runner.run(stack.aclose())

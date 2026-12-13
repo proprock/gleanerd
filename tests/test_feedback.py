@@ -108,10 +108,14 @@ def test_conflicting_feedback_suppresses_a_suggestion(local_cli, capsys):
     assert "No profile edits suggested." in capsys.readouterr().out
 
 
-def test_grouping_feedback_is_persisted_by_story_after_schema_upgrade(local_cli):
+def test_grouping_feedback_is_persisted_by_story_after_schema_upgrade(
+    downgrade_to_v12, local_cli
+):
     run, _, _, database = local_cli
     with closing(open_database(database)) as db:
+        downgrade_to_v12(db)
         db.execute("DROP TABLE IF EXISTS story_feedback")
+        db.execute("ALTER TABLE publications DROP COLUMN skip_reason")
         db.execute("PRAGMA user_version = 8")
     assert run("--feedback", "story-a", "incorrectly-grouped") == 0
     with closing(open_database(database)) as db:

@@ -35,6 +35,8 @@ def test_preview_matches_scheduled_parts_and_does_not_consume_edition(
         processing = "local"
         [topics.science]
         terms = ["telescope"]
+        [processing]
+        announcement_mode = "summary"
         [export.telegram.channels]
         science = -1001234567890
         [export.schedule]

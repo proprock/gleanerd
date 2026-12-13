@@ -77,6 +77,7 @@ def test_observation_shares_criteria_for_copies_and_preserves_group(
     expected_requests = [{"promo"}, {"release"}] if highlight_copy else [{"promo"}]
     assert endpoint.criteria == expected_requests
     assert stages["model_criteria"].counts["requests"] == len(expected_requests)
+    assert stages["early_criteria"].details["shared_hits"] == 3 - len(expected_requests)
     counts = stages["early_criteria"].counts
     assert counts["highlighted_groups"] == int(highlight_copy)
     assert counts["proposed_skips"] == int(not highlight_copy)

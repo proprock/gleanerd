@@ -1,3 +1,4 @@
+import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from html import escape
@@ -7,6 +8,7 @@ from gleanerd.config import ConfigError, Destination
 from gleanerd.digest import DigestEntry, is_source_url
 
 TELEGRAM_TEXT_LIMIT = 4096
+TELEGRAM_CAPTION_LIMIT = 1024
 _TELEGRAM_HTML_LIMIT = 32_768
 type StoryVersion = tuple[str, int]
 
@@ -22,6 +24,35 @@ class DigestPart:
     html: str
     text_units: int
     updates: tuple[StoryVersion, ...]
+    album: tuple[int, tuple[int, ...]] | None = None
+
+
+_NAME_PAIR = re.compile(r"(?=\b([A-ZА-ЯЁ][^\W_]{2,}\s+[A-ZА-ЯЁ][^\W_]{2,})\b)")
+
+
+def _article_groups(
+    entries: list[DigestEntry],
+) -> Iterable[tuple[list[DigestEntry], bool]]:
+    # All members must share one name. Avoid chaining unrelated subjects.
+    subjects = [
+        {
+            " ".join(pair.casefold().split())
+            for pair in _NAME_PAIR.findall(entry.description)
+        }
+        for entry in entries
+    ]
+    used: set[int] = set()
+    for i, entry in enumerate(entries):
+        if i in used:
+            continue
+        group = [entry]
+        common = subjects[i]
+        for j in range(i + 1, len(entries)):
+            if j not in used and (shared := common & subjects[j]):
+                common = shared
+                group.append(entries[j])
+                used.add(j)
+        yield group, len(group) > 1
 
 
 def render_topic_parts(
@@ -29,6 +60,10 @@ def render_topic_parts(
     destinations: Mapping[str, Destination],
     *,
     max_units: int = TELEGRAM_TEXT_LIMIT,
+    group_articles: bool = False,
+    album_versions: frozenset[StoryVersion] = frozenset(),
+    caption_media: bool = False,
+    code_blocks: Mapping[StoryVersion, str] | None = None,
 ) -> list[DigestPart]:
     """Build Telegram messages in topic order, preserving entry boundaries."""
     if not 1 <= max_units <= TELEGRAM_TEXT_LIMIT:
@@ -44,39 +79,103 @@ def render_topic_parts(
         by_topic.setdefault(entry.topic, []).append(entry)
 
     parts = []
-    for topic, topic_entries in by_topic.items():
-        html: list[str] = []
-        updates: list[StoryVersion] = []
-        units = html_bytes = 0
-        for entry in topic_entries:
-            body, size = _render_entry(entry, max_units)
-            body_bytes = len(body.encode())
-            if html and (
-                units + 2 + size > max_units
-                or html_bytes + 2 + body_bytes > _TELEGRAM_HTML_LIMIT
-            ):
-                parts.append(
-                    DigestPart(
-                        topic,
-                        destinations[topic],
-                        "\n\n".join(html),
-                        units,
-                        tuple(updates),
+    code_blocks = code_blocks or {}
+    if group_articles:
+        by_channel: dict[Destination, list[DigestEntry]] = {}
+        for topic, batch in by_topic.items():
+            by_channel.setdefault(destinations[topic], []).extend(batch)
+        for channel, articles in by_channel.items():
+            for group, listed in _article_groups(articles):
+                parts.extend(
+                    _render_parts(
+                        group,
+                        channel,
+                        max_units,
+                        listed,
+                        album_versions,
+                        caption_media,
+                        code_blocks,
                     )
                 )
-                html, updates, units, html_bytes = [], [], 0, 0
-            separator = 2 if html else 0
-            units += size + separator
-            html_bytes += body_bytes + separator
-            html.append(body)
-            updates.append((entry.story_id, entry.number))
-        if html:
-            parts.append(
-                DigestPart(
-                    topic, destinations[topic], "\n\n".join(html), units, tuple(updates)
+    else:
+        for topic, batch in by_topic.items():
+            parts.extend(
+                _render_parts(
+                    batch,
+                    destinations[topic],
+                    max_units,
+                    False,
+                    album_versions,
+                    caption_media,
+                    code_blocks,
                 )
             )
     return parts
+
+
+def _render_parts(
+    entries: list[DigestEntry],
+    destination: Destination,
+    max_units: int,
+    listed: bool,
+    album_versions: frozenset[StoryVersion],
+    caption_media: bool,
+    code_blocks: Mapping[StoryVersion, str],
+) -> Iterable[DigestPart]:
+    html: list[str] = []
+    updates: list[StoryVersion] = []
+    topics: dict[str, None] = {}
+    units = html_bytes = 0
+
+    def part() -> DigestPart:
+        return DigestPart(
+            ",".join(topics), destination, "\n\n".join(html), units, tuple(updates)
+        )
+
+    for entry in entries:
+        version = (entry.story_id, entry.number)
+        entry_limit = (
+            min(max_units, TELEGRAM_CAPTION_LIMIT)
+            if caption_media and version in album_versions
+            else max_units
+        )
+        body, size = _render_entry(entry, entry_limit)
+        if (
+            listed
+            and size + 2 <= entry_limit
+            and len(body.encode()) + 4 <= _TELEGRAM_HTML_LIMIT
+        ):
+            body = "• " + body
+            size += 2
+        if (code := code_blocks.get(version)) and len(code) <= 1000:
+            code_size = _units(code) + 2
+            body_with_code = body + f"\n\n<pre>{escape(code, quote=False)}</pre>"
+            if (
+                size + code_size <= entry_limit
+                and len(body_with_code.encode()) <= _TELEGRAM_HTML_LIMIT
+            ):
+                body = body_with_code
+                size += code_size
+        body_bytes = len(body.encode())
+        if html and (
+            updates[-1] in album_versions
+            or version in album_versions
+            or units + 2 + size > max_units
+            or html_bytes + 2 + body_bytes > _TELEGRAM_HTML_LIMIT
+        ):
+            yield part()
+            html.clear()
+            updates.clear()
+            topics.clear()
+            units = html_bytes = 0
+        separator = 2 if html else 0
+        units += size + separator
+        html_bytes += body_bytes + separator
+        html.append(body)
+        topics[entry.topic] = None
+        updates.append(version)
+    if html:
+        yield part()
 
 
 def _render_entry(entry: DigestEntry, max_units: int) -> tuple[str, int]:

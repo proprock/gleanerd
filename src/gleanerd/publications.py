@@ -3,6 +3,13 @@ from datetime import datetime
 
 
 @dataclass(frozen=True)
+class AlbumMember:
+    group_id: int
+    peer_id: int
+    blocked_reason: str | None = None
+
+
+@dataclass(frozen=True)
 class Publication:
     source_id: str
     native_id: str
@@ -13,3 +20,5 @@ class Publication:
     language: str | None = None
     forward_reference: str | None = None
     source_updated_at: datetime | None = None
+    album: AlbumMember | None = None
+    has_media: bool | None = None
