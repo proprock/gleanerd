@@ -1,0 +1,145 @@
+"""Collect owner reactions on messages with a known article version."""
+
+import json
+from collections.abc import Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from sqlite3 import Connection
+from typing import Protocol, runtime_checkable
+
+from gleanerd.config import ConfigError, Destination
+from gleanerd.export.telegram import (
+    BotAuthenticationError,
+    RejectDelivery,
+    RetryDelivery,
+    StoryVersion,
+    UncertainDelivery,
+)
+from gleanerd.storage import write_transaction
+
+
+@runtime_checkable
+class ReactionReader(Protocol):
+    def read_reactions(
+        self, destination: Destination, message_ids: tuple[int, ...], /
+    ) -> dict[int, tuple[str, ...] | None]: ...
+
+
+@dataclass(frozen=True)
+class ReactionSync:
+    checked: int = 0
+    changed: int = 0
+    failed_channels: int = 0
+
+
+def register_reaction_target(
+    db: Connection,
+    destination: Destination,
+    ids: Sequence[int],
+    versions: Sequence[StoryVersion],
+    *,
+    is_test: bool = False,
+) -> None:
+    if len(versions) != 1:
+        return
+    ((story, number),) = versions
+    db.executemany(
+        """
+        INSERT INTO telegram_reaction_targets
+            (destination, message_id, story_id, number, is_test)
+        VALUES (?, ?, ?, ?, ?) ON CONFLICT (destination, message_id) DO NOTHING
+        """,
+        ((str(destination), mid, story, number, is_test) for mid in ids),
+    )
+
+
+def retire_test_reaction_targets(
+    db: Connection, destination: int, ids: Sequence[int]
+) -> None:
+    db.executemany(
+        """
+        UPDATE telegram_reaction_targets SET active = 0
+        WHERE destination = ? AND message_id = ? AND is_test = 1
+        """,
+        ((str(destination), mid) for mid in ids),
+    )
+
+
+def has_reaction_targets(db: Connection, destinations: Sequence[Destination]) -> bool:
+    return any(
+        db.execute(
+            "SELECT 1 FROM telegram_reaction_targets WHERE destination = ? AND active = 1 LIMIT 1",
+            (str(destination),),
+        ).fetchone()
+        for destination in destinations
+    )
+
+
+def sync_reactions(
+    db: Connection,
+    destinations: Sequence[Destination],
+    reader: ReactionReader,
+    *,
+    now: datetime,
+) -> ReactionSync:
+    checked = changed = failures = 0
+    timestamp = now.astimezone(UTC).isoformat()
+    for destination in dict.fromkeys(destinations):
+        key = str(destination)
+        ids = tuple(
+            row[0]
+            for row in db.execute(
+                """
+                SELECT message_id FROM telegram_reaction_targets
+                WHERE destination = ? AND active = 1
+                ORDER BY checked_at, message_id LIMIT 100
+                """,
+                (key,),
+            )
+        )
+        if not ids:
+            continue
+        try:
+            readings = reader.read_reactions(destination, ids)
+        except (
+            ConfigError,
+            BotAuthenticationError,
+            RejectDelivery,
+            RetryDelivery,
+            UncertainDelivery,
+        ):
+            failures += 1
+            continue
+        with write_transaction(db):
+            for mid in ids:
+                db.execute(
+                    """
+                    UPDATE telegram_reaction_targets SET checked_at = ?
+                    WHERE destination = ? AND message_id = ? AND active = 1
+                    """,
+                    (timestamp, key, mid),
+                )
+                values = readings.get(mid)
+                if values is None:
+                    continue
+                checked += 1
+                new = json.dumps(sorted(set(values)), ensure_ascii=False)
+                previous = db.execute(
+                    """
+                    SELECT reactions FROM telegram_reaction_observations
+                    WHERE destination = ? AND message_id = ? ORDER BY id DESC LIMIT 1
+                    """,
+                    (key, mid),
+                ).fetchone()
+                if new == (previous[0] if previous else "[]"):
+                    continue
+                db.execute(
+                    """
+                    INSERT INTO telegram_reaction_observations
+                        (destination, message_id, observed_at, reactions)
+                    VALUES (?, ?, ?, ?)
+                    """,
+                    (key, mid, timestamp, new),
+                )
+                changed += 1
+    return ReactionSync(checked, changed, failures)

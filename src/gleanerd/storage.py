@@ -96,6 +96,29 @@ CREATE TABLE IF NOT EXISTS telegram_test_parts (
     message_ids TEXT
 )
 """
+_TELEGRAM_REACTION_TARGETS = """
+CREATE TABLE IF NOT EXISTS telegram_reaction_targets (
+    destination TEXT NOT NULL,
+    message_id INTEGER NOT NULL,
+    story_id TEXT NOT NULL,
+    number INTEGER NOT NULL,
+    is_test INTEGER NOT NULL CHECK (is_test IN (0, 1)),
+    active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
+    checked_at TEXT,
+    PRIMARY KEY (destination, message_id),
+    FOREIGN KEY (story_id, number) REFERENCES story_updates (story_id, number)
+)
+"""
+_TELEGRAM_REACTION_OBSERVATIONS = """
+CREATE TABLE IF NOT EXISTS telegram_reaction_observations (
+    id INTEGER PRIMARY KEY,
+    destination TEXT NOT NULL,
+    message_id INTEGER NOT NULL,
+    observed_at TEXT NOT NULL,
+    reactions TEXT NOT NULL,
+    FOREIGN KEY (destination, message_id) REFERENCES telegram_reaction_targets
+)
+"""
 _PUBLICATION_CRITERIA = """
 CREATE TABLE IF NOT EXISTS publication_criteria (
     publication_id INTEGER PRIMARY KEY REFERENCES publications(id) ON DELETE CASCADE,
@@ -541,7 +564,7 @@ def open_database(path: Path) -> sqlite3.Connection:
         if version == 0:
             db.executescript(_SCHEMA)
             version = 12
-        if 1 <= version <= 19:
+        if 1 <= version <= 20:
             with write_transaction(db):
                 current = db.execute("PRAGMA user_version").fetchone()[0]
                 if current == 1:
@@ -623,8 +646,26 @@ def open_database(path: Path) -> sqlite3.Connection:
                         ALTER TABLE telegram_test_parts ADD COLUMN transport
                         TEXT NOT NULL DEFAULT 'bot' CHECK (transport IN ('bot', 'mtproto'))
                     """)
-                    db.execute("PRAGMA user_version = 20")
-        elif version != 20:
+                if current <= 20:
+                    db.execute(_TELEGRAM_REACTION_TARGETS)
+                    db.execute(_TELEGRAM_REACTION_OBSERVATIONS)
+                    db.execute("""
+                        CREATE INDEX IF NOT EXISTS telegram_reaction_latest
+                        ON telegram_reaction_observations (destination, message_id, id DESC)
+                    """)
+                    db.execute("""
+                        INSERT OR IGNORE INTO telegram_reaction_targets
+                            (destination, message_id, story_id, number, is_test)
+                        SELECT d.destination, d.message_id, u.story_id, u.number, 0
+                        FROM deliveries d
+                        LEFT JOIN delivery_albums a USING (destination, delivery_key)
+                        JOIN delivery_updates u ON d.destination = u.destination
+                            AND coalesce(a.parent_key, d.delivery_key) = u.delivery_key
+                        WHERE d.status = 'sent' AND d.message_id > 0
+                        GROUP BY d.destination, d.message_id HAVING count(*) = 1
+                    """)
+                    db.execute("PRAGMA user_version = 21")
+        elif version != 21:
             raise sqlite3.DatabaseError(
                 f"Unsupported database schema version {version}. "
                 "Use a compatible version of gleanerd."

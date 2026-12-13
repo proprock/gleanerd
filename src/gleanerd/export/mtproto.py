@@ -16,6 +16,8 @@ from telethon.tl.types import (
     MessageEntityPre,
     MessageMediaDocument,
     MessageMediaPhoto,
+    ReactionCustomEmoji,
+    ReactionEmoji,
 )
 
 from gleanerd.config import ConfigError, Destination
@@ -53,6 +55,27 @@ class MtprotoSender:
         if message_id is None:
             raise UncertainDelivery("Telegram did not confirm the MTProto message ID.")
         return message_id
+
+    def read_reactions(
+        self, destination: Destination, message_ids: tuple[int, ...], /
+    ) -> dict[int, tuple[str, ...] | None]:
+        """Read the session owner's reactions to existing channel messages."""
+        if not message_ids:
+            return {}
+        channel = self._destination(destination)
+        fetched = self._call(
+            self._client.get_messages(channel, ids=list(message_ids)), reading=True
+        )
+        if not isinstance(fetched, list):
+            raise RetryDelivery(
+                "Telegram did not confirm the requested output messages."
+            )
+        requested = set(message_ids)
+        return {
+            message.id: _own_reactions(message)
+            for message in fetched
+            if isinstance(message, Message) and message.id in requested
+        }
 
     def copy_album(
         self,
@@ -250,6 +273,26 @@ class MtprotoSender:
                     "Telegram MTProto could not read the channel."
                 ) from None
         raise UncertainDelivery("Telegram did not confirm the MTProto operation.")
+
+
+def _own_reactions(message: Message) -> tuple[str, ...] | None:
+    reactions = message.reactions
+    if reactions is None:
+        return ()
+    if reactions.min or reactions.reactions_as_tags:
+        return None
+    chosen = set()
+    for result in reactions.results:
+        if result.chosen_order is None:
+            continue
+        reaction = result.reaction
+        if isinstance(reaction, ReactionEmoji):
+            chosen.add(reaction.emoticon)
+        elif isinstance(reaction, ReactionCustomEmoji):
+            chosen.add(f"custom:{reaction.document_id}")
+        else:
+            return None
+    return tuple(sorted(chosen))
 
 
 def _positive_message_id(message: object) -> int | None:

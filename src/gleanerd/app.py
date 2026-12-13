@@ -44,9 +44,11 @@ from gleanerd.export.mtproto import open_mtproto_sender
 from gleanerd.export.telegram import (
     BotAuthenticationError,
     DigestPart,
+    RejectDelivery,
     RetryDelivery,
     Sender,
     StoryVersion,
+    UncertainDelivery,
     render_topic_parts,
 )
 from gleanerd.export.test_run import (
@@ -62,6 +64,13 @@ from gleanerd.model import configured_model
 from gleanerd.preferences import select_stories, selection_profile_key
 from gleanerd.processing.pipeline import process_batch
 from gleanerd.processing.repeats import group_exact_copies
+from gleanerd.reactions import (
+    ReactionReader,
+    ReactionSync,
+    has_reaction_targets,
+    retire_test_reaction_targets,
+    sync_reactions,
+)
 from gleanerd.sources.rss import cached_publications, open_feed_cache, refresh_feed
 from gleanerd.sources.telegram import (
     TelegramSourceError,
@@ -92,6 +101,7 @@ from gleanerd.storage import (
     story_publications,
     telegram_channel_titles,
     telegram_story_message,
+    write_transaction,
 )
 
 _RETRY_DELAY = timedelta(minutes=5)
@@ -530,7 +540,14 @@ def undo_test_digest(
         ExitStack() as stack,
     ):
         if confirmed_removed:
-            db.execute("DELETE FROM telegram_test_parts")
+            with write_transaction(db):
+                for row in db.execute(
+                    "SELECT destination, message_ids FROM telegram_test_parts WHERE message_ids IS NOT NULL"
+                ):
+                    retire_test_reaction_targets(
+                        db, row["destination"], json.loads(row["message_ids"])
+                    )
+                db.execute("DELETE FROM telegram_test_parts")
             return 0
         transport = test_run_transport(db)
         if transport is None:
@@ -565,6 +582,23 @@ def export_due_digest(
     return _run_export(config, data_dir, clock, sender, scheduled=True)
 
 
+def collect_telegram_reactions(
+    config: Config,
+    *,
+    data_dir: Path = Path(".local"),
+    clock: Callable[[], datetime] = _utc_now,
+) -> ReactionSync:
+    database = data_dir / "gleanerd.sqlite3"
+    if not database.exists():
+        return ReactionSync()
+    destinations = tuple(config.destinations.values())
+    with export_lock(data_dir), closing(open_database(database)) as db:
+        if not has_reaction_targets(db, destinations):
+            return ReactionSync()
+        with open_mtproto_sender(data_dir, destinations) as reader:
+            return sync_reactions(db, destinations, reader, now=clock())
+
+
 def _run_export(
     config: Config,
     data_dir: Path,
@@ -590,6 +624,10 @@ def _run_export(
             else None
         )
         stage = not scheduled or (slot is not None and not edition_exists(db, slot))
+        destinations = tuple(config.destinations.values())
+        poll = (stage or ready_to_send(db, now)) and has_reaction_targets(
+            db, destinations
+        )
         if (
             sender is None
             and config.telegram_transport == "mtproto"
@@ -607,9 +645,37 @@ def _run_export(
                 )
             )
         ):
-            sender = stack.enter_context(
-                open_mtproto_sender(data_dir, tuple(config.destinations.values()))
-            )
+            sender = stack.enter_context(open_mtproto_sender(data_dir, destinations))
+        if poll and config.telegram_transport == "mtproto":
+            try:
+                if sender is None:
+                    sender = stack.enter_context(
+                        open_mtproto_sender(data_dir, destinations)
+                    )
+                if isinstance(sender, ReactionReader):
+                    result = sync_reactions(db, destinations, sender, now=now)
+                    count(
+                        "telegram_reactions",
+                        checked=result.checked,
+                        changed=result.changed,
+                        failed_channels=result.failed_channels,
+                    )
+                    if result.failed_channels:
+                        print(
+                            "Telegram reaction read failed for an output channel. It will be retried.",
+                            file=sys.stderr,
+                        )
+            except (
+                ConfigError,
+                RejectDelivery,
+                RetryDelivery,
+                UncertainDelivery,
+                BotAuthenticationError,
+            ):
+                print(
+                    "Telegram reaction sync could not open the reader session. It will be retried.",
+                    file=sys.stderr,
+                )
         if stage:
             with measure("digest_preparation"):
                 parts = _pending_parts(
@@ -779,6 +845,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="Print Telegram destinations and rendered digest parts.",
     )
     mode.add_argument(
+        "--sync-reactions",
+        action="store_true",
+        help="Read and save owner reactions without publishing any messages.",
+    )
+    mode.add_argument(
         "--send-digest",
         action="store_true",
         help="Send selected entries to configured Telegram channels.",
@@ -884,6 +955,12 @@ def main(argv: Sequence[str] | None = None) -> int:
                         history=args.history,
                     )
             return 0
+        if args.sync_reactions:
+            reactions = collect_telegram_reactions(config)
+            print(
+                f"Telegram reactions checked: {reactions.checked}. Changes: {reactions.changed}. Failed channels: {reactions.failed_channels}."
+            )
+            return int(bool(reactions.failed_channels))
         if not args.listen_telegram:
             config = apply_folder_sources(config, Path(".local"))
         if args.feedback_stories is not None or args.feedback or args.suggest_profile:

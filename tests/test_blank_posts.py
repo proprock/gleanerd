@@ -170,7 +170,7 @@ def test_schema_11_migration_preserves_blank_history_and_pending_work(
         db.execute("ALTER TABLE publications DROP COLUMN skip_reason")
         db.execute("PRAGMA user_version=11")
     with closing(open_database(database)) as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 20
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 21
         assert (
             db.execute(
                 "SELECT skip_reason FROM publications WHERE native_id='1'"

@@ -309,6 +309,27 @@ Migration captures the available state as `snapshot` at upgrade time.
 Subsequent commits are marked `live`. Older overwritten decisions cannot
 be reconstructed. See [the decision journal](docs/CODEBASE.md#decision-journal).
 
+### Collect Telegram reactions
+
+MTProto export checks the configured output channels before publishing.
+The reader session records its own emoji reactions on messages linked to a
+single news version. Each check reads up to 100 tracked messages per channel,
+starting with those checked least recently. It stores observed changes,
+including removals, and retains earlier observations. A failed check is
+retried on a later pass. A reaction added and removed between checks may not
+be observed.
+
+To collect reactions without publishing, run the following command. The reader
+session must have access to the channel, including when a bot sent the news.
+
+```sh
+uv run --locked gleanerd --config .local/config.toml --sync-reactions
+```
+
+Messages grouping several news versions do not provide an article-level
+signal. Test messages are labeled separately. Reaction history does not
+change selection or override manual feedback.
+
 ### Review stories and give feedback
 
 List recent stable story IDs, excerpts and any saved judgments. The optional
@@ -345,7 +366,7 @@ uv run --locked pytest
 
 ### Processing options and upgrades
 
-The local database upgrades to schema 20 on open. Back up the application
+The local database upgrades to schema 21 on open. Back up the application
 database before upgrading and restart both listener and cycle on the same
 checkout. Earlier versions cannot open the upgraded database. Blank posts
 stay stored for future captions and attribution. They skip text inference.

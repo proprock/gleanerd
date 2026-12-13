@@ -135,7 +135,7 @@ def test_upgrade_does_not_count_prior_outages_as_invalid_comparisons(queued):
     with closing(open_database(queued)) as db:
         (item,) = pending_publications(db, limit=1)
         assert comparison_failures(db, item) == 1
-        assert db.execute("pragma user_version").fetchone()[0] == 20
+        assert db.execute("pragma user_version").fetchone()[0] == 21
         assert not db.execute("pragma foreign_key_check").fetchall()
 
 

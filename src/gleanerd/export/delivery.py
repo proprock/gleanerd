@@ -17,6 +17,7 @@ from gleanerd.export.telegram import (
     StoryVersion,
     UncertainDelivery,
 )
+from gleanerd.reactions import register_reaction_target
 from gleanerd.storage import write_transaction
 
 
@@ -367,7 +368,7 @@ def dispatch_pending(
                 (str(part.destination), part.key),
             ).fetchone()
             if media is None:
-                message_id = sender.send(part.destination, part.html)
+                message_ids = (sender.send(part.destination, part.html),)
             elif media["parent_key"] == part.key:
                 source_ids = tuple(json.loads(media["message_ids"]))
                 ids, media_error = send_captioned_part(
@@ -381,7 +382,7 @@ def dispatch_pending(
                     raise UncertainDelivery(
                         "Telegram confirmed only part of the captioned media."
                     )
-                message_id = ids[0]
+                message_ids = ids
             else:
                 if media["status"] != "sent":
                     raise RejectDelivery(
@@ -392,7 +393,17 @@ def dispatch_pending(
                     raise RejectDelivery("The sender cannot copy Telegram albums.")
                 ids = tuple(json.loads(media["message_ids"]))
                 check_album_copyable(db, media["peer_id"], ids)
-                message_id = copy_album(part.destination, media["peer_id"], ids)
+                copy_album_messages = getattr(sender, "copy_album_messages", None)
+                if copy_album_messages is None:
+                    message_ids = (copy_album(part.destination, media["peer_id"], ids),)
+                else:
+                    message_ids = copy_album_messages(
+                        part.destination, media["peer_id"], ids
+                    )
+                    if len(message_ids) != len(ids):
+                        raise UncertainDelivery(
+                            "Telegram confirmed only part of the album."
+                        )
         except BotAuthenticationError as error:
             _finish(db, part, "pending", error=str(error))
             raise ConfigError(str(error)) from None
@@ -413,7 +424,7 @@ def dispatch_pending(
                 part,
                 "sent",
                 error=media_error,
-                message_id=message_id,
+                message_ids=message_ids,
                 shown_at=clock(),
             )
             sent += 1
@@ -428,7 +439,7 @@ def _finish(
     *,
     error: str | None = None,
     retry_at: datetime | None = None,
-    message_id: int | None = None,
+    message_ids: tuple[int, ...] = (),
     shown_at: datetime | None = None,
 ) -> None:
     with write_transaction(db):
@@ -441,12 +452,25 @@ def _finish(
                 status,
                 _timestamp(retry_at) if retry_at else None,
                 error,
-                message_id,
+                message_ids[0] if message_ids else None,
                 str(part.destination),
                 part.key,
             ),
         )
         if shown_at is not None:
+            versions = tuple(
+                (row[0], row[1])
+                for row in db.execute(
+                    """
+                    SELECT u.story_id, u.number FROM delivery_updates u
+                    WHERE u.destination = ? AND u.delivery_key = coalesce(
+                        (SELECT parent_key FROM delivery_albums WHERE destination = ? AND delivery_key = ?), ?
+                    )
+                    """,
+                    (str(part.destination), str(part.destination), part.key, part.key),
+                )
+            )
+            register_reaction_target(db, part.destination, message_ids, versions)
             db.execute(
                 """
                 UPDATE story_updates SET shown_at = ? WHERE shown_at IS NULL AND (story_id, number) IN (

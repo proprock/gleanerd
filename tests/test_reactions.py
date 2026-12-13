@@ -1,0 +1,185 @@
+import json
+from contextlib import closing
+from datetime import UTC, datetime, timedelta
+
+from gleanerd.config import load_config
+from gleanerd.export.delivery import dispatch_pending, stage_edition
+from gleanerd.export.telegram import DigestPart, RetryDelivery
+from gleanerd.publications import Publication
+from gleanerd.storage import (
+    Source,
+    Story,
+    open_database,
+    pending_publications,
+    save_processing_result,
+    save_publication,
+    save_source,
+)
+
+NOW = datetime(2026, 12, 13, tzinfo=UTC)
+DESTINATION = -1001234567890
+
+
+def story(db, name):
+    save_source(db, Source("news", "rss", "https://example.test/"))
+    save_publication(db, Publication("news", name, name, NOW))
+    (pending,) = pending_publications(db, limit=1)
+    save_processing_result(
+        db,
+        pending,
+        Story(name, name, "tech", 1, 1),
+        contribution="original",
+        record_update=True,
+    )
+    return (name, 1)
+
+
+class Sender:
+    def send(self, destination, html):
+        return 31
+
+    def send_captioned_media(self, destination, peer, ids, html):
+        return (31, 32)
+
+
+def test_confirmed_album_reaction_is_linked_and_changes_are_recorded(tmp_path):
+    from gleanerd.reactions import sync_reactions
+
+    class Reader:
+        def __init__(self):
+            self.reactions: dict[int, tuple[str, ...] | None] = {31: (), 32: ("👍",)}
+
+        def read_reactions(self, destination, ids):
+            assert destination == DESTINATION
+            assert ids == (31, 32)
+            return self.reactions
+
+    with closing(open_database(tmp_path / "test.sqlite3")) as db:
+        version = story(db, "first")
+        part = DigestPart(
+            "tech", DESTINATION, "News", 4, (version,), (DESTINATION, (11, 12))
+        )
+        assert stage_edition(db, "edition", [part], now=NOW)
+        assert dispatch_pending(db, Sender(), clock=lambda: NOW).sent == 1
+        reader = Reader()
+        assert sync_reactions(db, (DESTINATION,), reader, now=NOW).changed == 1
+        assert (
+            sync_reactions(
+                db, (DESTINATION,), reader, now=NOW + timedelta(minutes=5)
+            ).changed
+            == 0
+        )
+        reader.reactions = {31: (), 32: None}
+        assert (
+            sync_reactions(
+                db, (DESTINATION,), reader, now=NOW + timedelta(minutes=10)
+            ).changed
+            == 0
+        )
+        reader.reactions = {31: (), 32: ()}
+        assert (
+            sync_reactions(
+                db, (DESTINATION,), reader, now=NOW + timedelta(minutes=15)
+            ).changed
+            == 1
+        )
+        rows = db.execute("""
+            SELECT t.story_id, t.number, r.message_id, r.reactions
+            FROM telegram_reaction_observations r JOIN telegram_reaction_targets t USING (destination, message_id)
+            ORDER BY r.id
+            """).fetchall()
+        assert [(row[0], row[1], row[2], json.loads(row[3])) for row in rows] == [
+            ("first", 1, 32, ["👍"]),
+            ("first", 1, 32, []),
+        ]
+
+
+def test_shared_message_has_no_article_reaction_target(tmp_path):
+    with closing(open_database(tmp_path / "test.sqlite3")) as db:
+        versions = (story(db, "first"), story(db, "second"))
+        part = DigestPart("tech", DESTINATION, "Grouped", 7, versions)
+        assert stage_edition(db, "edition", [part], now=NOW)
+        assert dispatch_pending(db, Sender(), clock=lambda: NOW).sent == 1
+        assert (
+            db.execute("SELECT count(*) FROM telegram_reaction_targets").fetchone()[0]
+            == 0
+        )
+
+
+def test_reader_failure_does_not_block_regular_export(tmp_path):
+    from gleanerd.app import export_digest
+
+    class Reader(Sender):
+        calls = 0
+
+        def read_reactions(self, destination, ids):
+            self.calls += 1
+            raise RetryDelivery("fixture")
+
+        def send(self, destination, html):
+            return 32
+
+    config_path = tmp_path / "config.toml"
+    config_path.write_text(
+        f'[topics.tech]\n[export.telegram]\ntransport="mtproto"\n[export.telegram.channels]\ntech={DESTINATION}\n'
+    )
+    config = load_config(config_path)
+    with closing(open_database(tmp_path / "gleanerd.sqlite3")) as db:
+        first = DigestPart("tech", DESTINATION, "First", 5, (story(db, "first"),))
+        assert stage_edition(db, "first", [first], now=NOW)
+        assert dispatch_pending(db, Sender(), clock=lambda: NOW).sent == 1
+        second = DigestPart("tech", DESTINATION, "Second", 6, (story(db, "second"),))
+        assert stage_edition(db, "second", [second], now=NOW)
+    reader = Reader()
+    assert (
+        export_digest(config, data_dir=tmp_path, sender=reader, clock=lambda: NOW).sent
+        == 1
+    )
+    assert reader.calls == 1
+
+
+def test_upgrade_backfills_a_confirmed_article(tmp_path):
+    path = tmp_path / "v20.sqlite3"
+    with closing(open_database(path)) as db:
+        part = DigestPart("tech", DESTINATION, "News", 4, (story(db, "first"),))
+        assert stage_edition(db, "edition", [part], now=NOW)
+        assert dispatch_pending(db, Sender(), clock=lambda: NOW).sent == 1
+        db.executescript("""
+            DROP TABLE telegram_reaction_observations;
+            DROP TABLE telegram_reaction_targets;
+            PRAGMA user_version = 20;
+        """)
+    with closing(open_database(path)) as db:
+        row = db.execute(
+            "SELECT destination, message_id, story_id, number FROM telegram_reaction_targets"
+        ).fetchone()
+        assert tuple(row) == (str(DESTINATION), 31, "first", 1)
+
+
+def test_undo_retires_test_target_and_keeps_reaction_history(tmp_path):
+    from gleanerd.export.test_run import send_test_parts, undo_test_parts
+    from gleanerd.reactions import sync_reactions
+
+    class TestSender(Sender):
+        def copy_album_messages(self, destination, peer, ids):
+            raise AssertionError("This fixture only sends text.")
+
+        def delete_messages(self, destination, ids):
+            assert (destination, ids) == (DESTINATION, (31,))
+
+        def read_reactions(self, destination, ids):
+            return {31: ("👍",)}
+
+    with closing(open_database(tmp_path / "test.sqlite3")) as db:
+        sender = TestSender()
+        part = DigestPart("tech", DESTINATION, "News", 4, (story(db, "first"),))
+        assert send_test_parts(db, sender, DESTINATION, [part]).sent == 1
+        assert sync_reactions(db, (DESTINATION,), sender, now=NOW).changed == 1
+        assert undo_test_parts(db, sender) == 1
+        assert sync_reactions(db, (DESTINATION,), sender, now=NOW).checked == 0
+        assert (
+            db.execute(
+                "SELECT count(*) FROM telegram_reaction_observations"
+            ).fetchone()[0]
+            == 1
+        )

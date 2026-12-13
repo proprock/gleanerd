@@ -19,6 +19,8 @@ from gleanerd.export.telegram import (
     Sender,
     UncertainDelivery,
 )
+from gleanerd.reactions import register_reaction_target, retire_test_reaction_targets
+from gleanerd.storage import write_transaction
 
 type TestRunTransport = Literal["bot", "mtproto"]
 
@@ -58,11 +60,13 @@ def send_test_parts(
     """Send one sample while holding the export lock, journaling each API call."""
     sent = uncertain = rejected = 0
     article_sent = False
+    versions = ()
     for number, part in enumerate(parts, 1):
         album = part.album
         captioned = album is not None and bool(part.updates)
         if album is None or captioned:
             article_sent = False
+            versions = part.updates
         elif not article_sent:
             rejected += 1
             continue
@@ -94,10 +98,12 @@ def send_test_parts(
             uncertain += 1
             break
         else:
-            db.execute(
-                "UPDATE telegram_test_parts SET message_ids=? WHERE part_number=?",
-                (json.dumps(ids), number),
-            )
+            with write_transaction(db):
+                db.execute(
+                    "UPDATE telegram_test_parts SET message_ids=? WHERE part_number=?",
+                    (json.dumps(ids), number),
+                )
+                register_reaction_target(db, destination, ids, versions, is_test=True)
             if media_error:
                 sent += 1
                 rejected += 1
@@ -129,9 +135,12 @@ def undo_test_parts(db: Connection, sender: TestRunSender) -> int:
                 f"Telegram test undo stopped. {error} Retry --undo-test-digest. "
                 "If you removed the remaining posts manually, use --confirm-test-removed."
             ) from None
-        db.execute(
-            "DELETE FROM telegram_test_parts WHERE part_number=?", (row["part_number"],)
-        )
+        with write_transaction(db):
+            retire_test_reaction_targets(db, row["destination"], ids)
+            db.execute(
+                "DELETE FROM telegram_test_parts WHERE part_number=?",
+                (row["part_number"],),
+            )
         deleted += len(ids)
     if db.execute("SELECT 1 FROM telegram_test_parts LIMIT 1").fetchone():
         raise ConfigError(

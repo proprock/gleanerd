@@ -390,6 +390,22 @@ contribution to agree. Ambiguity, edits, changed claims and free-form
 retellings use ordinary comparison. The `evidenced_repeat` stage records
 bypasses and fallbacks separately. See [cycle metrics](PILOT.md#inspect-processing-milestones).
 
+## Telegram reaction feedback
+
+Schema 21 maps a confirmed output channel and message ID to one story version
+in `telegram_reaction_targets`. Delivery confirms the mapping in the same
+transaction as the message ID. For albums, new deliveries can map each confirmed
+item. Migration can recover the single reported message ID from older regular
+deliveries. A message shared by several stories has no article mapping.
+
+`telegram_reaction_observations` records changes in sorted sets of emoji and
+custom emoji IDs chosen by the reader session. Empty sets after a nonempty
+observation record a removal. Incomplete or unavailable Telegram reads leave
+previous observations intact. The observation time is the time of the check.
+Test messages are flagged and their history survives undo. Legacy test messages
+need a separately verified mapping because the old journal stores only message
+IDs. Reaction data is independent of manual judgments and selection.
+
 ## Decision journal
 
 Schema 13 adds the SQLite view `current_decisions` and table `decision_log`.

@@ -209,7 +209,7 @@ def test_criteria_migration_keeps_pending_publications(downgrade_to_v12, databas
         evaluation = CriterionEvaluation("highlight", ("fixture",))
         save_criterion_evaluation(db, item, "versioned-rules", evaluation)
         assert read_criterion_evaluation(db, item, "versioned-rules") == evaluation
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 20
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 21
         assert db.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
 
 
@@ -238,7 +238,7 @@ def test_suppression_migration_keeps_cached_criteria(downgrade_to_v12, database_
         assert (
             db.execute("SELECT suppressed FROM publication_criteria").fetchone()[0] == 0
         )
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 20
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 21
 
 
 def test_v16_media_migration_keeps_unknown_and_does_not_requeue(database_path):
@@ -260,7 +260,7 @@ def test_v16_media_migration_keeps_unknown_and_does_not_requeue(database_path):
         db.execute("PRAGMA user_version=16")
 
     with closing(open_database(database_path)) as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 20
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 21
         assert get_publication(db, item.id) == item
         assert item.publication.has_media is None
         assert pending_publications(db, limit=1) == []
@@ -338,7 +338,7 @@ def test_v17_upgrade_adds_test_export_journal(database_path):
         db.execute("PRAGMA user_version=17")
 
     with closing(open_database(database_path)) as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 20
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 21
         assert db.execute("SELECT COUNT(*) FROM telegram_test_parts").fetchone()[0] == 0
         assert db.execute("SELECT text FROM publications").fetchone()[0] == (
             "A synthetic pilot article."
@@ -349,28 +349,24 @@ def test_v18_upgrade_keeps_channel_cursor_when_title_is_refreshed(tmp_path):
     from gleanerd.storage import Source, open_database, save_source
 
     path = tmp_path / "v18.sqlite3"
-    with closing(sqlite3.connect(path)) as db:
+    with closing(open_database(path)) as db:
         db.executescript("""
-            CREATE TABLE sources (
-                id TEXT PRIMARY KEY NOT NULL,
-                kind TEXT NOT NULL,
-                native_identity TEXT NOT NULL,
-                enabled INTEGER NOT NULL,
-                cursor TEXT,
-                last_successful_fetch TEXT,
-                UNIQUE (kind, native_identity)
-            );
-            INSERT INTO sources VALUES ('news', 'telegram', '1234', 1, '42', NULL);
+            DROP TABLE telegram_reaction_observations;
+            DROP TABLE telegram_reaction_targets;
+            DROP TABLE telegram_test_parts;
             CREATE TABLE telegram_test_parts (
                 part_number INTEGER PRIMARY KEY,
                 destination INTEGER NOT NULL,
                 message_ids TEXT
             );
+            ALTER TABLE sources DROP COLUMN title;
+            INSERT INTO sources (id, kind, native_identity, enabled, cursor)
+            VALUES ('news', 'telegram', '1234', 1, '42');
             PRAGMA user_version=18;
         """)
 
     with closing(open_database(path)) as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 20
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 21
         from gleanerd.storage import telegram_channel_titles
 
         assert telegram_channel_titles(db) == {}
@@ -390,8 +386,11 @@ def test_v19_upgrade_preserves_test_messages_and_assigns_bot_transport(tmp_path)
     from gleanerd.storage import open_database
 
     path = tmp_path / "v19.sqlite3"
-    with closing(sqlite3.connect(path)) as db:
+    with closing(open_database(path)) as db:
         db.executescript("""
+            DROP TABLE telegram_reaction_observations;
+            DROP TABLE telegram_reaction_targets;
+            DROP TABLE telegram_test_parts;
             CREATE TABLE telegram_test_parts (
                 part_number INTEGER PRIMARY KEY,
                 destination INTEGER NOT NULL,
@@ -402,7 +401,7 @@ def test_v19_upgrade_preserves_test_messages_and_assigns_bot_transport(tmp_path)
         """)
 
     with closing(open_database(path)) as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 20
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 21
         from gleanerd.export.test_run import test_run_transport
 
         assert test_run_transport(db) == "bot"
