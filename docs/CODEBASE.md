@@ -110,6 +110,10 @@ excerpt and previously shown facts. When the model proposes linking another
 publication to a story with several versions, a separate check compares
 only that publication and the authorized, nonblank first version. A negative
 decision starts a separate story.
+When a model labels a lower-ranked candidate as a repeat, the pipeline
+compares it once more on its own. An unrelated or uncertain confirmation
+keeps the incoming publication separate; a confirmed update or correction
+is retained as a new version. A timeout uses the ordinary retry policy.
 Identical bounded text for the same publication
 is sent once per candidate, with the current excerpt taking precedence.
 Different text from a prior revision and evidence from other publications

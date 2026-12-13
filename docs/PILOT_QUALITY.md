@@ -1594,3 +1594,12 @@ separated the collection and all three episodes; the guard did not fire on the
 five labeled positive pairs or 36 directional real-release controls. Corrections
 and model-classified updates retain their existing handling. Other L69 grouping
 errors remain open.
+
+A separate local probe approximately reconstructed the context of the course
+error. The model chose the second candidate as a repeat when shown two
+candidates, but called it unrelated when shown the selected candidate alone.
+The pipeline now confirms lower-ranked repeat matches individually; this
+replay left the courses separate. In a small owner-labeled control, the two
+distinct positive comparisons still matched when confirmed alone. The extra
+model call is limited to lower-ranked repeat matches, and its failure uses the
+existing comparison retry policy. This does not resolve the Nano Banana miss.

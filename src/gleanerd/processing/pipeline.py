@@ -9,6 +9,7 @@ from gleanerd.config import STORY_EXCERPT_LIMIT, Config, source_processing
 from gleanerd.metrics import count, detail, measure, observing_cycle, queue_details
 from gleanerd.model import (
     ModelClient,
+    ModelDecision,
     ModelError,
     ModelInputError,
     ModelResponseError,
@@ -380,6 +381,30 @@ def _process_publication(
                 decision = compare_publication(
                     db, config, client, item, now=now, candidates=permitted
                 )
+                if (
+                    decision.label == "repeat"
+                    and len(permitted) > 1
+                    and decision.story_id != permitted[0].story.id
+                ):
+                    chosen = next(
+                        candidate
+                        for candidate in permitted[1:]
+                        if candidate.story.id == decision.story_id
+                    )
+                    detail("grouping", lower_rank_confirmations=1)
+                    record_grouping(
+                        "lower_rank_confirmation",
+                        publication_id=item.id,
+                        story_id=chosen.story.id,
+                    )
+                    confirmation = compare_publication(
+                        db, config, client, item, now=now, candidates=[chosen]
+                    )
+                    if confirmation.story_id == chosen.story.id:
+                        decision = confirmation
+                    else:
+                        detail("grouping", lower_rank_rejections=1)
+                        decision = ModelDecision("uncertain", None, (item.id,))
         except ModelError as error:
             record_grouping(
                 "model_error", publication_id=item.id, error=type(error).__name__
