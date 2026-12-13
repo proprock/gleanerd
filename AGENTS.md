@@ -11,3 +11,9 @@
 - Keep credentials, Telethon sessions, private subscriptions, real message archives and local databases out of git and logs.
 - Use synthetic or permitted fixtures for tests. Routine tests must work offline without sending Telegram messages or requiring a running model.
 - Document changed contracts, operating assumptions and task status alongside the change. Keep operational complexity proportionate to a pet project.
+
+## Stage branches and task commits
+
+- Before the first edit for a new implementation stage, verify the current branch and the last three commits of the active development branch. Create a dedicated branch for the stage from that development branch. Use a separate worktree if the current checkout contains unfinished work or serves the live pilot.
+- At each task boundary, run the acceptance checks, review the staged diff and make a local commit on the stage branch. Only report a task as complete after verifying the commit with `git log -1` and checking `git status --short` for remaining task changes. Move the task to `DONE.md` in that commit.
+- If a task is interrupted or cannot pass its acceptance checks, keep it open and record the branch, remaining changes and blocker in the handoff. Before starting another task in that checkout, isolate the unfinished work in a local WIP commit or a separate worktree.
