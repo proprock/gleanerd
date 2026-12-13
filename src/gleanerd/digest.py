@@ -270,7 +270,9 @@ def _links(
     titles: dict[str, str],
 ) -> tuple[SourceLink, ...]:
     sources = [(representative, update.contribution)]
-    sources.extend(story_publications(db, update.story_id))
+    sources.extend(
+        story_publications(db, update.story_id, through_update=update.number)
+    )
     original = _telegram_original(db, sources, titles) if update.number == 1 else None
     sources.extend(
         (item, "forward") for item in uncaptioned_forwards(db, representative)

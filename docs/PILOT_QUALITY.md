@@ -1503,3 +1503,31 @@ and an endpoint stub that fails on any request yielded two rejections and
 zero model calls. This small check does not measure precision on unseen ads.
 The setting was enabled on 29 sources. No selection backlog was created.
 The historical accepted update retains its previous export eligibility.
+## L68 Telegram source-link review
+
+The frozen pilot export has 15 scored versions, 335 unrelated secondary
+links and five correct secondary links. The excluded release-notice example
+and three unspecified links are outside the score. All 335 unrelated
+publications were members of the displayed story. Of those, 100 first
+contributed to a later version than the one being rendered. A read-only
+rerender of the same versions reduced unrelated links from 335 to 235,
+retaining all five correct secondary links and all 15 primary links.
+The rerender measured version scope using the recorded story memberships.
+
+A targeted comparison replay restored the recorded story histories immediately
+before seven labeled unrelated publications from four reviewed stories,
+including the wrong-month report. The baseline linked five of the seven.
+The first-report identity check kept all seven separate. In a separate
+control run, Unreal Engine 5.9 and Astra 6.3 each formed one version-one
+story with all three and six expected links, respectively.
+The identity check also accepted all five labeled correct secondary
+links, including the two new-fact links in the competing-model case.
+
+Run the real-data check from the checkout with
+`uv run --locked python scripts/evaluate-l68.py --data PATH --config CONFIG`.
+Use `--cases 7 9 14` for the competing-model, linked-source and wrong-month
+checks, or `--historical-db DATABASE` for a read-only rerender of the frozen
+versions. The processing replay uses the configured local model, the stored
+current revisions and temporary SQLite databases. With selection criteria
+disabled, the report measures grouping and link rendering. The private
+originals and labels are required inputs.

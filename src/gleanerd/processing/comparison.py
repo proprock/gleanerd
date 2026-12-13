@@ -15,6 +15,7 @@ from gleanerd.processing.candidates import StoryCandidate, find_candidates
 from gleanerd.storage import (
     PendingPublication,
     comparison_failures,
+    first_story_update,
     latest_story_update,
     shown_story_updates,
 )
@@ -44,12 +45,23 @@ def compare_publication(
     sources = {}
     shown = {}
     current = {}
+    first_reports = {}
     for candidate in candidates:
         source = model_source(config, candidate.supporting_publication)
         if not client.allows(source.permission):
             continue
         key = candidate.story.id
         sources[key] = source
+        if (
+            candidate.story.update_number > 1
+            and (first := first_story_update(db, key))
+            and first.excerpt.strip()
+        ):
+            permission = source_processing(config, first.source_id)
+            if client.allows(permission):
+                first_reports[key] = ModelSource(
+                    first.publication_id, first.excerpt, permission
+                )
         if latest := latest_story_update(db, key):
             latest_source = ModelSource(
                 latest.publication_id,
@@ -88,5 +100,6 @@ def compare_publication(
         sources,
         shown=shown,
         current=current,
+        first_reports=first_reports,
         publication_aliases=comparison_failures(db, item) > 0,
     )

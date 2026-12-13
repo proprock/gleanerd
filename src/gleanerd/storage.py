@@ -494,12 +494,17 @@ def story_publications(
     *,
     processed_only: bool = False,
     unshown_only: bool = False,
+    through_update: int | None = None,
 ) -> Iterator[tuple[PendingPublication, str]]:
     rows = db.execute(
         """
         SELECT publications.*, story_sources.contribution FROM publications
         JOIN story_sources ON story_sources.publication_id = publications.id
         WHERE story_id = ? AND (NOT ? OR processing_state = 'processed')
+          AND (? IS NULL OR coalesce((
+              SELECT min(u.number) FROM story_updates u
+              WHERE u.story_id=story_sources.story_id AND u.publication_id=publications.id
+          ), 0) <= ?)
           AND (NOT ? OR NOT EXISTS (
               SELECT 1 FROM story_updates u WHERE u.story_id=story_sources.story_id
                 AND u.shown_at IS NOT NULL AND (u.publication_id=publications.id
@@ -507,7 +512,7 @@ def story_publications(
           ))
         ORDER BY publications.id
         """,
-        (story_id, processed_only, unshown_only),
+        (story_id, processed_only, through_update, through_update, unshown_only),
     )
     for row in rows:
         yield (
@@ -539,6 +544,20 @@ def latest_story_update(db: sqlite3.Connection, story_id: str) -> StoryUpdate | 
         FROM story_updates JOIN publications ON publications.id = publication_id
         WHERE story_id = ? ORDER BY number DESC LIMIT 1
         """,
+            (story_id,),
+        )
+    )
+    return updates[0] if updates else None
+
+
+def first_story_update(db: sqlite3.Connection, story_id: str) -> StoryUpdate | None:
+    updates = _story_updates(
+        db.execute(
+            """
+            SELECT story_updates.*, publications.source_id
+            FROM story_updates JOIN publications ON publications.id = publication_id
+            WHERE story_id = ? AND number = 1
+            """,
             (story_id,),
         )
     )

@@ -39,21 +39,26 @@ class _ComparisonEndpoint:
         self.decision = decision
         self.comparisons = []
         self.candidates = []
+        self.identity_checks = []
 
     def open(self, request, *, timeout):
         data = json.loads(json.loads(request.data)["messages"][1]["content"])
-        incoming = data["incoming"]
-        (candidate,) = data["candidates"]
-        self.comparisons.append(incoming["text"])
-        self.candidates.append(candidate)
-        result = {
-            "decision": self.decision,
-            "story_id": candidate["story_id"],
-            "publication_ids": [
-                incoming["publication_id"],
-                candidate["publication_id"],
-            ],
-        }
+        if "first" in data:
+            self.identity_checks.append((data["first"], data["second"]))
+            result = {"same_event": True}
+        else:
+            incoming = data["incoming"]
+            (candidate,) = data["candidates"]
+            self.comparisons.append(incoming["text"])
+            self.candidates.append(candidate)
+            result = {
+                "decision": self.decision,
+                "story_id": candidate["story_id"],
+                "publication_ids": [
+                    incoming["publication_id"],
+                    candidate["publication_id"],
+                ],
+            }
         return io.BytesIO(
             json.dumps(
                 {"choices": [{"message": {"content": json.dumps(result)}}]}
@@ -160,6 +165,7 @@ def test_reordered_old_fields_are_compared_after_a_story_correction(tmp_path):
     assert endpoint.comparisons == [corrected, retelling]
     assert endpoint.candidates[-1]["text"] == original
     assert endpoint.candidates[-1]["current"]["text"] == corrected
+    assert endpoint.identity_checks == [(original, retelling)]
     assert stages["evidenced_repeat"].counts["fallback"] == 1
 
 

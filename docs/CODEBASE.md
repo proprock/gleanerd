@@ -92,8 +92,12 @@ without logging identifiers.
 Pending batches are assigned to stories when inference is enabled. Exact
 repeats attach their source without opening another story update. A material
 update or correction adds an eligible version with its contributing
-publication and a bounded excerpt. The model sees authorized current excerpts
-and previously shown facts. Identical bounded text for the same publication
+publication and a bounded excerpt. Comparison uses the authorized current
+excerpt and previously shown facts. When the model proposes linking another
+publication to a story with several versions, a separate check compares
+only that publication and the authorized, nonblank first version. A negative
+decision starts a separate story.
+Identical bounded text for the same publication
 is sent once per candidate, with the current excerpt taking precedence.
 Different text from a prior revision and evidence from other publications
 are retained. Uncertain decisions and distinct opinions become separate stories. Schema 14 tracks comparison failures and the last failure category for
@@ -337,7 +341,10 @@ local database before contacting Telegram. All entries use the requested
 configured test destination and the list order. It reads stored versions,
 including already delivered ones, and uses the ordinary reversible test journal.
 Debug rendering keeps one numbered source list and story/version per text
-message and separates debug drafts from ordinary ones.
+message and separates debug drafts from ordinary ones. Both ordinary and
+debug rendering include versioned source publications only from the selected
+version and earlier versions. Repeats and verified forwards can still supply
+links. Confirmed Telegram deliveries use the stored rendered contents.
 
 Schema 20 stores the transport with each test journal row. The undo command
 uses the recorded transport and destination even if the current transport
