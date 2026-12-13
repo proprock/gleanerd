@@ -45,6 +45,15 @@ and at least five shared words beyond the matched names. The check considers
 recent publications for the whole story, since a retelling can omit its ID.
 Retrieving a candidate leaves the publication pending.
 
+For private investigations, `scripts/evaluate-l68.py --diagnostics` adds
+grouping events to its JSON report. Events identify the retrieved candidates,
+the authorized shortlist, the model's parsed proposal and final decision,
+fast matches, failures and saved assignments. An additional read-only search
+reports up to five candidates, without changing the configured shortlist.
+The events contain identifiers but no publication text or raw model response;
+the report is private and must stay outside version control. The trace is
+opt-in and does not change ordinary processing or persist automatically.
+
 Model requests use the configured Chat Completions endpoint. A model name is
 required to enable inference. The adapter sends one request at a time, with up
 to five comparison candidates and up to 3,000 characters per publication.

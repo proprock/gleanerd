@@ -16,6 +16,7 @@ from time import monotonic
 from gleanerd.config import Config, load_config
 from gleanerd.digest import describe_digest_entries
 from gleanerd.model import ModelClient, configured_model
+from gleanerd.processing.diagnostics import observe_grouping
 from gleanerd.processing.pipeline import process_batch
 from gleanerd.publications import Publication
 from gleanerd.sources.telegram_folders import apply_folder_sources
@@ -122,6 +123,7 @@ def _replay(
     sources: dict,
     *,
     label: str,
+    diagnostics: bool = False,
 ) -> dict:
     source_ids = {row["source_id"] for row in publications}
     if not source_ids <= sources.keys():
@@ -129,15 +131,24 @@ def _replay(
     for source_id in sorted(source_ids):
         save_source(db, sources[source_id])
     deferred = 0
+    trace = []
+
+    def run_batch(*, now, limit):
+        if not diagnostics:
+            return process_batch(db, config, model, now=now, limit=limit)
+        try:
+            with observe_grouping() as events:
+                return process_batch(db, config, model, now=now, limit=limit)
+        finally:
+            trace.extend(events)
+
     ordered = sorted(
         publications,
         key=lambda row: (datetime.fromisoformat(row["retrieved_at"]), row["id"]),
     )
     for index, row in enumerate(ordered, 1):
         _restore_publication(db, row)
-        result = process_batch(
-            db, config, model, now=datetime.fromisoformat(row["retrieved_at"]), limit=1
-        )
+        result = run_batch(now=datetime.fromisoformat(row["retrieved_at"]), limit=1)
         deferred += result.deferred
         if index % 20 == 0:
             print(
@@ -152,8 +163,8 @@ def _replay(
         ).fetchone()[0]
         if pending == 0:
             break
-        process_batch(db, config, model, now=now, limit=pending)
-    return {
+        run_batch(now=now, limit=pending)
+    result = {
         "originals": len(ordered),
         "deferred_on_initial_pass": deferred,
         "pending": db.execute(
@@ -170,6 +181,9 @@ def _replay(
             )
         ),
     }
+    if diagnostics:
+        result["diagnostics"] = trace
+    return result
 
 
 def _urls(db: Connection, config: Config, update: StoryUpdate) -> set[str]:
@@ -428,6 +442,11 @@ def main() -> None:
         "--cases", type=int, nargs="+", help="Only these numbered review cases"
     )
     parser.add_argument(
+        "--diagnostics",
+        action="store_true",
+        help="Include private grouping identifiers and decisions in the report",
+    )
+    parser.add_argument(
         "--frozen-only",
         action="store_true",
         help="Score frozen links without inference",
@@ -512,7 +531,13 @@ def main() -> None:
                 sources = {row["id"]: Source(**row) for row in data["sources"]}
                 with closing(open_database(location / "cases.sqlite3")) as db:
                     report["replay"] = _replay(
-                        db, config, model, publications, sources, label="Review cases"
+                        db,
+                        config,
+                        model,
+                        publications,
+                        sources,
+                        label="Review cases",
+                        diagnostics=args.diagnostics,
                     )
                     report["labels"] = _evaluate_cases(db, config, cases, originals)
                     report["archive"] = _check_archive(db, publications)
@@ -531,7 +556,13 @@ def main() -> None:
                     open_database(location / f"release-{index}.sqlite3")
                 ) as db:
                     result = _replay(
-                        db, config, model, publications, sources, label=case["id"]
+                        db,
+                        config,
+                        model,
+                        publications,
+                        sources,
+                        label=case["id"],
+                        diagnostics=args.diagnostics,
                     )
                     controls.append(
                         {

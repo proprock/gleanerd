@@ -25,6 +25,7 @@ from gleanerd.processing.comparison import (
     model_source,
 )
 from gleanerd.processing.criteria import erid_match, evaluate_criteria
+from gleanerd.processing.diagnostics import observing_grouping, record_grouping
 from gleanerd.processing.repeats import (
     comparison_key,
     distinct_numbered_subjects,
@@ -121,6 +122,9 @@ def process_batch(
                 )
                 if saved:
                     _count_exact_link("exact_copy_batch", copy)
+                    record_grouping(
+                        "exact_batch", publication_id=copy.id, story_id=story.id
+                    )
             if saved:
                 processed += 1
             else:
@@ -177,6 +181,9 @@ def _process_publication(
             )
         count("exact_copy_history", checked=1)
         if exact_story is not None:
+            record_grouping(
+                "exact_history", publication_id=item.id, story_id=exact_story.id
+            )
             decision = (
                 _observe_criteria(
                     db, config, client, [item, *copies], shared, comparing=False
@@ -212,6 +219,35 @@ def _process_publication(
     with measure("candidate_retrieval"):
         ranked = find_candidates(db, item.publication, now=now, settings=settings)
     candidates = ranked[:limit]
+    if observing_grouping() and settings.candidate_limit < 5:
+        diagnostic_ranked = find_candidates(
+            db, item.publication, now=now, settings=replace(settings, candidate_limit=5)
+        )
+        record_grouping(
+            "extended_candidates",
+            publication_id=item.id,
+            candidates=[
+                {
+                    "story_id": candidate.story.id,
+                    "publication_id": candidate.supporting_publication.id,
+                    "score": candidate.evidence.score,
+                }
+                for candidate in diagnostic_ranked
+            ],
+        )
+    record_grouping(
+        "candidates",
+        publication_id=item.id,
+        candidates=[
+            {
+                "story_id": candidate.story.id,
+                "publication_id": candidate.supporting_publication.id,
+                "score": candidate.evidence.score,
+            }
+            for candidate in ranked
+        ],
+        limit=limit,
+    )
     if outside := ranked[limit:]:
         detail(
             "grouping",
@@ -261,6 +297,13 @@ def _process_publication(
         )
     ]
     permitted = permitted[:limit]
+    record_grouping(
+        "submitted_candidates",
+        publication_id=item.id,
+        publication_ids=[
+            candidate.supporting_publication.id for candidate in permitted
+        ],
+    )
     comparing = bool(permitted) and client.allows(model_source(config, item).permission)
     detail(
         "grouping", **{f"authorized_{min(5, len(permitted)) if comparing else 0}": 1}
@@ -326,6 +369,9 @@ def _process_publication(
                 fast_match = _evidenced_repeat(db, config, client, item, permitted)
             count("evidenced_repeat", **{"bypassed" if fast_match else "fallback": 1})
     if fast_match:
+        record_grouping(
+            "evidenced_repeat", publication_id=item.id, story_id=fast_match.story.id
+        )
         existing_story = fast_match.story
         contribution = "repeat"
     elif comparing:
@@ -335,6 +381,9 @@ def _process_publication(
                     db, config, client, item, now=now, candidates=permitted
                 )
         except ModelError as error:
+            record_grouping(
+                "model_error", publication_id=item.id, error=type(error).__name__
+            )
             if observing_cycle():
                 kind = "retry" if is_retry(db, item.id) else "fresh"
                 detail(
@@ -414,6 +463,12 @@ def _process_publication(
         record_update=contribution != "repeat",
         expected_story_update=existing_story.update_number if existing_story else None,
     ):
+        record_grouping(
+            "assigned",
+            publication_id=item.id,
+            story_id=story.id,
+            contribution=contribution,
+        )
         if contribution in {
             "comparison_fallback",
             "denial_conflict",

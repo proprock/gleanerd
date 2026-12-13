@@ -19,6 +19,7 @@ from gleanerd.config import (
     ProcessingPermission,
 )
 from gleanerd.metrics import count, detail, measure, model_failure
+from gleanerd.processing.diagnostics import record_grouping
 
 MAX_CANDIDATES = 5
 SOURCE_TEXT_LIMIT = 3000
@@ -360,6 +361,7 @@ class ModelClient:
         ):
             raise ModelPolicyError("The configured model cannot process this source.")
         incoming_id = incoming.id
+        candidate_ids = [source.id for source in candidates.values()]
         ids: dict[int, int] = {}
         if self.settings.publication_aliases or publication_aliases:
             detail("model_comparison", alias_requests=1)
@@ -399,6 +401,15 @@ class ModelClient:
         if decision.story_id is not None:
             key = aliases[decision.story_id]
             decision = replace(decision, story_id=key)
+        record_grouping(
+            "model_proposal",
+            publication_id=incoming_id,
+            candidate_ids=candidate_ids,
+            label=decision.label,
+            story_id=decision.story_id,
+        )
+        if decision.story_id is not None:
+            key = decision.story_id
             if (first := first_reports.get(key)) and first.id != incoming_id:
                 detail("model_comparison", event_identity_checks=1)
                 result = self._complete(
@@ -420,6 +431,13 @@ class ModelClient:
                 if not result["same_event"]:
                     detail("model_comparison", event_identity_rejected=1)
                     decision = ModelDecision("uncertain", None, (incoming_id,))
+        record_grouping(
+            "model_decision",
+            publication_id=incoming_id,
+            candidate_ids=candidate_ids,
+            label=decision.label,
+            story_id=decision.story_id,
+        )
         detail("model_comparison", **{f"outcome_{decision.label}": 1})
         return decision
 
