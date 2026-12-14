@@ -64,14 +64,6 @@ class DigestEntry:
     source_id: str
     source_links: tuple[SourceLink, ...]
 
-    def render_text(self) -> str:
-        attribution = "\n".join(
-            f"{link.label} {link.url}" for link in self.source_links
-        )
-        return "\n\n".join(
-            part for part in (self.description, attribution or self.source_id) if part
-        )
-
 
 def build_digest_entries(
     db: Connection,

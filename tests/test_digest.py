@@ -113,7 +113,6 @@ def test_cross_language_digest_preserves_representative_and_correction_sources(
         (original,) = build_digest_entries(db, _CONFIG, client=client)
         assert original.description == _RUSSIAN
         assert original.language == "ru"
-        assert original.render_text().startswith(_RUSSIAN)
         assert [link.url for link in original.source_links] == [
             "https://ru.example.org/story",
             "https://en.example.org/story",
@@ -126,11 +125,11 @@ def test_cross_language_digest_preserves_representative_and_correction_sources(
         (correction,) = build_digest_entries(db, _CONFIG, client=client)
         assert correction.language == "en"
         assert correction.contribution == "correction"
-        assert correction.render_text().splitlines()[:3] == [
-            _CORRECTION,
-            "",
-            "fix https://fix.example.org/story",
-        ]
+        assert correction.description == _CORRECTION
+        assert (correction.source_links[0].label, correction.source_links[0].url) == (
+            "fix",
+            "https://fix.example.org/story",
+        )
 
 
 @pytest.mark.parametrize(
@@ -158,7 +157,10 @@ def test_invalid_summary_falls_back_to_attributed_source_excerpt(tmp_path, reply
         select_stories(db, config, client=client, limit=10)
 
         (entry,) = build_digest_entries(db, config, client=client)
-        assert entry.render_text() == f"{_RUSSIAN}\n\nru https://ru.example.org/story"
+        assert entry.description == _RUSSIAN
+        assert [(link.label, link.url) for link in entry.source_links] == [
+            ("ru", "https://ru.example.org/story")
+        ]
         assert entry.source_links[0].publication_id == 1
         assert len(endpoint.requests) == 1
 
