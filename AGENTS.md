@@ -12,6 +12,9 @@
 - Keep credentials, Telethon sessions, private subscriptions, real message archives and local databases out of git and logs.
 - Use synthetic or permitted fixtures for tests. Routine tests must work offline without sending Telegram messages or requiring a running model.
 - Document changed contracts, operating assumptions and task status alongside the change. Keep operational complexity proportionate to a pet project.
+- While the project is in active development, database and configuration backward compatibility is not required. Change the base schema directly; an older database is recreated, not migrated.
+- Prefer one implementation per purpose. Do not add a configuration option, heuristic or code path without evidence it is needed; remove experiments that did not pay off. Keep evaluation tooling as described in docs/EVALUATE.md.
+- News is published through the reader's MTProto session. The Telegram bot is reserved for service messages such as statistics and feedback commands.
 
 ## Owner-authorized Telegram tests
 
