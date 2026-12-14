@@ -181,7 +181,7 @@ def test_test_export_waits_for_repeated_pauses_and_resends_the_part(
         def send(self, destination, html):
             self.calls += 1
             if self.calls in (2, 3):
-                raise RetryDelivery("Wait.", retry_after=self.calls)
+                raise RetryDelivery("Wait.", retry_after=3600 * self.calls)
             return 40 + self.calls
 
         def delete_messages(self, destination, ids):
@@ -194,7 +194,7 @@ def test_test_export_waits_for_repeated_pauses_and_resends_the_part(
         ]
         sender = PausingSender()
         assert test_run.send_test_parts(db, sender, DESTINATION, parts).sent == 2
-        assert waits == [2, 3]
+        assert waits == [7200, 10800]
         assert [
             json.loads(row[0])
             for row in db.execute(

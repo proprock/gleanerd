@@ -20,10 +20,6 @@ from gleanerd.export.telegram import (
 from gleanerd.reactions import register_reaction_target, retire_test_reaction_targets
 from gleanerd.storage import write_transaction
 
-# A full test export can exceed Telegram's send rate. Wait for each requested
-# pause of up to this many seconds instead of abandoning the export.
-_MAX_PAUSE = 900
-
 
 class TestRunSender(Sender, Protocol):
     def delete_messages(
@@ -98,7 +94,8 @@ def _send_text(sender: TestRunSender, destination: int, html: str) -> int:
         try:
             return sender.send(destination, html)
         except RetryDelivery as error:
-            if not 0 < error.retry_after <= _MAX_PAUSE:
+            # FLOOD_WAIT_X asks for X seconds; no maximum is documented.
+            if error.retry_after <= 0:
                 raise
             print(
                 f"Telegram asked to pause for {error.retry_after} s; waiting.",
