@@ -273,9 +273,32 @@ def _pending_parts(
         config.announcement_mode or "lead",
         config.announcement_max_chars,
         "mtproto-caption" if config.telegram_transport == "mtproto" else "bot",
+        "sources-ordered-by-publication-time-v1",
     ]
     if config.telegram_debug:
-        draft_scope.append("debug-links")
+        review_entries = describe_digest_entries(db, config, updates, client=None)
+        draft_scope.append(
+            (
+                "debug-local-times-v1",
+                [
+                    (
+                        entry.story_id,
+                        entry.number,
+                        [
+                            (
+                                link.url,
+                                link.published_at.astimezone().isoformat()
+                                if link.published_at is not None
+                                and link.published_at.utcoffset() is not None
+                                else None,
+                            )
+                            for link in entry.source_links
+                        ],
+                    )
+                    for entry in review_entries
+                ],
+            )
+        )
     if config.single_media:
         draft_scope.append("single-media")
     if config.uses_legacy_announcements:
@@ -290,8 +313,7 @@ def _pending_parts(
     media = {
         (update.story_id, update.number): media
         for _, update in updates
-        if not config.telegram_debug
-        and (
+        if (
             media := _article_media(
                 db, update, sender=sender, single_media=config.single_media
             )
@@ -299,11 +321,7 @@ def _pending_parts(
     }
     if media:
         draft_scope.extend(("album_versions", sorted(media)))
-    code_blocks = (
-        _article_codes(db, updates, sender)
-        if config.include_code and not config.telegram_debug
-        else {}
-    )
+    code_blocks = _article_codes(db, updates, sender) if config.include_code else {}
     if code_blocks:
         draft_scope.extend(("code-blocks", sorted(code_blocks.items())))
     if config.group_articles:
@@ -450,8 +468,6 @@ def export_test_digest(
         )
     if source_file is not None and (sources or media_only or limit != 3 or with_code):
         raise ConfigError("Use a test digest file by itself to choose the articles.")
-    if config.telegram_debug and (media_only or with_code):
-        raise ConfigError("Debug export uses text without media or original code.")
     if with_code and (not sources or config.telegram_transport != "mtproto"):
         raise ConfigError(
             "Showing original code requires specific source links and MTProto transport."
@@ -489,20 +505,14 @@ def export_test_digest(
                 )
             candidates = iter(found[url] for url in sources)
             limit = len(sources)
-        if (
-            sender is None
-            and config.telegram_transport == "mtproto"
-            and not config.telegram_debug
-        ):
+        if sender is None and config.telegram_transport == "mtproto":
             sender = stack.enter_context(open_mtproto_sender(data_dir, (destination,)))
         updates = []
         media = {}
         for routed_topic, update in candidates:
             version = (update.story_id, update.number)
-            if not config.telegram_debug and (
-                attachment := _article_media(
-                    db, update, sender=sender, single_media=config.single_media
-                )
+            if attachment := _article_media(
+                db, update, sender=sender, single_media=config.single_media
             ):
                 media[version] = attachment
             elif media_only:
@@ -517,7 +527,7 @@ def export_test_digest(
         )
         code_blocks = (
             _article_codes(db, updates, sender)
-            if not config.telegram_debug and (with_code or config.include_code)
+            if with_code or config.include_code
             else {}
         )
         if with_code:
@@ -530,6 +540,7 @@ def export_test_digest(
                         album_versions=frozenset(media),
                         caption_media=True,
                         code_blocks=code_blocks,
+                        debug=config.telegram_debug,
                     )
                 )
         else:

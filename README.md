@@ -251,15 +251,14 @@ uv run --locked gleanerd --config .local/review-config.toml \
 ```
 
 Set `debug = true` under `[export.telegram]` in the review configuration.
-New exports and previews render each article as a separate text message with
-numbered links, each source's publication time in UTC, then its story ID and
-version. A source with no known publication time is marked `time unknown`;
-the time of an ingested forward is not substituted for an unavailable
-original's time. Link order and the `copy` label describe the stored grouping,
-not proof that the first link is the earliest publication or original author.
-Debug messages omit media and
-original code so the full source list can fit. If it still exceeds Telegram's
-message limits, preparation fails before sending. Debug defaults to false.
+Exports and previews retain the ordinary messages, media and optional code,
+and add separate diagnostic messages with numbered source links, publication
+times, story ID and version. Times use the system's current local timezone and
+the short `DD.MM.YY HH:MM` format; an unknown time is marked `?`. Links in both
+formats are ordered by known publication time, with unknown times last. This
+order and the `copy` label do not establish original authorship. The time of
+an ingested forward is not substituted for an unavailable original's time.
+Long diagnostic information may span multiple messages. Debug defaults to false.
 
 Only one test export can be active per database. Undo deletes the text and
 every confirmed media item using the destination and transport stored in

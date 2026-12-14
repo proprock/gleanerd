@@ -1,7 +1,7 @@
 import re
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
-from datetime import UTC
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime
 from html import escape
 from typing import Protocol
 
@@ -78,14 +78,10 @@ def render_topic_parts(
             raise ConfigError(
                 f"Topic '{entry.topic}' is missing a Telegram destination."
             )
-        by_topic.setdefault(entry.topic, []).append(entry)
-
-    if debug:
-        return [
-            _render_debug_part(entry, destinations[topic], max_units)
-            for topic, batch in by_topic.items()
-            for entry in batch
-        ]
+        ordered = tuple(sorted(entry.source_links, key=_source_time_key))
+        by_topic.setdefault(entry.topic, []).append(
+            replace(entry, source_links=ordered)
+        )
 
     parts = []
     code_blocks = code_blocks or {}
@@ -119,7 +115,28 @@ def render_topic_parts(
                     code_blocks,
                 )
             )
-    return parts
+    if not debug:
+        return parts
+    by_version = {
+        (entry.story_id, entry.number): entry
+        for batch in by_topic.values()
+        for entry in batch
+    }
+    with_debug = []
+    for part in parts:
+        with_debug.append(part)
+        for version in part.updates:
+            with_debug.extend(
+                _render_debug_parts(by_version[version], part.destination, max_units)
+            )
+    return with_debug
+
+
+def _source_time_key(link) -> tuple[bool, datetime]:
+    published = link.published_at
+    if published is None or published.utcoffset() is None:
+        return True, datetime.max.replace(tzinfo=UTC)
+    return False, published.astimezone(UTC)
 
 
 def _render_parts(
@@ -187,50 +204,88 @@ def _render_parts(
         yield part()
 
 
-def _render_debug_part(
+def _render_debug_parts(
     entry: DigestEntry, destination: Destination, max_units: int
-) -> DigestPart:
+) -> list[DigestPart]:
     links = entry.source_links
     if any(not is_source_url(link.url) for link in links):
         raise ConfigError("Debug export contains an invalid source link.")
     footer = f"ID: {entry.story_id} / v{entry.number}"
-    footer_html = escape(footer, quote=False)
-    versions = ((entry.story_id, entry.number),)
-    for compact in (False, True):
-        labels = [
-            str(index) if compact else f"{index}. {link.label}"
-            for index, link in enumerate(links, 1)
-        ]
-        times = [
-            link.published_at.astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
-            if link.published_at is not None
-            and link.published_at.utcoffset() is not None
-            else "time unknown"
-            for link in links
-        ]
-        plain_links = "\n".join(
-            f"{label} · {time}" for label, time in zip(labels, times, strict=True)
+    times = [
+        link.published_at.astimezone().strftime("%d.%m.%y %H:%M")
+        if link.published_at is not None and link.published_at.utcoffset() is not None
+        else "?"
+        for link in links
+    ]
+    if (
+        _units(footer) > max_units
+        or len(escape(footer, quote=False).encode()) > _TELEGRAM_HTML_LIMIT
+    ):
+        return _small_debug_parts(entry, destination, max_units, times)
+    chunks: list[tuple[list[str], list[str]]] = []
+    plain: list[str] = []
+    rendered: list[str] = []
+    for index, (link, stamp) in enumerate(zip(links, times, strict=True), 1):
+        label = f"{index}. {link.label}"
+        line = f"{label} · {stamp}"
+        html_line = f"{_anchor(label, link.url)} · {stamp}"
+        if (
+            _units(line + "\n\n" + footer) > max_units
+            or len((html_line + footer).encode()) > _TELEGRAM_HTML_LIMIT
+        ):
+            label = str(index)
+            line = f"{label} · {stamp}"
+            html_line = f"{_anchor(label, link.url)} · {stamp}"
+        if (
+            _units(line + "\n\n" + footer) > max_units
+            or len((html_line + footer).encode()) > _TELEGRAM_HTML_LIMIT
+        ):
+            return _small_debug_parts(entry, destination, max_units, times)
+        candidate = "\n".join([*plain, line]) + "\n\n" + footer
+        candidate_html = (
+            "\n".join([*rendered, html_line]) + "\n\n" + escape(footer, quote=False)
         )
-        html_links = "\n".join(
-            f"{_anchor(label, link.url)} · {time}"
-            for label, link, time in zip(labels, links, times, strict=True)
+        if plain and (
+            _units(candidate) > max_units
+            or len(candidate_html.encode()) > _TELEGRAM_HTML_LIMIT
+        ):
+            chunks.append((plain, rendered))
+            plain, rendered = [], []
+        plain.append(line)
+        rendered.append(html_line)
+    if plain or not chunks:
+        chunks.append((plain, rendered))
+    result = []
+    for plain, rendered in chunks:
+        raw = "\n\n".join(filter(None, ("\n".join(plain), footer)))
+        body = "\n\n".join(
+            filter(None, ("\n".join(rendered), escape(footer, quote=False)))
         )
-        suffix = "\n\n".join(filter(None, (html_links, footer_html)))
-        suffix_units = _units("\n\n".join(filter(None, (plain_links, footer))))
-        suffix_bytes = len(suffix.encode())
-        if suffix_units > max_units or suffix_bytes > _TELEGRAM_HTML_LIMIT:
-            continue
-        description = _shorten(entry.description.strip(), max_units - suffix_units - 2)
-        description = _shorten_escaped(
-            description, _TELEGRAM_HTML_LIMIT - suffix_bytes - 2
+        result.append(DigestPart(entry.topic, destination, body, _units(raw), ()))
+    return result
+
+
+def _small_debug_parts(
+    entry: DigestEntry, destination: Destination, max_units: int, times: list[str]
+) -> list[DigestPart]:
+    # In a tiny artificial limit, preserve the normal links and split plain metadata.
+    raw = "\n".join(f"{index} · {stamp}" for index, stamp in enumerate(times, 1))
+    raw += f"\n\nID: {entry.story_id} / v{entry.number}"
+    chunks: list[str] = []
+    chunk = ""
+    for char in raw:
+        if chunk and _units(chunk + char) > max_units:
+            chunks.append(chunk)
+            chunk = ""
+        chunk += char
+    if chunk:
+        chunks.append(chunk)
+    return [
+        DigestPart(
+            entry.topic, destination, escape(value, quote=False), _units(value), ()
         )
-        if description:
-            suffix = escape(description, quote=False) + "\n\n" + suffix
-            suffix_units += _units(description) + 2
-        return DigestPart(entry.topic, destination, suffix, suffix_units, versions)
-    raise ConfigError(
-        "Debug export cannot fit all source links and the story ID in one message."
-    )
+        for value in chunks
+    ]
 
 
 def _render_entry(entry: DigestEntry, max_units: int) -> tuple[str, int]:

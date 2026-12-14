@@ -1,4 +1,5 @@
 from contextlib import closing, contextmanager
+from dataclasses import replace
 from datetime import UTC, datetime
 
 import pytest
@@ -26,7 +27,10 @@ def test_invalid_telegram_transport(tmp_path, transport):
         load_config(path)
 
 
-def test_mtproto_exact_test_sample_uses_original_media_and_code(tmp_path, monkeypatch):
+@pytest.mark.parametrize("debug", [False, True])
+def test_mtproto_exact_test_sample_uses_original_media_and_code(
+    tmp_path, monkeypatch, debug
+):
     path = tmp_path / "config.toml"
     path.write_text("""
         [topics.tech]
@@ -36,7 +40,7 @@ def test_mtproto_exact_test_sample_uses_original_media_and_code(tmp_path, monkey
         [export.telegram.channels]
         tech = -1001234567890
     """)
-    config = load_config(path)
+    config = replace(load_config(path), telegram_debug=debug)
     now = datetime(2026, 12, 12, tzinfo=UTC)
     urls = ("https://t.me/fixture/3", "https://t.me/fixture/2")
 
@@ -98,10 +102,10 @@ def test_mtproto_exact_test_sample_uses_original_media_and_code(tmp_path, monkey
     result = export_test_digest(
         config, "tech", sources=urls, with_code=True, data_dir=tmp_path
     )
-    assert result.sent == 2
+    assert result.sent == (4 if debug else 2)
     assert "Python test 3" in sender.parts[0]
     assert "<pre>print(2 &lt; 3)</pre>" in sender.parts[0]
-    peer, ids, caption = sender.parts[1]
+    peer, ids, caption = sender.parts[2 if debug else 1]
     assert (peer, ids) == (-1000000000123, (2,))
     assert "Python test 2" in caption
     assert "https://t.me/fixture/2" in caption
@@ -115,9 +119,9 @@ def test_mtproto_exact_test_sample_uses_original_media_and_code(tmp_path, monkey
             ).fetchone()[0]
             == 0
         )
-    assert undo_test_digest(data_dir=tmp_path) == 2
+    assert undo_test_digest(data_dir=tmp_path) == (4 if debug else 2)
     assert opened == [(tmp_path, (config.destinations["tech"],))] * 2
-    assert sender.deleted == [2, 1]
+    assert sender.deleted == ([4, 3, 2, 1] if debug else [2, 1])
 
 
 def test_normal_export_code_matches_preview_and_is_opt_in(tmp_path, monkeypatch):
@@ -257,9 +261,10 @@ def test_cli_exports_story_file_in_exact_order_with_debug_labels(tmp_path, monke
         )
         == 0
     )
-    assert len(sent) == 2
-    for html, story in zip(sent, ("second", "first"), strict=True):
+    assert len(sent) == 3
+    assert sent[0].index("second") < sent[0].index("first")
+    for html, story in zip(sent[1:], ("second", "first"), strict=True):
         assert html.index("1.") < html.index("ID:") < html.rindex(story)
     with closing(open_database(local / "gleanerd.sqlite3")) as db:
         assert db.execute("SELECT count(*) FROM deliveries").fetchone()[0] == 0
-        assert db.execute("SELECT count(*) FROM telegram_test_parts").fetchone()[0] == 2
+        assert db.execute("SELECT count(*) FROM telegram_test_parts").fetchone()[0] == 3

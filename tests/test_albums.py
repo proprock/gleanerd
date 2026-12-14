@@ -342,7 +342,10 @@ class DebugSender:
 
 
 @pytest.mark.parametrize("test_run", [True, False])
-def test_single_media_keeps_first_album_item_with_original_link(tmp_path, test_run):
+@pytest.mark.parametrize("debug", [False, True])
+def test_single_media_keeps_first_album_item_with_original_link(
+    tmp_path, test_run, debug
+):
     from gleanerd.app import export_test_digest
     from gleanerd.config import load_config
 
@@ -353,12 +356,19 @@ def test_single_media_keeps_first_album_item_with_original_link(tmp_path, test_r
         CONFIG,
         telegram_transport=options.telegram_transport,
         single_media=options.single_media,
+        telegram_debug=debug,
     )
     seed(tmp_path / "gleanerd.sqlite3")
 
     calls = []
 
     class CaptionSender(DebugSender):
+        def send(self, destination, html):
+            if debug and "ID:" in html:
+                assert destination == CONFIG.destinations["space"]
+                return 102
+            return super().send(destination, html)
+
         def send_captioned_media(self, destination, peer, ids, html):
             calls.append((destination, peer, ids, html))
             return (101,)
@@ -369,7 +379,7 @@ def test_single_media_keeps_first_album_item_with_original_link(tmp_path, test_r
         if test_run
         else export_digest(config, data_dir=tmp_path, clock=lambda: NOW, sender=sender)
     )
-    assert (result.sent, result.uncertain, result.rejected) == (1, 0, 0)
+    assert (result.sent, result.uncertain, result.rejected) == (2 if debug else 1, 0, 0)
     ((destination, peer, ids, caption),) = calls
     assert (destination, peer, ids) == (
         CONFIG.destinations["space"],
