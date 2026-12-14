@@ -1,11 +1,21 @@
 import io
 import json
 from contextlib import closing
+from dataclasses import replace
 from datetime import UTC, datetime
 
 import pytest
 
 from gleanerd.config import Config
+from gleanerd.metrics import observe_cycle
+from gleanerd.model import (
+    ModelClient,
+    ModelPolicyError,
+    ModelResponseError,
+    ModelSettings,
+    ModelSource,
+    observe_model,
+)
 from gleanerd.publications import Publication
 from gleanerd.storage import (
     Source,
@@ -189,3 +199,235 @@ def test_comparison_sends_shared_text_once_and_keeps_distinct_history():
         {"publication_id": 2, "text": older_revision.text},
         {"publication_id": 3, "text": independent_copy.text},
     ]
+
+
+_SETTINGS = ModelSettings("http://127.0.0.1:8080/v1", "fixture")
+
+
+_INCOMING = ModelSource(900, "The train service resumed.", "local")
+
+
+_CANDIDATES = {"rail": ModelSource(800, "The train service stopped.", "local")}
+
+
+_UPDATE = {"decision": "update", "story_id": "S1", "publication_ids": [1, 2]}
+
+
+_SELECTION = {
+    "primary_topic": "rail",
+    "secondary_tags": [],
+    "relevance": 1,
+    "reason": "Train schedules changed.",
+}
+
+
+class _Endpoint_failure_details:
+    def __init__(self, value):
+        self.value = value
+        self.requests = []
+
+    def open(self, request, *, timeout):
+        payload = json.loads(request.data)
+        self.requests.append(json.loads(payload["messages"][1]["content"]))
+        body = {"choices": [{"message": {"content": json.dumps(self.value)}}]}
+        return io.BytesIO(json.dumps(body).encode())
+
+
+def test_publication_aliases_round_trip():
+    endpoint = _Endpoint_failure_details(_UPDATE)
+    client = ModelClient(replace(_SETTINGS, publication_aliases=True), opener=endpoint)
+    result = client.compare(_INCOMING, _CANDIDATES)
+
+    (payload,) = endpoint.requests
+    assert payload["incoming"]["publication_id"] == 1
+    assert payload["candidates"][0]["publication_id"] == 2
+    assert result.publication_ids == (900, 800)
+    assert result.story_id == "rail"
+
+
+def test_publication_aliases_do_not_accept_database_ids():
+    endpoint = _Endpoint_failure_details({**_UPDATE, "publication_ids": [900, 800]})
+    client = ModelClient(replace(_SETTINGS, publication_aliases=True), opener=endpoint)
+    with pytest.raises(ModelResponseError):
+        client.compare(_INCOMING, _CANDIDATES)
+    assert len(endpoint.requests) == 1
+
+
+@pytest.mark.parametrize(
+    ("story", "ids", "key"),
+    [
+        ("S2", [900, 800], "invalid_story"),
+        ("S1", [901, 800], "invalid_incoming"),
+        ("S1", [900, 801], "invalid_support"),
+        ("S1", [900, 800, 800], "invalid_id_set"),
+    ],
+)
+def test_comparison_reference_failures(story, ids, key):
+    endpoint = _Endpoint_failure_details(
+        {**_UPDATE, "story_id": story, "publication_ids": ids}
+    )
+    client = ModelClient(_SETTINGS, opener=endpoint)
+    with (
+        observe_cycle(emit=False) as stages,
+        pytest.raises(ModelResponseError),
+        observe_model("model_comparison"),
+    ):
+        client.compare(_INCOMING, _CANDIDATES)
+    stage = stages["model_comparison"]
+    assert stage.details[key] == 1
+    assert stage.counts["invalid_response_invalid_reference"] == 1
+    assert len(endpoint.requests) == 1
+
+
+@pytest.mark.parametrize(
+    ("value", "key"),
+    [
+        ([], "invalid_shape"),
+        ({**_SELECTION, "primary_topic": "foreign"}, "invalid_topic"),
+        ({**_SELECTION, "secondary_tags": ["rail"]}, "invalid_tags"),
+        ({**_SELECTION, "relevance": True}, "invalid_relevance"),
+        ({**_SELECTION, "reason": "  "}, "invalid_reason"),
+    ],
+)
+def test_selection_failures(value, key):
+    endpoint = _Endpoint_failure_details(value)
+    client = ModelClient(_SETTINGS, opener=endpoint)
+    with (
+        observe_cycle(emit=False) as stages,
+        pytest.raises(ModelResponseError),
+        observe_model("model_selection"),
+    ):
+        client.select(_INCOMING, {}, ("rail",))
+    assert stages["model_selection"].details[key] == 1
+    assert len(endpoint.requests) == 1
+
+
+class _Endpoint_indexed_excerpts:
+    def __init__(self, reply):
+        self.reply = reply
+        self.requests = []
+
+    def open(self, request, *, timeout):
+        messages = json.loads(request.data)["messages"]
+        self.requests.append(json.loads(messages[1]["content"]))
+        body = {"choices": [{"message": {"content": json.dumps(self.reply)}}]}
+        return io.BytesIO(json.dumps(body).encode())
+
+
+@pytest.mark.parametrize(
+    "sentences",
+    [
+        ["Survey complete.", "The count was revised.", "It reached 52, not 25."],
+        ["Обзор завершён.", "Число объектов уточнили.", "Их 52, а не 25."],
+    ],
+)
+def test_selected_range_copies_original_words_inclusively(sentences):
+    endpoint = _Endpoint_indexed_excerpts({"publication_id": 41, "start": 2, "end": 3})
+    source = ModelSource(41, "\n  ".join(sentences), "local")
+    with observe_cycle(emit=False) as stages:
+        text = ModelClient(_SETTINGS, opener=endpoint).select_excerpt(source, sentences)
+    assert text == " ".join(sentences[1:])
+    assert stages["model_excerpt"].counts["requests"] == 1
+    assert endpoint.requests == [
+        {
+            "publication_id": 41,
+            "sentences": {str(i): s for i, s in enumerate(sentences, 1)},
+        }
+    ]
+
+
+@pytest.mark.parametrize(
+    "override",
+    [
+        {"publication_id": 2},
+        {"publication_id": True},
+        {"publication_id": 1.0},
+        {"start": False},
+        {"start": True},
+        {"end": True},
+        {"start": "1"},
+        {"end": 2.0},
+        {"start": 2, "end": 1},
+        {"start": 0},
+        {"end": 3},
+        {"text": "An invented claim."},
+    ],
+)
+def test_invalid_range_or_reference_is_rejected(override):
+    endpoint = _Endpoint_indexed_excerpts(
+        {"publication_id": 1, "start": 1, "end": 1, **override}
+    )
+    source = ModelSource(1, "A report. A correction.", "local")
+    with pytest.raises(ModelResponseError):
+        ModelClient(_SETTINGS, opener=endpoint).select_excerpt(
+            source, ["A report.", "A correction."]
+        )
+    assert len(endpoint.requests) == 1
+
+
+@pytest.mark.parametrize("size", [280, 281])
+def test_range_length_includes_the_separator(size):
+    sentences = ["А" * 138 + ".", "Б" * (size - 141) + "."]
+    source = ModelSource(1, " ".join(sentences), "local")
+    endpoint = _Endpoint_indexed_excerpts({"publication_id": 1, "start": 1, "end": 2})
+    client = ModelClient(_SETTINGS, opener=endpoint)
+    if size == 280:
+        assert client.select_excerpt(source, sentences) == source.text
+    else:
+        with pytest.raises(ModelResponseError):
+            client.select_excerpt(source, sentences)
+
+
+@pytest.mark.parametrize(
+    "sentences",
+    [
+        ["A report.", "A conclusion."],
+        ["A report.", "A fabricated correction."],
+        ["A correction.", "A report."],
+        [],
+    ],
+)
+def test_unverified_sentence_lists_are_never_sent(sentences):
+    source = ModelSource(1, "A report. A correction. A conclusion.", "local")
+    endpoint = _Endpoint_indexed_excerpts({"publication_id": 1, "start": 1, "end": 2})
+    with pytest.raises(ModelResponseError):
+        ModelClient(_SETTINGS, opener=endpoint).select_excerpt(source, sentences)
+    assert not endpoint.requests
+
+
+def test_disabled_source_never_reaches_the_model():
+    endpoint = _Endpoint_indexed_excerpts({"publication_id": 1, "start": 1, "end": 1})
+    source = ModelSource(1, "Private report.", "disabled")
+    with pytest.raises(ModelPolicyError):
+        ModelClient(_SETTINGS, opener=endpoint).select_excerpt(source, [source.text])
+    assert not endpoint.requests
+
+
+@pytest.mark.parametrize(
+    ("sentences", "expected_start"),
+    [
+        (["Maple shipped a desktop app.", "It works offline."], 0),
+        (["Вышла новая версия.", "Она работает без сети."], 0),
+        (
+            [
+                "Test recordings only.",
+                "It excludes packages.",
+                "Keep those recordings.",
+            ],
+            0,
+        ),
+        (["Обновлены планшеты.", "Для этих устройств продлили поддержку."], 0),
+        (["The service is closing.", "It denied reports of a shutdown."], 1),
+        (["Сервис закрывается.", "Она опровергла слухи о закрытии."], 1),
+        (["The delay is an hour.", "Correction: it is five minutes."], 1),
+        (["X" * 270 + ".", "It works offline."], 1),
+        (["Old news.", "A new application shipped."], 1),
+    ],
+)
+def test_indexed_context_preserves_the_selected_fact(sentences, expected_start):
+    n = len(sentences)
+    endpoint = _Endpoint_indexed_excerpts({"publication_id": 41, "start": n, "end": n})
+    source = ModelSource(41, " ".join(sentences), "local")
+    result = ModelClient(_SETTINGS, opener=endpoint).select_excerpt(source, sentences)
+    assert result == " ".join(sentences[expected_start:])
+    assert len(endpoint.requests) == 1

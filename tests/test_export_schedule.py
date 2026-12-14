@@ -1,9 +1,12 @@
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 import pytest
 
+from gleanerd.app import export_due_digest
 from gleanerd.config import ConfigError, load_config
+from gleanerd.export.telegram import RetryDelivery
 from gleanerd.model import ModelClient, ModelSettings
 from gleanerd.preferences import select_stories
 from gleanerd.publications import Publication
@@ -18,6 +21,8 @@ from gleanerd.storage import (
 )
 
 _DUE = datetime(2026, 12, 11, 7, 30, tzinfo=UTC)
+
+
 _CHANNEL = -1001234567890
 
 
@@ -222,3 +227,316 @@ def test_saved_part_is_not_sent_after_destination_changes(tmp_path):
     assert report.rejected == 1
     with closing(open_database(path)) as db:
         assert edition_deliveries(db, "daily/2026-12-10")[0].status == "rejected"
+
+
+# Hourly scheduling does not enable automatic delivery by itself.
+NOW = datetime(2026, 12, 1, 12, 10, tzinfo=UTC)
+
+
+BASE_CONFIG = """
+[sources.news]
+processing = "local"
+[topics.science]
+terms = ["telescope"]
+[export.telegram.channels]
+science = -1001234567890
+"""
+
+
+def load(tmp_path, schedule):
+    path = tmp_path / "config.toml"
+    path.write_text(BASE_CONFIG + schedule)
+    return load_config(path)
+
+
+def add_story(db, config, key):
+    text = f"The telescope discovered {key}."
+    save_publication(
+        db, Publication("news", key, text, NOW, f"https://example.org/{key}")
+    )
+    (pending,) = pending_publications(db, limit=1)
+    assert save_processing_result(
+        db,
+        pending,
+        Story(key, text, "", 0, 1),
+        contribution="original",
+        record_update=True,
+        announcement=text,
+    )
+    assert select_stories(db, config, client=None, limit=10) == 1
+
+
+class Sender:
+    def __init__(self):
+        self.messages = []
+
+    def send(self, destination, html):
+        self.messages.append((destination, html))
+        return len(self.messages)
+
+
+@pytest.mark.parametrize(
+    "schedule", ["\n[export.schedule]\n", "\n[export.schedule]\ninterval_hours = 1\n"]
+)
+def test_explicit_schedule_defaults_to_one_hour(tmp_path, schedule):
+    config = load(tmp_path, schedule)
+    assert config.export_schedule is not None
+    assert config.export_schedule.edition_key(
+        NOW
+    ) == config.export_schedule.edition_key(NOW + timedelta(minutes=45))
+    assert config.export_schedule.edition_key(
+        NOW
+    ) != config.export_schedule.edition_key(NOW + timedelta(hours=1))
+
+
+def test_hourly_periods_do_not_repeat_when_local_clock_changes(tmp_path):
+    config = load(tmp_path, "\n[export.schedule]\ninterval_hours = 1\n")
+    schedule = config.export_schedule
+    assert schedule is not None
+    before = datetime(2026, 10, 25, 0, 30, tzinfo=UTC)
+    after = before + timedelta(hours=1)
+    assert (
+        before.astimezone(ZoneInfo("Europe/Warsaw")).hour
+        == after.astimezone(ZoneInfo("Europe/Warsaw")).hour
+    )
+    assert schedule.edition_key(before) != schedule.edition_key(after)
+    assert schedule.edition_key(before) == schedule.edition_key(
+        before.astimezone(ZoneInfo("Europe/Warsaw"))
+    )
+
+
+def test_once_per_hour_and_next_news_sent_next_hour(tmp_path):
+    config = load(tmp_path, "\n[export.schedule]\ninterval_hours = 1\n")
+    with closing(open_database(tmp_path / "gleanerd.sqlite3")) as db:
+        save_source(db, Source("news", "rss", "https://example.org/feed"))
+        add_story(db, config, "first")
+    sender = Sender()
+    assert (
+        export_due_digest(
+            config, data_dir=tmp_path, clock=lambda: NOW, sender=sender
+        ).sent
+        == 1
+    )
+    with closing(open_database(tmp_path / "gleanerd.sqlite3")) as db:
+        add_story(db, config, "second")
+    assert (
+        export_due_digest(
+            config,
+            data_dir=tmp_path,
+            clock=lambda: NOW + timedelta(minutes=45),
+            sender=sender,
+        ).sent
+        == 0
+    )
+    assert (
+        export_due_digest(
+            config,
+            data_dir=tmp_path,
+            clock=lambda: NOW + timedelta(hours=1),
+            sender=sender,
+        ).sent
+        == 1
+    )
+    assert len(sender.messages) == 2
+    assert "example.org/first" in sender.messages[0][1]
+    assert "example.org/second" in sender.messages[1][1]
+
+
+def test_no_schedule_never_enables_automatic_export(tmp_path):
+    config = load(tmp_path, "")
+    assert config.export_schedule is None
+    with closing(open_database(tmp_path / "gleanerd.sqlite3")) as db:
+        save_source(db, Source("news", "rss", "https://example.org/feed"))
+        add_story(db, config, "first")
+    sender = Sender()
+    assert (
+        export_due_digest(
+            config, data_dir=tmp_path, clock=lambda: NOW, sender=sender
+        ).sent
+        == 0
+    )
+    assert sender.messages == []
+
+
+@pytest.mark.parametrize("invalid", ["0", "-1", "true", '"1"', "1.5"])
+def test_invalid_interval_is_rejected(tmp_path, invalid):
+    with pytest.raises(ConfigError, match="export.schedule"):
+        load(tmp_path, f"\n[export.schedule]\ninterval_hours = {invalid}\n")
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [
+        'time = "08:30"',
+        'timezone = "Europe/Warsaw"',
+        'time = "08:30"\ntimezone = "Europe/Warsaw"',
+    ],
+)
+def test_legacy_daily_settings_are_rejected(tmp_path, settings):
+    with pytest.raises(ConfigError, match="export.schedule"):
+        load(tmp_path, "\n[export.schedule]\n" + settings + "\n")
+
+
+@pytest.mark.parametrize("value", ['"unknown"', '"daily"', "true", "1"])
+def test_invalid_telegram_mode_is_rejected(tmp_path, value):
+    path = tmp_path / "config.toml"
+    path.write_text(f"[export.telegram]\nmode = {value}\n")
+    with pytest.raises(ConfigError):
+        load_config(path)
+
+
+def test_stream_and_hourly_schedule_are_mutually_exclusive(tmp_path):
+    path = tmp_path / "config.toml"
+    path.write_text("""
+        [export.telegram]
+        mode = "stream"
+        [export.schedule]
+        interval_hours = 1
+    """)
+    with pytest.raises(ConfigError):
+        load_config(path)
+
+
+def test_stream_routes_two_batches_once_across_retry_and_empty_cycle(tmp_path):
+    path = tmp_path / "config.toml"
+    path.write_text("""
+        [topics.science]
+        terms = ["telescope"]
+        [topics.travel]
+        terms = ["airline"]
+        [topics.sport]
+        terms = ["football"]
+        [export.telegram]
+        mode = "stream"
+        [export.telegram.channels]
+        science = -1001234567890
+        travel = -1001234567891
+        sport = -1001234567892
+    """)
+    config = load_config(path)
+    now = datetime(2026, 12, 12, 10, tzinfo=UTC)
+    sent = []
+    attempts = []
+
+    class Sender:
+        def send(self, destination, html):
+            attempts.append((destination, html))
+            if len(attempts) == 1:
+                raise RetryDelivery("Rate limit.", retry_after=90)
+            sent.append((destination, html))
+            return len(sent)
+
+    def cycle():
+        return export_due_digest(
+            config, data_dir=tmp_path, clock=lambda: now, sender=Sender()
+        )
+
+    def batch(*terms):
+        with closing(open_database(tmp_path / "gleanerd.sqlite3")) as db:
+            save_source(db, Source("news", "rss", "https://news.example.org/feed"))
+            for key, text in terms:
+                save_publication(
+                    db,
+                    Publication(
+                        "news", key, text, now, f"https://news.example.org/{key}"
+                    ),
+                )
+                (item,) = pending_publications(db, limit=1)
+                assert save_processing_result(
+                    db,
+                    item,
+                    Story(key, text, "", 0, 1),
+                    contribution="original",
+                    record_update=True,
+                )
+            assert select_stories(db, config, client=None, limit=10) == len(terms)
+
+    batch(("first", "The telescope detected a comet."))
+    assert cycle().retried == 1
+    now += timedelta(minutes=2)
+    batch(
+        ("second", "A new airline launched."), ("third", "The football season opens.")
+    )
+    assert cycle().sent == 3
+    assert attempts[0] in sent
+    now += timedelta(minutes=2)
+    assert cycle().sent == 0
+    assert len(attempts) == 4
+    assert len(sent) == 3
+    for channel, key in (
+        (-1001234567890, "first"),
+        (-1001234567891, "second"),
+        (-1001234567892, "third"),
+    ):
+        assert [
+            destination
+            for destination, html in sent
+            if f"https://news.example.org/{key}" in html
+        ] == [channel]
+
+
+def test_stream_export_routes_each_article_once_after_retry(tmp_path):
+    path = tmp_path / "config.toml"
+    path.write_text("""
+        [topics.tech]
+        terms = ["engine"]
+        [topics.games]
+        terms = ["console"]
+        priority = 10
+        [export.telegram]
+        mode = "stream"
+        [export.telegram.channels]
+        tech = -1001234567890
+        games = -1001234567891
+    """)
+    config = load_config(path)
+    now = datetime(2026, 12, 12, tzinfo=UTC)
+    texts = [
+        "Unreal Engine received new tools.",
+        "The search engine supports more languages.",
+        "В Unreal Engine добавили редактор.",
+        "Unreal Engine targets another console.",
+    ]
+    with closing(open_database(tmp_path / "gleanerd.sqlite3")) as db:
+        save_source(db, Source("news", "rss", "https://news.example.org/feed"))
+        for index, text in enumerate(texts):
+            key = str(index)
+            save_publication(
+                db,
+                Publication("news", key, text, now, f"https://news.example.org/{key}"),
+            )
+            (item,) = pending_publications(db, limit=1)
+            assert save_processing_result(
+                db,
+                item,
+                Story(key, text, "", 0, 1),
+                contribution="original",
+                record_update=True,
+            )
+        assert select_stories(db, config, client=None, limit=10) == 4
+
+    attempts = []
+
+    class Sender:
+        def send(self, destination, html):
+            attempts.append((destination, html))
+            if len(attempts) == 1:
+                raise RetryDelivery("Retry", retry_after=60)
+            return len(attempts)
+
+    for _ in range(3):
+        export_due_digest(
+            config, data_dir=tmp_path, clock=lambda now=now: now, sender=Sender()
+        )
+        now += timedelta(minutes=2)
+    sent = attempts[1:]
+    assert attempts[0] in sent
+    for index, text in enumerate(texts):
+        assert [d for d, html in sent if text in html] == [
+            -1001234567891 if index == 3 else -1001234567890
+        ]
+        assert (
+            sum(html.count(f"https://news.example.org/{index}") for _, html in sent)
+            == 1
+        )
+    assert len(sent) == 2
