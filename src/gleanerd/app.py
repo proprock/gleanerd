@@ -345,7 +345,7 @@ def export_test_digest(
     config: Config,
     topic: str,
     *,
-    limit: int = 3,
+    limit: int | None = None,
     media_only: bool = False,
     sources: Sequence[str] = (),
     source_file: Path | None = None,
@@ -358,15 +358,15 @@ def export_test_digest(
         raise ConfigError(
             "Choose a configured topic with a numeric Telegram channel ID for test export."
         )
-    if not 1 <= limit <= 10:
-        raise ConfigError("Test digest limit must be from 1 to 10 articles.")
-    if sources and (
-        len(sources) > 10 or len(set(sources)) != len(sources) or media_only
-    ):
+    if limit is not None and limit < 1:
+        raise ConfigError("Test digest limit must be at least one article.")
+    if sources and (len(set(sources)) != len(sources) or media_only):
         raise ConfigError(
-            "Choose up to ten distinct original links without the media-only filter."
+            "Choose distinct original links without the media-only filter."
         )
-    if source_file is not None and (sources or media_only or limit != 3 or with_code):
+    if source_file is not None and (
+        sources or media_only or limit is not None or with_code
+    ):
         raise ConfigError("Use a test digest file by itself to choose the articles.")
     if with_code and not sources:
         raise ConfigError("Showing original code requires specific source links.")
@@ -386,7 +386,6 @@ def export_test_digest(
         require_no_test_run(db)
         if versions:
             candidates = iter(resolve_story_versions(db, topic, versions))
-            limit = len(versions)
         else:
             candidates = selected_story_updates(
                 db, topics=(topic,), limit=None if media_only or sources else limit
@@ -416,7 +415,7 @@ def export_test_digest(
             elif media_only:
                 continue
             updates.append((routed_topic, update))
-            if len(updates) == limit:
+            if limit is not None and len(updates) == limit:
                 break
         if not updates:
             return DispatchResult()
@@ -426,13 +425,12 @@ def export_test_digest(
             if with_code or config.include_code
             else {}
         )
-        # With original code, each article is rendered as its own part.
-        batches = [[entry] for entry in entries] if with_code else [entries]
+        # One article per message, so each can be reviewed with its own reaction.
         parts = [
             part
-            for batch in batches
+            for entry in entries
             for part in render_topic_parts(
-                batch,
+                [entry],
                 config.destinations,
                 album_versions=frozenset(media),
                 code_blocks=code_blocks,
@@ -773,7 +771,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="Delete the active test export from Telegram and clear its journal.",
     )
     parser.add_argument(
-        "--test-digest-limit", type=int, help="Send 1 to 10 test articles (default 3)."
+        "--test-digest-limit",
+        type=int,
+        help="Send at most N test articles (default: every selected article).",
     )
     parser.add_argument(
         "--test-digest-with-media",
@@ -889,7 +889,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             delivery = export_test_digest(
                 config,
                 args.test_send_digest,
-                limit=3 if args.test_digest_limit is None else args.test_digest_limit,
+                limit=args.test_digest_limit,
                 media_only=args.test_digest_with_media,
                 sources=args.test_digest_source or (),
                 source_file=args.test_digest_file,

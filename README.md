@@ -203,17 +203,19 @@ from the final message if new sources arrive before delivery.
 ### Test export
 
 The test topic must resolve to a numeric channel ID. Only one test export can
-be active per database. It does not change normal delivery state.
+be active per database. It does not change normal delivery state. By default it
+sends every article selected for the topic, each in its own message, so a
+reaction applies to exactly one article.
 
 ```sh
 uv run --locked gleanerd --config .local/config.toml --test-send-digest test --test-digest-with-media --test-digest-limit 1
 uv run --locked gleanerd --config .local/config.toml --undo-test-digest
 ```
 
-- `--test-digest-limit N`: up to ten articles (default three).
+- `--test-digest-limit N`: at most N articles.
 - `--test-digest-with-media`: only articles with copyable attachments.
-- `--test-digest-source URL`: specific representative Telegram posts, up to
-  ten, in order. Add `--test-digest-with-code` to show their code fragments.
+- `--test-digest-source URL`: specific representative Telegram posts, in
+  order. Add `--test-digest-with-code` to show their code fragments.
 - `--test-digest-file PATH`: exact story versions, one `story-id version` per
   line, `#` for comments. Archived versions are allowed. It cannot be combined
   with the other options.
