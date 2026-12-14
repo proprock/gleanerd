@@ -18,7 +18,7 @@ under `.local/` and out of version control.
 | `scripts/evaluate-excerpts.py` | Measures announcement excerpt choices on labeled synthetic inputs. | Yes |
 | `scripts/evaluate-retrieval.py` | Measures cross-language candidate retrieval with a local encoder. | Yes (encoder) |
 | `scripts/evaluate-nli.py` | Isolated shadow probe of a small entailment model for criteria. | Yes (NLI runtime) |
-| `scripts/evaluate-l68.py` | Replays the private owner-labeled L68 Telegram exports. `--diagnostics` adds grouping events to the report. | Yes |
+| `scripts/evaluate-l68.py` | Replays the private owner-labeled L68 Telegram exports. `--diagnostics` adds grouping events to the report. `--save-db PATH` keeps the replayed database for a test export to the owner's review channel. | Yes |
 
 `scripts/sign-in-telegram.py` is an operational helper, not evaluation.
 

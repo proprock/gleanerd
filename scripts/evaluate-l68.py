@@ -587,6 +587,11 @@ def main() -> None:
         help="Rerender frozen versions from a read-only pilot database without inference",
     )
     parser.add_argument(
+        "--save-db",
+        type=Path,
+        help="Copy the replayed review database here for a test export",
+    )
+    parser.add_argument(
         "--max-unrelated",
         type=int,
         help="Fail on more false links or memberships, missing positive links or failed controls",
@@ -598,6 +603,14 @@ def main() -> None:
         parser.error("Follow-up database and checks require the follow-up files.")
     if args.followup_review and (args.frozen_only or args.release_only):
         parser.error("Follow-up pair checks require a replay or historical database.")
+    if args.save_db and (
+        args.save_db.exists()
+        or args.frozen_only
+        or args.release_only
+        or args.historical_db
+        or args.followup_db
+    ):
+        parser.error("--save-db needs a new file path and a review replay.")
     if args.max_unrelated is not None and (
         args.max_unrelated < 0
         or args.frozen_only
@@ -711,6 +724,9 @@ def main() -> None:
                     if followup:
                         report["followup"] = _evaluate_followup(db, followup)
                     report["archive"] = _check_archive(db, publications)
+                    if args.save_db:
+                        with closing(connect(args.save_db)) as target:
+                            db.backup(target)
             controls = []
             for index, case in enumerate(releases, 1):
                 publications = case["publications"]
