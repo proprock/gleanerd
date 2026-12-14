@@ -225,7 +225,8 @@ def test_digest_leads_with_the_telegram_original_even_when_copy_is_ingested_firs
             _NOW,
         ]
         (part,) = render_topic_parts([entry], config.destinations)
-        assert "@copy_channel (copy)" in part.html
+        assert ">@copy_channel" in part.html
+        assert "(copy)" not in part.html
 
 
 def test_digest_keeps_telegram_reference_when_original_is_not_ingested(tmp_path):

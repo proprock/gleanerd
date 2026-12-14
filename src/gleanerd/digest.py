@@ -53,8 +53,8 @@ class SourceLink:
                 name = f"@{public[1]}"
             elif self.source_id != "Telegram original":
                 name = "Telegram"
-        if self.contribution == "repeat":
-            return f"{name} (copy)"
+        # No copy marker: the model's repeat label is often wrong, while links
+        # are ordered by publication time, so the original source comes first.
         if self.contribution == "forward":
             return f"{name} (forward)"
         return name

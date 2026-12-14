@@ -123,7 +123,9 @@ does not publish news.
 Each source link is labeled `Channel: first line of the post`, shortened to
 60 characters in its original wording, so a wrongly attached source is
 visible without opening it. When a message has no room for that label, the
-link falls back to the channel name and then to its number.
+link falls back to the channel name and then to its number. Links are
+ordered by publication time, so the earliest source comes first; copies are
+not marked.
 
 `[export.telegram]` options, all false by default:
 
