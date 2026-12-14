@@ -105,8 +105,9 @@ def test_matching_notice_outranks_two_higher_scoring_vendor_footers(tmp_path, sp
 
 def test_long_correction_preview_keeps_the_revised_claim_and_source(tmp_path):
     from gleanerd.config import Config
-    from gleanerd.digest import build_digest_entries
+    from gleanerd.digest import build_digest_entries, prepare_announcement
     from gleanerd.preferences import select_stories
+    from gleanerd.storage import StoryUpdate
 
     _, cases = dense_cases("held-out")
     now = datetime(2026, 12, 12, tzinfo=UTC)
@@ -131,12 +132,17 @@ def test_long_correction_preview_keeps_the_revised_claim_and_source(tmp_path):
             )
             save_publication(db, publication)
             (item,) = pending_publications(db, limit=1)
+            story = Story(case["id"], text[:1200], "", 0, 2)
+            update = StoryUpdate(
+                story.id, 2, item.id, story.description, "correction", "synthetic"
+            )
             assert save_processing_result(
                 db,
                 item,
-                Story(case["id"], text[:1200], "", 0, 2),
+                story,
                 contribution="correction",
                 record_update=True,
+                announcement=prepare_announcement(config, None, update, item),
             )
             expected[case["id"]] = case
         assert select_stories(db, config, client=None, limit=20) == 10

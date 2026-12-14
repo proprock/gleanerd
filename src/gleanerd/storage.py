@@ -129,13 +129,6 @@ CREATE TABLE IF NOT EXISTS publication_criteria (
     suppressed INTEGER NOT NULL DEFAULT 0 CHECK (suppressed IN (0, 1))
 )
 """
-_EDITION_DRAFTS = """
-CREATE TABLE IF NOT EXISTS edition_drafts (
-    edition_key TEXT PRIMARY KEY NOT NULL,
-    profile_key TEXT NOT NULL,
-    parts TEXT NOT NULL
-)
-"""
 _SCHEMA = f"""
 BEGIN IMMEDIATE;
 
@@ -195,7 +188,6 @@ CREATE INDEX IF NOT EXISTS story_sources_story ON story_sources (story_id);
 {_FETCH_FAILURES};
 {_STORY_UPDATES};
 {_STORY_SELECTIONS};
-{_EDITION_DRAFTS};
 {_STORY_FEEDBACK};
 {_PUBLICATION_CRITERIA};
 PRAGMA user_version = 12;
@@ -407,6 +399,7 @@ class StoryUpdate:
     excerpt: str
     contribution: str
     source_id: str
+    announcement: str | None = None
 
 
 def _story_updates(rows: Iterable[sqlite3.Row]) -> list[StoryUpdate]:
@@ -418,6 +411,7 @@ def _story_updates(rows: Iterable[sqlite3.Row]) -> list[StoryUpdate]:
             row["excerpt"],
             row["contribution"],
             row["source_id"],
+            row["announcement"],
         )
         for row in rows
     ]
@@ -484,6 +478,7 @@ def selected_story_updates(
                 row["excerpt"],
                 row["contribution"],
                 row["source_id"],
+                row["announcement"],
             ),
         )
 
@@ -583,7 +578,7 @@ def open_database(path: Path) -> sqlite3.Connection:
         if version == 0:
             db.executescript(_SCHEMA)
             version = 12
-        if 1 <= version <= 20:
+        if 1 <= version <= 21:
             with write_transaction(db):
                 current = db.execute("PRAGMA user_version").fetchone()[0]
                 if current == 1:
@@ -615,8 +610,6 @@ def open_database(path: Path) -> sqlite3.Connection:
                     )
                     db.execute("DROP TABLE legacy_deliveries")
                     db.execute(_DELIVERY_UPDATES)
-                if current in {1, 2, 3, 4, 5, 6, 7}:
-                    db.execute(_EDITION_DRAFTS)
                 if 1 <= current <= 8:
                     db.execute(_STORY_FEEDBACK)
                 if 1 <= current <= 9:
@@ -684,7 +677,10 @@ def open_database(path: Path) -> sqlite3.Connection:
                         GROUP BY d.destination, d.message_id HAVING count(*) = 1
                     """)
                     db.execute("PRAGMA user_version = 21")
-        elif version != 21:
+                if 1 <= current <= 21:
+                    db.execute("ALTER TABLE story_updates ADD COLUMN announcement TEXT")
+                    db.execute("PRAGMA user_version = 22")
+        elif version != 22:
             raise sqlite3.DatabaseError(
                 f"Unsupported database schema version {version}. "
                 "Use a compatible version of gleanerd."
@@ -1215,6 +1211,7 @@ def save_processing_result(
     contribution: str,
     record_update: bool = False,
     expected_story_update: int | None = None,
+    announcement: str | None = None,
 ) -> bool:
     """Commit a computed result, returning False if its pending revision changed."""
     with write_transaction(db):
@@ -1266,8 +1263,8 @@ def save_processing_result(
         if record_update:
             db.execute(
                 """
-                INSERT INTO story_updates (story_id, number, publication_id, excerpt, contribution)
-                VALUES (?, ?, ?, ?, ?)
+                INSERT INTO story_updates (story_id, number, publication_id, excerpt, contribution, announcement)
+                VALUES (?, ?, ?, ?, ?, ?)
                 """,
                 (
                     story.id,
@@ -1275,6 +1272,7 @@ def save_processing_result(
                     item.id,
                     story.description,
                     contribution,
+                    announcement,
                 ),
             )
     return True

@@ -147,6 +147,7 @@ def test_upgrade_backfills_a_confirmed_article(tmp_path):
         db.executescript("""
             DROP TABLE telegram_reaction_observations;
             DROP TABLE telegram_reaction_targets;
+            ALTER TABLE story_updates DROP COLUMN announcement;
             PRAGMA user_version = 20;
         """)
     with closing(open_database(path)) as db:

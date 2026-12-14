@@ -127,6 +127,7 @@ def test_upgrade_does_not_count_prior_outages_as_invalid_comparisons(queued):
         db.execute("ALTER TABLE publications DROP COLUMN has_media")
         db.execute("ALTER TABLE sources DROP COLUMN title")
         db.execute("ALTER TABLE telegram_test_parts DROP COLUMN transport")
+        db.execute("ALTER TABLE story_updates DROP COLUMN announcement")
         db.execute("PRAGMA user_version=13")
         db.execute(
             "UPDATE publications SET processing_attempts=20 WHERE processing_state='pending'"
@@ -135,7 +136,7 @@ def test_upgrade_does_not_count_prior_outages_as_invalid_comparisons(queued):
     with closing(open_database(queued)) as db:
         (item,) = pending_publications(db, limit=1)
         assert comparison_failures(db, item) == 1
-        assert db.execute("pragma user_version").fetchone()[0] == 21
+        assert db.execute("pragma user_version").fetchone()[0] == 22
         assert not db.execute("pragma foreign_key_check").fetchall()
 
 

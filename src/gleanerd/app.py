@@ -25,18 +25,15 @@ from gleanerd.digest import DigestEntry, build_digest_entries, describe_digest_e
 from gleanerd.export.bot import BotSender
 from gleanerd.export.delivery import (
     DispatchResult,
-    clear_draft,
     delivery_status,
     dispatch_pending,
     edition_deliveries,
     edition_exists,
     export_lock,
     preview_pending_deliveries,
-    read_draft,
     ready_to_send,
     recover_inflight,
     reject_changed_routes,
-    save_draft,
     stage_edition,
     with_attachments,
 )
@@ -49,7 +46,6 @@ from gleanerd.export.telegram import (
     Sender,
     StoryVersion,
     UncertainDelivery,
-    add_debug_parts,
     render_topic_parts,
 )
 from gleanerd.export.test_run import (
@@ -63,7 +59,7 @@ from gleanerd.export.test_selection import read_story_versions, resolve_story_ve
 from gleanerd.feedback import run_feedback
 from gleanerd.metrics import count, measure, observe_cycle
 from gleanerd.model import configured_model
-from gleanerd.preferences import select_stories, selection_profile_key
+from gleanerd.preferences import select_stories
 from gleanerd.processing.pipeline import process_batch
 from gleanerd.processing.repeats import group_exact_copies
 from gleanerd.reactions import (
@@ -100,8 +96,6 @@ from gleanerd.storage import (
     source_health,
     source_retry_at,
     standalone_media_candidate,
-    story_publications,
-    telegram_channel_titles,
     telegram_story_message,
     write_transaction,
 )
@@ -256,98 +250,34 @@ def _article_codes(
 
 
 def _pending_parts(
-    db: Connection, config: Config, draft_key: str, *, sender: Sender | None = None
+    db: Connection, config: Config, *, sender: Sender | None = None
 ) -> list[DigestPart]:
-    client = configured_model(config)
-    profile = selection_profile_key(config, client)
-    routes = sorted(config.destinations.items())
     updates = list(
         selected_story_updates(
             db, topics=tuple(config.destinations), limit=_PENDING_BATCH
         )
     )
-    ordered = [(topic, update.story_id, update.number) for topic, update in updates]
-    draft_scope: list[object] = [
-        profile,
-        routes,
-        sorted(telegram_channel_titles(db).items()),
-        config.announcement_mode or "lead",
-        config.announcement_max_chars,
-        "mtproto-caption" if config.telegram_transport == "mtproto" else "bot",
-        "sources-ordered-by-publication-time-v1",
-    ]
-    if config.single_media:
-        draft_scope.append("single-media")
-    if config.uses_legacy_announcements:
-        draft_scope.extend(
-            (
-                "excerpt_options",
-                config.direct_excerpts,
-                config.direct_excerpt_max_chars,
-                config.indexed_excerpts,
-            )
-        )
     media = {
-        (update.story_id, update.number): media
+        (update.story_id, update.number): attachment
         for _, update in updates
         if (
-            media := _article_media(
+            attachment := _article_media(
                 db, update, sender=sender, single_media=config.single_media
             )
         )
     }
-    if media:
-        draft_scope.extend(("album_versions", sorted(media)))
     code_blocks = _article_codes(db, updates, sender) if config.include_code else {}
-    if code_blocks:
-        draft_scope.extend(("code-blocks", sorted(code_blocks.items())))
-    if config.group_articles:
-        draft_scope.extend(("group_articles", ordered))
-    if config.criteria_mode == "apply":
-        # A late highlight can change eligibility, priority, or the attribution links.
-        links = {
-            story: [
-                (item.id, item.revision, kind)
-                for item, kind in story_publications(db, story)
-            ]
-            for story in dict.fromkeys(story for _, story, _ in ordered)
-        }
-        draft_scope.extend((ordered, links))
-    draft_profile = sha256(
-        json.dumps(draft_scope, separators=(",", ":")).encode()
-    ).hexdigest()
-    eligible = set(ordered)
-    cached = read_draft(db, draft_key, draft_profile)
-    if cached:
-        if all(
-            any((topic, story, number) in eligible for topic in part.topic.split(","))
-            for part in cached
-            for story, number in part.updates
-        ):
-            count("digest_preparation", cached_parts=len(cached))
-            parts = cached
-        else:
-            clear_draft(db, draft_key, draft_profile)
-            parts = []
-    else:
-        parts = []
-
-    if not parts:
-        entries = build_digest_entries(db, config, client=client, routed_only=True)
-        parts = render_topic_parts(
-            entries,
-            config.destinations,
-            group_articles=config.group_articles,
-            album_versions=frozenset(media),
-            caption_media=config.telegram_transport == "mtproto",
-            code_blocks=code_blocks,
-        )
-        count("digest_preparation", entries=len(entries), parts=len(parts))
-        if parts:
-            parts = save_draft(db, draft_key, draft_profile, parts)
-    if parts and config.telegram_debug:
-        entries = describe_digest_entries(db, config, updates, client=None)
-        parts = add_debug_parts(parts, entries)
+    entries = describe_digest_entries(db, config, updates, client=None)
+    parts = render_topic_parts(
+        entries,
+        config.destinations,
+        group_articles=config.group_articles,
+        album_versions=frozenset(media),
+        caption_media=config.telegram_transport == "mtproto",
+        code_blocks=code_blocks,
+        debug=config.telegram_debug,
+    )
+    count("digest_preparation", entries=len(entries), parts=len(parts))
     return with_attachments(
         media, parts, captions=config.telegram_transport == "mtproto"
     )
@@ -399,7 +329,7 @@ def preview_telegram(
             sender = stack.enter_context(
                 open_mtproto_sender(data_dir, config.destinations.values())
             )
-        parts = _pending_parts(db, config, slot or "manual-preview", sender=sender)
+        parts = _pending_parts(db, config, sender=sender)
         return [
             *previews.values(),
             *(
@@ -500,9 +430,7 @@ def export_test_digest(
                 break
         if not updates:
             return DispatchResult()
-        entries = describe_digest_entries(
-            db, config, updates, client=None if versions else configured_model(config)
-        )
+        entries = describe_digest_entries(db, config, updates, client=None)
         code_blocks = (
             _article_codes(db, updates, sender)
             if with_code or config.include_code
@@ -702,9 +630,7 @@ def _run_export(
                 )
         if stage:
             with measure("digest_preparation"):
-                parts = _pending_parts(
-                    db, config, slot or "manual-preview", sender=sender
-                )
+                parts = _pending_parts(db, config, sender=sender)
                 if parts:
                     stage_edition(
                         db, slot or _manual_edition_key(parts), parts, now=now

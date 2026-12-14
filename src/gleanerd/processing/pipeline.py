@@ -39,6 +39,7 @@ from gleanerd.storage import (
     CriterionEvaluation,
     PendingPublication,
     Story,
+    StoryUpdate,
     defer_publication,
     finish_blank,
     first_story_update,
@@ -480,12 +481,27 @@ def _process_publication(
         story = replace(
             story, description=excerpt, update_number=story.update_number + 1
         )
+    announcement = None
+    if contribution != "repeat":
+        # Imported lazily to keep the digest's repeat helpers independent.
+        from gleanerd.digest import prepare_announcement
+
+        update = StoryUpdate(
+            story.id,
+            story.update_number,
+            item.id,
+            excerpt,
+            contribution,
+            item.publication.source_id,
+        )
+        announcement = prepare_announcement(config, client, update, item)
     if save_processing_result(
         db,
         item,
         story,
         contribution=contribution,
         record_update=contribution != "repeat",
+        announcement=announcement,
         expected_story_update=existing_story.update_number if existing_story else None,
     ):
         record_grouping(

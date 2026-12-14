@@ -186,7 +186,10 @@ description in the publication's language. `excerpt` quotes a model-selected
 sentence range. A disallowed model call or an unusable reply falls back to
 the lead. `processing.announcement_max_chars` limits the result to 1–1200
 characters, including any truncation ellipsis, and defaults to 256.
-Announcement settings affect digest preparation and draft reuse.
+Prepare and store the announcement when the story version is processed.
+Changing announcement settings affects subsequent processing, not existing
+versions. Old versions without a stored announcement use a fixed lead fallback
+without calling a model or modifying their records.
 
 Older settings remain available for existing configurations without the
 new announcement settings. `processing.direct_excerpts` bypasses generation
@@ -360,8 +363,8 @@ An explicit test list resolves exact story IDs and update numbers from the
 local database before contacting Telegram. All entries use the requested
 configured test destination and the list order. It reads stored versions,
 including already delivered ones, and uses the ordinary reversible test journal.
-Debug rendering keeps one numbered source list and story/version per text
-message and separates debug drafts from ordinary ones. Both ordinary and
+Debug rendering adds numbered source lists and story/version messages to
+ordinary output. Both ordinary and
 debug rendering include versioned source publications only from the selected
 version and earlier versions. Repeats and verified forwards can still supply
 links. Confirmed Telegram deliveries use the stored rendered contents.
@@ -379,15 +382,13 @@ can miss translations or join articles sharing generic title words. It
 only changes presentation. Telegram size limits still split lists. A part
 stores its distinct topic keys separated by commas (excluded by the key
 grammar). Preview and retry require every key to still route to the stored
-channel. Grouping and ordered versions participate in draft invalidation.
+channel. Grouping is applied when preparing output.
 
 Each scheduled edition uses the local date in the configured IANA time zone
 as its key. The daily window opens at the configured wall-clock time. Preview
-and export share the formatter and the same draft payloads. Drafts preserve
-the exact HTML and source links until staging, while story versions remain
-eligible and no delivery rows exist. Changes to the profile, route,
-announcement settings, source titles or eligibility invalidate affected
-drafts.
+and export share the formatter. Previews do not reserve versions or cache
+rendered payloads. Sources arriving before staging can appear in the export.
+Staging records the payload for reliable delivery and retries.
 A restarted process can resume due parts of a staged edition independently of
 the daily window.
 
@@ -493,7 +494,7 @@ attachment in source order. The original links stay in the rendered article.
 With `export.telegram.include_code` enabled, retrieve the representative
 Telegram post during MTProto preparation. Prefer a preformatted entity,
 then inline code. Escape the result as HTML and keep it only within the
-code, message, and caption limits. The draft key includes the selected code.
+code, message, and caption limits.
 Resolve message IDs from storage when preparing a delivery. With MTProto,
 use the rendered article as a caption on the first attachment in a single
 request and keep the remaining items captionless. A self-parent row in

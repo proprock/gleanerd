@@ -209,7 +209,7 @@ def test_criteria_migration_keeps_pending_publications(downgrade_to_v12, databas
         evaluation = CriterionEvaluation("highlight", ("fixture",))
         save_criterion_evaluation(db, item, "versioned-rules", evaluation)
         assert read_criterion_evaluation(db, item, "versioned-rules") == evaluation
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 21
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 22
         assert db.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
 
 
@@ -238,7 +238,7 @@ def test_suppression_migration_keeps_cached_criteria(downgrade_to_v12, database_
         assert (
             db.execute("SELECT suppressed FROM publication_criteria").fetchone()[0] == 0
         )
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 21
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 22
 
 
 def test_v16_media_migration_keeps_unknown_and_does_not_requeue(database_path):
@@ -257,10 +257,11 @@ def test_v16_media_migration_keeps_unknown_and_does_not_requeue(database_path):
         db.execute("ALTER TABLE publications DROP COLUMN has_media")
         db.execute("ALTER TABLE sources DROP COLUMN title")
         db.execute("ALTER TABLE telegram_test_parts DROP COLUMN transport")
+        db.execute("ALTER TABLE story_updates DROP COLUMN announcement")
         db.execute("PRAGMA user_version=16")
 
     with closing(open_database(database_path)) as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 21
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 22
         assert get_publication(db, item.id) == item
         assert item.publication.has_media is None
         assert pending_publications(db, limit=1) == []
@@ -335,10 +336,11 @@ def test_v17_upgrade_adds_test_export_journal(database_path):
         save_publication(db, _publication("A synthetic pilot article."))
         db.execute("DROP TABLE telegram_test_parts")
         db.execute("ALTER TABLE sources DROP COLUMN title")
+        db.execute("ALTER TABLE story_updates DROP COLUMN announcement")
         db.execute("PRAGMA user_version=17")
 
     with closing(open_database(database_path)) as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 21
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 22
         assert db.execute("SELECT COUNT(*) FROM telegram_test_parts").fetchone()[0] == 0
         assert db.execute("SELECT text FROM publications").fetchone()[0] == (
             "A synthetic pilot article."
@@ -362,11 +364,12 @@ def test_v18_upgrade_keeps_channel_cursor_when_title_is_refreshed(tmp_path):
             ALTER TABLE sources DROP COLUMN title;
             INSERT INTO sources (id, kind, native_identity, enabled, cursor)
             VALUES ('news', 'telegram', '1234', 1, '42');
+            ALTER TABLE story_updates DROP COLUMN announcement;
             PRAGMA user_version=18;
         """)
 
     with closing(open_database(path)) as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 21
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 22
         from gleanerd.storage import telegram_channel_titles
 
         assert telegram_channel_titles(db) == {}
@@ -397,11 +400,12 @@ def test_v19_upgrade_preserves_test_messages_and_assigns_bot_transport(tmp_path)
                 message_ids TEXT
             );
             INSERT INTO telegram_test_parts VALUES (1, -1000000001234, '[39,43]');
+            ALTER TABLE story_updates DROP COLUMN announcement;
             PRAGMA user_version=19;
         """)
 
     with closing(open_database(path)) as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 21
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 22
         from gleanerd.export.test_run import test_run_transport
 
         assert test_run_transport(db) == "bot"

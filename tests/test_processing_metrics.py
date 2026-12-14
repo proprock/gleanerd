@@ -261,6 +261,12 @@ def test_cycle_distinguishes_selection_and_digest_failures(cycle, monkeypatch):
         def send(self, destination, html):
             return 1
 
+    process = app.run_cycle
+    monkeypatch.setattr(
+        app,
+        "run_cycle",
+        lambda config: process(replace(config, announcement_mode="summary")),
+    )
     export = app.export_due_digest
     monkeypatch.setattr(
         app,
@@ -283,7 +289,7 @@ def test_cycle_distinguishes_selection_and_digest_failures(cycle, monkeypatch):
     assert event["stages"]["profile_selection"]["counts"]["deferred"] == 1
     assert event["stages"]["model_selection"]["failures"] == {"invalid_response": 1}
     assert event["stages"]["digest_preparation"]["counts"] == {"entries": 1, "parts": 1}
-    assert event["stages"]["model_excerpt"]["failures"] == {"invalid_response": 1}
+    assert event["stages"]["model_excerpt"]["failures"] == {"invalid_response": 2}
     assert "private malformed reply" not in output.err
 
 

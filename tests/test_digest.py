@@ -13,6 +13,7 @@ from gleanerd.publications import Publication
 from gleanerd.storage import (
     Source,
     Story,
+    StoryUpdate,
     mark_story_update_shown,
     open_database,
     pending_publications,
@@ -49,7 +50,21 @@ class _SummaryEndpoint:
         return io.BytesIO(json.dumps(body).encode())
 
 
-def _store(db, publications):
+def _prepare(item, story, config, client, contribution):
+    from gleanerd.digest import prepare_announcement
+
+    update = StoryUpdate(
+        story.id,
+        story.update_number,
+        item.id,
+        story.description,
+        contribution,
+        item.publication.source_id,
+    )
+    return prepare_announcement(config, client, update, item)
+
+
+def _store(db, publications, *, config=None, client=None):
     for source, text, language, contribution in publications:
         save_source(db, Source(source, "rss", f"https://{source}.example.org/feed"))
         save_publication(
@@ -72,6 +87,11 @@ def _store(db, publications):
             story,
             contribution=contribution,
             record_update=contribution != "repeat",
+            announcement=(
+                _prepare(item, story, config, client, contribution)
+                if config is not None and contribution != "repeat"
+                else None
+            ),
         )
 
 
@@ -130,17 +150,19 @@ def test_invalid_summary_falls_back_to_attributed_source_excerpt(tmp_path, reply
     from gleanerd.digest import build_digest_entries
 
     config = replace(_CONFIG, direct_excerpt_max_chars=0)
+    endpoint = _SummaryEndpoint(reply=reply)
     client = ModelClient(
         ModelSettings("http://127.0.0.1:8080/v1", "fixture"),
-        opener=_SummaryEndpoint(reply=reply),
+        opener=endpoint,
     )
     with closing(open_database(tmp_path / "test.sqlite3")) as db:
-        _store(db, [("ru", _RUSSIAN, "ru", "original")])
+        _store(db, [("ru", _RUSSIAN, "ru", "original")], config=config, client=client)
         select_stories(db, config, client=client, limit=10)
 
         (entry,) = build_digest_entries(db, config, client=client)
         assert entry.render_text() == f"{_RUSSIAN}\n\nru https://ru.example.org/story"
         assert entry.source_links[0].publication_id == 1
+        assert len(endpoint.requests) == 1
 
 
 def test_digest_leads_with_the_telegram_original_even_when_copy_is_ingested_first(
@@ -243,7 +265,7 @@ def test_direct_excerpt_reuses_complete_original_and_links(tmp_path):
         ModelSettings("http://127.0.0.1:8080/v1", "fixture"), opener=endpoint
     )
     with closing(open_database(tmp_path / "digest.db")) as db:
-        _store(db, [("ru", _RUSSIAN, "ru", "original")])
+        _store(db, [("ru", _RUSSIAN, "ru", "original")], config=config, client=client)
         select_stories(db, config, client=client, limit=1)
         (entry,) = build_digest_entries(db, config, client=client)
         assert not endpoint.requests
@@ -330,12 +352,14 @@ def test_configured_direct_limit_uses_display_text_and_keeps_source(
             db, Publication("ru", "1", text, _NOW, original_url="https://example.org/1")
         )
         (item,) = pending_publications(db, limit=1)
+        story = Story("id", text, "", 0, 1)
         save_processing_result(
             db,
             item,
-            Story("id", text, "", 0, 1),
+            story,
             contribution="original",
             record_update=True,
+            announcement=_prepare(item, story, config, client, "original"),
         )
         select_stories(db, config, client=None, limit=1)
         (entry,) = build_digest_entries(db, config, client=client)
@@ -377,12 +401,14 @@ def test_indexed_excerpt_uses_one_request_and_safe_fallback(tmp_path, start, end
         save_source(db, Source("en", "rss", "https://example.org"))
         save_publication(db, Publication("en", "1", body, _NOW))
         (item,) = pending_publications(db, limit=1)
+        story = Story("id", body, "", 0, 1)
         save_processing_result(
             db,
             item,
-            Story("id", body, "", 0, 1),
+            story,
             contribution="original",
             record_update=True,
+            announcement=_prepare(item, story, cfg, client, "original"),
         )
         select_stories(db, cfg, client=None, limit=1)
         (entry,) = build_digest_entries(db, cfg, client=client)
@@ -480,6 +506,8 @@ def test_announcement_modes_respect_limit_and_fall_back(
         _store(
             db,
             [("en", "A telescope found a planet.\n\nData followed.", "en", "original")],
+            config=config,
+            client=client,
         )
         select_stories(db, config, client=None, limit=1)
         (entry,) = build_digest_entries(db, config, client=client)
@@ -542,7 +570,7 @@ def test_telegram_links_use_channel_title_or_public_name(tmp_path, title, url, l
     assert f'<a href="{url}">{escape(label)}</a>' in part.html
 
 
-def test_preview_refreshes_when_length_or_telegram_title_changes(tmp_path):
+def test_preview_preserves_saved_announcement_when_config_changes(tmp_path):
     from gleanerd.app import preview_telegram
 
     config = replace(_CONFIG, announcement_mode="lead", announcement_max_chars=18)
@@ -556,12 +584,14 @@ def test_preview_refreshes_when_length_or_telegram_title_changes(tmp_path):
             ),
         )
         (item,) = pending_publications(db, limit=1)
+        story = Story("id", _RUSSIAN, "", 0, 1)
         save_processing_result(
             db,
             item,
-            Story("id", _RUSSIAN, "", 0, 1),
+            story,
             contribution="original",
             record_update=True,
+            announcement=_prepare(item, story, config, None, "original"),
         )
         select_stories(db, config, client=None, limit=1)
     (first,) = preview_telegram(config, data_dir=tmp_path)
@@ -570,7 +600,7 @@ def test_preview_refreshes_when_length_or_telegram_title_changes(tmp_path):
 
     longer = replace(config, announcement_max_chars=256)
     (second,) = preview_telegram(longer, data_dir=tmp_path)
-    assert second.html.startswith(_RUSSIAN)
+    assert second.html.startswith(_RUSSIAN[:17].rstrip() + "…")
     assert "Old channel title" in second.html
 
     with closing(open_database(database)) as db:

@@ -1,5 +1,3 @@
-import io
-import json
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
 
@@ -23,7 +21,7 @@ _DUE = datetime(2026, 12, 11, 7, 30, tzinfo=UTC)
 _CHANNEL = -1001234567890
 
 
-def test_preview_matches_scheduled_parts_and_does_not_consume_edition(
+def test_preview_does_not_consume_edition_and_export_includes_new_sources(
     tmp_path, monkeypatch
 ):
     from gleanerd.app import export_due_digest, preview_telegram
@@ -44,21 +42,10 @@ def test_preview_matches_scheduled_parts_and_does_not_consume_edition(
         timezone = "Europe/Warsaw"
     """)
     config = load_config(config_file)
-    summaries = []
 
     class Endpoint:
         def open(self, request, *, timeout):
-            data = json.loads(json.loads(request.data)["messages"][1]["content"])
-            publication = data["publication"]
-            pieces = publication["text"].split(". ")
-            text = pieces[0] + "." if not summaries else pieces[-1]
-            summaries.append(text)
-            reply = {"text": text, "publication_ids": [publication["publication_id"]]}
-            return io.BytesIO(
-                json.dumps(
-                    {"choices": [{"message": {"content": json.dumps(reply)}}]}
-                ).encode()
-            )
+            raise AssertionError("Existing updates must not invoke the model at export")
 
     client = ModelClient(
         ModelSettings("http://127.0.0.1:8080/v1", "fixture"), opener=Endpoint()
@@ -125,14 +112,16 @@ def test_preview_matches_scheduled_parts_and_does_not_consume_edition(
             contribution="repeat",
         )
 
+    (updated_preview,) = preview_telegram(config, data_dir=tmp_path, now=_DUE)
+    assert "https://late.example.org/repeat" not in preview.html
+    assert "https://late.example.org/repeat" in updated_preview.html
     assert (
         export_due_digest(
             config, data_dir=tmp_path, clock=lambda: _DUE, sender=FakeSender()
         ).sent
         == 1
     )
-    assert sent == [(_CHANNEL, preview.html)]
-    assert summaries == ["The telescope detected a comet."]
+    assert sent == [(_CHANNEL, updated_preview.html)]
 
     with closing(open_database(path)) as db:
         add_story(db, "second")
@@ -144,7 +133,7 @@ def test_preview_matches_scheduled_parts_and_does_not_consume_edition(
         == 0
     )
     (old,) = preview_telegram(config, data_dir=tmp_path, now=same_window)
-    assert old.html == preview.html and old.status == "sent"
+    assert old.html == updated_preview.html and old.status == "sent"
     assert (
         export_due_digest(
             config,

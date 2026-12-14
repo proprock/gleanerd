@@ -67,12 +67,12 @@ def _seed_updates(db):
         CREATE TABLE publications (id INTEGER, source_id TEXT);
         CREATE TABLE story_updates (
             story_id TEXT, number INTEGER, publication_id INTEGER, excerpt TEXT,
-            contribution TEXT, shown_at TEXT
+            contribution TEXT, shown_at TEXT, announcement TEXT
         );
         INSERT INTO publications VALUES (11, 'first'), (12, 'second');
-        INSERT INTO story_updates VALUES ('news', 1, 11, 'Original', 'original', 'archived');
-        INSERT INTO story_updates VALUES ('news', 2, 12, 'Updated', 'update', NULL);
-        INSERT INTO story_updates VALUES ('empty', 1, 12, '  ', 'original', NULL);
+        INSERT INTO story_updates VALUES ('news', 1, 11, 'Original', 'original', 'archived', NULL);
+        INSERT INTO story_updates VALUES ('news', 2, 12, 'Updated', 'update', NULL, NULL);
+        INSERT INTO story_updates VALUES ('empty', 1, 12, '  ', 'original', NULL, NULL);
     """)
 
 

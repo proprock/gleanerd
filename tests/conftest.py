@@ -41,6 +41,7 @@ def downgrade_to_v12():
         db.execute("ALTER TABLE publications DROP COLUMN has_media")
         db.execute("ALTER TABLE sources DROP COLUMN title")
         db.execute("ALTER TABLE telegram_test_parts DROP COLUMN transport")
+        db.execute("ALTER TABLE story_updates DROP COLUMN announcement")
         db.execute("PRAGMA user_version=12")
 
     return downgrade

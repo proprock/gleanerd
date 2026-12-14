@@ -1,7 +1,7 @@
 import json
 from collections.abc import Callable, Generator, Mapping, Sequence
 from contextlib import contextmanager
-from dataclasses import asdict, dataclass, replace
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from fcntl import LOCK_EX, LOCK_NB, flock
 from pathlib import Path
@@ -54,53 +54,6 @@ def export_lock(data_dir: Path) -> Generator[None]:
         yield
 
 
-def read_draft(db: Connection, key: str, profile_key: str) -> list[DigestPart]:
-    row = db.execute(
-        "SELECT parts FROM edition_drafts WHERE edition_key = ? AND profile_key = ?",
-        (key, profile_key),
-    ).fetchone()
-    if not row:
-        return []
-    return [
-        DigestPart(
-            part["topic"],
-            part["destination"],
-            part["html"],
-            part["text_units"],
-            tuple((story, number) for story, number in part["updates"]),
-        )
-        for part in json.loads(row["parts"])
-    ]
-
-
-def save_draft(
-    db: Connection, key: str, profile_key: str, parts: Sequence[DigestPart]
-) -> list[DigestPart]:
-    with write_transaction(db):
-        existing = read_draft(db, key, profile_key)
-        if existing:
-            return existing
-        db.execute(
-            """
-            INSERT INTO edition_drafts (edition_key, profile_key, parts) VALUES (?, ?, ?)
-            ON CONFLICT(edition_key) DO UPDATE SET profile_key = excluded.profile_key, parts = excluded.parts
-            """,
-            (
-                key,
-                profile_key,
-                json.dumps([asdict(part) for part in parts], ensure_ascii=False),
-            ),
-        )
-    return list(parts)
-
-
-def clear_draft(db: Connection, key: str, profile_key: str) -> None:
-    db.execute(
-        "DELETE FROM edition_drafts WHERE edition_key = ? AND profile_key = ?",
-        (key, profile_key),
-    )
-
-
 def edition_exists(db: Connection, key: str) -> bool:
     return (
         db.execute(
@@ -116,7 +69,7 @@ def with_attachments(
     *,
     captions: bool = False,
 ) -> list[DigestPart]:
-    """Resolve media after draft lookup so late photos require no new summary."""
+    """Attach available media to rendered messages."""
     result = []
     for part in parts:
         result.append(part)
@@ -189,7 +142,6 @@ def stage_edition(
                     for story, version in part.updates
                 ),
             )
-        db.execute("DELETE FROM edition_drafts WHERE edition_key = ?", (key,))
     return True
 
 

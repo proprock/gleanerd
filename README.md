@@ -146,7 +146,8 @@ uv run --locked gleanerd --config .local/config.toml --preview-digest
 ```
 
 Under `[processing]`, choose how each article is introduced. These options
-apply to previews and delivery.
+apply when a new story version is processed. Its prepared announcement is
+stored once; changing these options affects subsequent processing only.
 
 ```toml
 [processing]
@@ -260,7 +261,7 @@ order and the `copy` label do not establish original authorship. The time of
 an ingested forward is not substituted for an unavailable original's time.
 Long diagnostic information may span multiple messages. Debug defaults to false.
 Debug information is generated when output is prepared, using the current
-system timezone; cached ordinary drafts do not contain diagnostic timestamps.
+system timezone; preview does not store diagnostic timestamps.
 
 Only one test export can be active per database. Undo deletes the text and
 every confirmed media item using the destination and transport stored in
@@ -294,12 +295,12 @@ A normal cycle can send one nonempty edition per local date from the configured
 time until midnight. It also checks for eligible retries from earlier editions.
 Schedule regular invocations of the existing command to run this unattended.
 
-`--preview-digest` shows the destination and exact HTML for the due edition
-and any ready retries. A preview of a new edition saves a draft without
-reserving story versions or sending anything. The scheduled job reuses the
-draft while its entries remain eligible under the same profile and routes.
-Later arrivals can join the next edition. `--send-digest` remains the explicit
-way to publish immediately.
+`--preview-digest` shows the destination and HTML currently prepared for the
+due edition and any ready retries, without reserving or sending stories. New
+sources that arrive before delivery can change the links shown in the final
+message. After delivery, repeats are stored for comparison but are not sent
+again. Substantive updates and corrections remain eligible for delivery.
+`--send-digest` remains the explicit way to publish immediately.
 
 An accepted correction cannot bring back a rejected original. An accepted
 unsent original keeps its topic even when a later correction is rejected.

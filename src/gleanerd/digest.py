@@ -152,16 +152,14 @@ def describe_digest_entries(
         representative = get_publication(db, update.publication_id)
         if representative is None:
             continue
-        if not config.uses_legacy_announcements:
-            description = _announcement(config, client, update)
-        elif closing_claim := _late_correction(update, representative):
-            description = closing_claim
-            detail("digest_preparation", late_corrections=1)
-        elif direct := _direct_text(config, update, representative):
-            description = direct
-            detail("digest_preparation", direct_excerpts=1)
-        else:
-            description = _description(config, client, update)
+        # Older databases have no saved announcement. Use a fixed, model-free
+        # display fallback so later configuration changes cannot rewrite it.
+        description = update.announcement
+        if description is None:
+            lead = _PARAGRAPH_BREAK.split(update.excerpt.strip(), maxsplit=1)[0]
+            description = _limit_announcement(
+                comparison_key(_RAW_URL.sub("", lead)), 256
+            )
         entries.append(
             DigestEntry(
                 update.story_id,
@@ -175,6 +173,24 @@ def describe_digest_entries(
             )
         )
     return entries
+
+
+def prepare_announcement(
+    config: Config,
+    client: ModelClient | None,
+    update: StoryUpdate,
+    item: PendingPublication,
+) -> str:
+    """Prepare an announcement once, before the story update is stored."""
+    if not config.uses_legacy_announcements:
+        return _announcement(config, client, update)
+    if closing_claim := _late_correction(update, item):
+        detail("digest_preparation", late_corrections=1)
+        return closing_claim
+    if direct := _direct_text(config, update, item):
+        detail("digest_preparation", direct_excerpts=1)
+        return direct
+    return _description(config, client, update)
 
 
 def _excerpt_sentences(text: str) -> list[str]:
