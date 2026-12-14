@@ -19,3 +19,17 @@ def l68_data(pytestconfig):
     if not path.is_dir():
         pytest.fail("--l68-data must point to the private L68 corpus directory.")
     return path.resolve()
+
+
+def pytest_configure(config):
+    config.addinivalue_line(
+        "markers", "export_close: run the real export summary and unread mark"
+    )
+
+
+@pytest.fixture(autouse=True)
+def _offline_export_close(request, monkeypatch):
+    """Keep tests offline and leave export closing to the tests that cover it."""
+    monkeypatch.delenv("GLEANERD_TELEGRAM_BOT_TOKEN", raising=False)
+    if request.node.get_closest_marker("export_close") is None:
+        monkeypatch.setattr("gleanerd.app._close_exports", lambda *args: ())

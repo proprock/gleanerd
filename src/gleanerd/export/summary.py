@@ -1,0 +1,237 @@
+"""Close a finished channel export: bot summary, then a manual unread mark.
+
+A post published through the reader's own session does not raise the reader's
+unread counter, so every nonempty export ends with Telegram's manual unread
+mark on the channel. An optional bot summary below the news gives counts since
+the previous export to the same channel and a link to the first news message.
+"""
+
+import sys
+from datetime import UTC, datetime
+from html import escape
+from sqlite3 import Connection
+from typing import Protocol, runtime_checkable
+
+from gleanerd.config import Destination
+from gleanerd.export.telegram import (
+    RejectDelivery,
+    RetryDelivery,
+    Sender,
+    TelegramAuthenticationError,
+    UncertainDelivery,
+)
+from gleanerd.storage import write_transaction
+
+
+@runtime_checkable
+class UnreadMarker(Protocol):
+    def mark_unread(self, destination: Destination, /) -> None: ...
+
+
+def _timestamp(moment: datetime) -> str:
+    return moment.astimezone(UTC).isoformat(timespec="microseconds")
+
+
+def message_link(destination: Destination, message_id: int) -> str:
+    channel = str(destination).removeprefix("-100")
+    return f"https://t.me/c/{channel}/{message_id}"
+
+
+def summary_html(
+    db: Connection,
+    destination: Destination,
+    *,
+    now: datetime,
+    exported: int,
+    first_message_id: int,
+) -> str:
+    """Count work since the previous export to this channel."""
+    previous = db.execute(
+        "SELECT max(finished_at) FROM channel_exports WHERE destination = ?",
+        (str(destination),),
+    ).fetchone()[0]
+    window = (previous or "0001-01-01T00:00:00+00:00", _timestamp(now))
+    received = db.execute(
+        """SELECT count(*) FROM publications
+        WHERE julianday(retrieved_at) > julianday(?)
+          AND julianday(retrieved_at) <= julianday(?)""",
+        window,
+    ).fetchone()[0]
+    outcomes = dict(
+        db.execute(
+            """SELECT outcome, count(DISTINCT publication_id) FROM decision_log
+            WHERE outcome IN ('duplicate', 'rejected')
+              AND julianday(recorded_at) > julianday(?)
+              AND julianday(recorded_at) <= julianday(?)
+            GROUP BY outcome""",
+            window,
+        )
+    )
+    link = escape(message_link(destination, first_message_id), quote=True)
+    return "\n".join(
+        (
+            "<b>Export summary</b>",
+            f"Input: {received}",
+            f"Duplicates: {outcomes.get('duplicate', 0)}",
+            f"Rejected: {outcomes.get('rejected', 0)}",
+            f"Exported: {exported}",
+            f'<a href="{link}">First news</a>',
+        )
+    )
+
+
+def record_export(
+    db: Connection,
+    destination: Destination,
+    export_key: str,
+    *,
+    now: datetime,
+    exported: int,
+    first_message_id: int,
+    summary: bool,
+) -> None:
+    """Journal a finished export once, before any summary or mark is sent."""
+    html = (
+        summary_html(
+            db,
+            destination,
+            now=now,
+            exported=exported,
+            first_message_id=first_message_id,
+        )
+        if summary
+        else None
+    )
+    db.execute(
+        """INSERT OR IGNORE INTO channel_exports
+        (destination, export_key, finished_at, summary_html, summary_status)
+        VALUES (?, ?, ?, ?, ?)""",
+        (
+            str(destination),
+            export_key,
+            _timestamp(now),
+            html,
+            "pending" if summary else "disabled",
+        ),
+    )
+
+
+def record_finished_editions(db: Connection, *, now: datetime, summary: bool) -> None:
+    """Journal each edition whose parts for a channel are all settled."""
+    rows = db.execute(
+        """
+        SELECT d.edition_key, d.destination,
+               (SELECT message_id FROM deliveries f
+                WHERE f.edition_key = d.edition_key AND f.destination = d.destination
+                  AND f.status = 'sent' ORDER BY f.part_number LIMIT 1) AS first_id,
+               (SELECT count(*) FROM delivery_updates u JOIN deliveries s
+                  ON s.destination = u.destination AND s.delivery_key = u.delivery_key
+                WHERE s.edition_key = d.edition_key AND s.destination = d.destination
+                  AND s.status = 'sent') AS exported
+        FROM deliveries d
+        WHERE d.edition_key IS NOT NULL
+          AND NOT EXISTS (
+              SELECT 1 FROM channel_exports c
+              WHERE c.destination = d.destination AND c.export_key = d.edition_key)
+        GROUP BY d.edition_key, d.destination
+        HAVING sum(d.status IN ('pending', 'sending')) = 0
+           AND sum(d.status = 'sent') > 0
+        ORDER BY min(d.rowid)
+        """
+    ).fetchall()
+    for edition_key, destination, first_id, exported in rows:
+        with write_transaction(db):
+            record_export(
+                db,
+                int(destination),
+                edition_key,
+                now=now,
+                exported=exported,
+                first_message_id=first_id,
+                summary=summary,
+            )
+
+
+def close_exports(
+    db: Connection, reader: UnreadMarker, bot: Sender | None
+) -> tuple[int, ...]:
+    """Send pending summaries, then mark each exported channel unread.
+
+    The unread mark does not wait for a summary: news in a channel is enough.
+
+    Returns the message IDs of summaries sent now.
+    """
+    sent: list[int] = []
+    pending = db.execute(
+        """SELECT destination, export_key, summary_html FROM channel_exports
+        WHERE summary_status = 'pending' ORDER BY finished_at"""
+    ).fetchall()
+    for destination, export_key, html in pending:
+        if bot is None:
+            print(
+                "Export summary is waiting: set GLEANERD_TELEGRAM_BOT_TOKEN "
+                "or disable export.telegram.summary.",
+                file=sys.stderr,
+            )
+            break
+        try:
+            message_id = bot.send(int(destination), html)
+        except (RetryDelivery, TelegramAuthenticationError) as error:
+            print(f"Export summary will be retried. {error}", file=sys.stderr)
+            break
+        except (RejectDelivery, UncertainDelivery) as error:
+            status = "rejected" if isinstance(error, RejectDelivery) else "uncertain"
+            print(f"Export summary {status}. {error}", file=sys.stderr)
+            _set(db, destination, export_key, summary_status=status)
+            continue
+        _set(
+            db,
+            destination,
+            export_key,
+            summary_status="sent",
+            summary_message_id=message_id,
+        )
+        sent.append(message_id)
+    unmarked = [
+        row[0]
+        for row in db.execute(
+            "SELECT DISTINCT destination FROM channel_exports WHERE unread_at IS NULL"
+        )
+    ]
+    for destination in unmarked:
+        try:
+            reader.mark_unread(int(destination))
+        except (RetryDelivery, RejectDelivery, UncertainDelivery) as error:
+            print(f"Unread mark will be retried. {error}", file=sys.stderr)
+            continue
+        with write_transaction(db):
+            db.execute(
+                """UPDATE channel_exports SET unread_at = ?
+                WHERE destination = ? AND unread_at IS NULL""",
+                (_timestamp(datetime.now(UTC)), destination),
+            )
+    return tuple(sent)
+
+
+def _set(db: Connection, destination: str, export_key: str, **values: object) -> None:
+    columns = ", ".join(f"{name} = ?" for name in values)
+    with write_transaction(db):
+        db.execute(
+            f"UPDATE channel_exports SET {columns} WHERE destination = ? AND export_key = ?",
+            (*values.values(), destination, export_key),
+        )
+
+
+def forget_test_exports(db: Connection) -> None:
+    """Drop removed test exports so the next window starts at a real export."""
+    db.execute("DELETE FROM channel_exports WHERE export_key LIKE 'test:%'")
+
+
+def has_open_exports(db: Connection) -> bool:
+    return (
+        db.execute(
+            """SELECT 1 FROM channel_exports
+            WHERE summary_status = 'pending' OR unread_at IS NULL LIMIT 1"""
+        ).fetchone()
+        is not None
+    )

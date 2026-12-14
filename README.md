@@ -136,6 +136,16 @@ not marked.
 - `debug`: add messages with numbered source links, publication times
   (`DD.MM.YY HH:MM`, local time), story ID and version.
 
+`summary` (true by default) makes the bot post a short summary below each
+nonempty export in every channel: publications received, duplicates and
+rejections since the previous export to that channel, news exported to it, and
+a link to the first exported news message. It needs
+`GLEANERD_TELEGRAM_BOT_TOKEN` and the bot as a channel admin; without the token
+the summary waits and is retried. Independently of this option, the reader
+session marks each channel with new news as unread, because posts sent through
+the reader's own account do not raise its unread counter. The test export does
+the same, and `--undo-test-digest` also removes its summary.
+
 Original albums and unprotected, non-expiring photos and documents are reused
 without downloading. The announcement and links become the caption (up to
 1,024 UTF-16 units). If the media is rejected, the text is sent alone.

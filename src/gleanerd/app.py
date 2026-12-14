@@ -1,6 +1,7 @@
 import argparse
 import asyncio
 import json
+import os
 import sys
 from collections.abc import Callable, Sequence
 from contextlib import ExitStack, closing
@@ -23,6 +24,7 @@ from gleanerd.config import (
 )
 from gleanerd.decisions import print_decisions
 from gleanerd.digest import DigestEntry, build_digest_entries, describe_digest_entries
+from gleanerd.export.bot import BotSender
 from gleanerd.export.delivery import (
     DispatchResult,
     delivery_status,
@@ -38,6 +40,14 @@ from gleanerd.export.delivery import (
     with_attachments,
 )
 from gleanerd.export.mtproto import open_mtproto_sender
+from gleanerd.export.summary import (
+    UnreadMarker,
+    close_exports,
+    forget_test_exports,
+    has_open_exports,
+    record_export,
+    record_finished_editions,
+)
 from gleanerd.export.telegram import (
     DigestPart,
     RejectDelivery,
@@ -337,8 +347,9 @@ def export_digest(
     data_dir: Path = Path(".local"),
     clock: Callable[[], datetime] = _utc_now,
     sender: Sender | None = None,
+    bot: Sender | None = None,
 ) -> DispatchResult:
-    return _run_export(config, data_dir, clock, sender, scheduled=False)
+    return _run_export(config, data_dir, clock, sender, bot, scheduled=False)
 
 
 def export_test_digest(
@@ -437,7 +448,49 @@ def export_test_digest(
                 debug=config.telegram_debug,
             )
         ]
-        return send_test_parts(db, sender, destination, with_attachments(media, parts))
+        result = send_test_parts(
+            db, sender, destination, with_attachments(media, parts)
+        )
+        _close_test_export(db, config, sender, destination, now=_utc_now())
+        return result
+
+
+def _close_test_export(
+    db: Connection,
+    config: Config,
+    sender: Sender,
+    destination: int,
+    *,
+    now: datetime,
+) -> None:
+    """Summarize a test export like a regular one and journal the summary."""
+    first = db.execute(
+        """SELECT message_ids FROM telegram_test_parts
+        WHERE message_ids IS NOT NULL ORDER BY part_number LIMIT 1"""
+    ).fetchone()
+    if first is None:
+        return
+    exported = db.execute(
+        """SELECT count(DISTINCT story_id || '/' || number)
+        FROM telegram_reaction_targets WHERE is_test = 1 AND active = 1"""
+    ).fetchone()[0]
+    with write_transaction(db):
+        record_export(
+            db,
+            destination,
+            f"test:{now.isoformat()}",
+            now=now,
+            exported=exported,
+            first_message_id=json.loads(first[0])[0],
+            summary=config.export_summary,
+        )
+    for message_id in _close_exports(db, config, sender, None):
+        db.execute(
+            """INSERT INTO telegram_test_parts (part_number, destination, message_ids)
+            VALUES ((SELECT coalesce(max(part_number), 0) + 1 FROM telegram_test_parts),
+                    ?, ?)""",
+            (destination, json.dumps([message_id])),
+        )
 
 
 def undo_test_digest(
@@ -463,6 +516,7 @@ def undo_test_digest(
                         db, row["destination"], json.loads(row["message_ids"])
                     )
                 db.execute("DELETE FROM telegram_test_parts")
+                forget_test_exports(db)
             return 0
         if not has_test_run(db):
             return 0
@@ -474,7 +528,11 @@ def undo_test_digest(
                 )
             )
             sender = stack.enter_context(open_mtproto_sender(data_dir, destinations))
-        return undo_test_parts(db, sender)
+        removed = undo_test_parts(db, sender)
+        if not has_test_run(db):
+            with write_transaction(db):
+                forget_test_exports(db)
+        return removed
 
 
 def export_due_digest(
@@ -483,12 +541,13 @@ def export_due_digest(
     data_dir: Path = Path(".local"),
     clock: Callable[[], datetime] = _utc_now,
     sender: Sender | None = None,
+    bot: Sender | None = None,
 ) -> DispatchResult:
     if config.telegram_mode == "stream":
-        return _run_export(config, data_dir, clock, sender, scheduled=False)
+        return _run_export(config, data_dir, clock, sender, bot, scheduled=False)
     if config.export_schedule is None:
         return DispatchResult()
-    return _run_export(config, data_dir, clock, sender, scheduled=True)
+    return _run_export(config, data_dir, clock, sender, bot, scheduled=True)
 
 
 def collect_telegram_reactions(
@@ -513,6 +572,7 @@ def _run_export(
     data_dir: Path,
     clock: Callable[[], datetime],
     sender: Sender | None,
+    bot: Sender | None,
     *,
     scheduled: bool,
 ) -> DispatchResult:
@@ -578,16 +638,36 @@ def _run_export(
                     stage_edition(
                         db, slot or _manual_edition_key(parts), parts, now=now
                     )
-        if not ready_to_send(db, clock()):
-            return DispatchResult(uncertain=recovered, rejected=rejected)
-        if sender is None:
-            sender = stack.enter_context(open_mtproto_sender(data_dir, destinations))
-        result = dispatch_pending(db, sender, clock=clock)
+        result = DispatchResult()
+        if ready_to_send(db, clock()):
+            if sender is None:
+                sender = stack.enter_context(
+                    open_mtproto_sender(data_dir, destinations)
+                )
+            result = dispatch_pending(db, sender, clock=clock)
+        record_finished_editions(db, now=clock(), summary=config.export_summary)
+        if has_open_exports(db):
+            if sender is None:
+                sender = stack.enter_context(
+                    open_mtproto_sender(data_dir, destinations)
+                )
+            _close_exports(db, config, sender, bot)
         return replace(
             result,
             uncertain=result.uncertain + recovered,
             rejected=result.rejected + rejected,
         )
+
+
+def _close_exports(
+    db: Connection, config: Config, reader: Sender, bot: Sender | None
+) -> tuple[int, ...]:
+    if not isinstance(reader, UnreadMarker):
+        raise ConfigError("The Telegram sender cannot mark a channel unread.")
+    if bot is None and config.export_summary:
+        token = os.environ.get("GLEANERD_TELEGRAM_BOT_TOKEN")
+        bot = BotSender(token) if token else None
+    return close_exports(db, reader, bot)
 
 
 def _manual_edition_key(parts: Sequence[DigestPart]) -> str:

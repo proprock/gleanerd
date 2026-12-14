@@ -128,6 +128,7 @@ class Config:
     single_media: bool = False
     include_code: bool = False
     telegram_debug: bool = False
+    export_summary: bool = True
     announcement_mode: AnnouncementMode = "lead"
     announcement_max_chars: int = DEFAULT_ANNOUNCEMENT_MAX_CHARS
 
@@ -175,6 +176,9 @@ def load_config(path: Path) -> Config:
     telegram_debug = telegram.get("debug", False)
     if not isinstance(telegram_debug, bool):
         raise ConfigError("export.telegram.debug must be a boolean.")
+    export_summary = telegram.get("summary", True)
+    if not isinstance(export_summary, bool):
+        raise ConfigError("export.telegram.summary must be a boolean.")
     schedule = _export_schedule(export)
     if delivery_mode == "stream" and schedule is not None:
         raise ConfigError("Remove export.schedule to enable stream delivery.")
@@ -275,6 +279,7 @@ def load_config(path: Path) -> Config:
         single_media=single_media,
         include_code=include_code,
         telegram_debug=telegram_debug,
+        export_summary=export_summary,
         telegram_folders=_telegram_folders(data, criteria),
         telegram_history=_telegram_history(data),
         criteria=criteria,

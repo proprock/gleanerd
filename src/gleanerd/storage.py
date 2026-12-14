@@ -143,6 +143,18 @@ CREATE TABLE IF NOT EXISTS delivery_updates (
     FOREIGN KEY (destination, delivery_key) REFERENCES deliveries(destination, delivery_key)
 );
 
+CREATE TABLE IF NOT EXISTS channel_exports (
+    destination TEXT NOT NULL,
+    export_key TEXT NOT NULL,
+    finished_at TEXT NOT NULL,
+    summary_html TEXT,
+    summary_status TEXT NOT NULL
+        CHECK (summary_status IN ('disabled', 'pending', 'sent', 'uncertain', 'rejected')),
+    summary_message_id INTEGER,
+    unread_at TEXT,
+    PRIMARY KEY (destination, export_key)
+);
+
 CREATE TABLE IF NOT EXISTS telegram_test_parts (
     part_number INTEGER PRIMARY KEY,
     destination INTEGER NOT NULL,
