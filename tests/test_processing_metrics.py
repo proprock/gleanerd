@@ -45,8 +45,7 @@ def cycle(tmp_path, monkeypatch, capsys):
         [export.telegram.channels]
         science = -1001234567890
         [export.schedule]
-        time = "00:00"
-        timezone = "UTC"
+        interval_hours = 1
     """)
     path = data / "gleanerd.sqlite3"
     with closing(open_database(path)) as db:

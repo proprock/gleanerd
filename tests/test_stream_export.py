@@ -19,7 +19,7 @@ from gleanerd.storage import (
 )
 
 
-@pytest.mark.parametrize("value", ['"unknown"', "true", "1"])
+@pytest.mark.parametrize("value", ['"unknown"', '"daily"', "true", "1"])
 def test_invalid_telegram_mode_is_rejected(tmp_path, value):
     path = tmp_path / "config.toml"
     path.write_text(f"[export.telegram]\nmode = {value}\n")
@@ -27,14 +27,13 @@ def test_invalid_telegram_mode_is_rejected(tmp_path, value):
         load_config(path)
 
 
-def test_stream_and_daily_schedule_are_mutually_exclusive(tmp_path):
+def test_stream_and_hourly_schedule_are_mutually_exclusive(tmp_path):
     path = tmp_path / "config.toml"
     path.write_text("""
         [export.telegram]
         mode = "stream"
         [export.schedule]
-        time = "08:30"
-        timezone = "Europe/Warsaw"
+        interval_hours = 1
     """)
     with pytest.raises(ConfigError):
         load_config(path)

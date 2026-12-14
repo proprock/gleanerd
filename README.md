@@ -275,24 +275,25 @@ and remove any remaining test messages. Then run `--undo-test-digest
 For incremental delivery, set `mode = "stream"` in `[export.telegram]`
 and remove `[export.schedule]`. This enables sending during every regular
 cycle, including pending eligible versions on the first run. Preview first.
-The default `daily` mode sends automatically only with a schedule.
+The default `scheduled` mode sends automatically only with a schedule.
 
 Optional `group_articles = true` in the same section groups articles
 within each destination in either mode. A shared pair of capitalized words
 such as “Unreal Engine” can form a list. Every article keeps its description
 and links. Other articles are sent individually. The default is false.
 
-For scheduled export, add a daily time and an IANA time zone to the local
-configuration:
+For scheduled export, add this section to the local configuration. The
+default interval is one hour:
 
 ```toml
 [export.schedule]
-time = "08:30"
-timezone = "Europe/Warsaw"
+interval_hours = 1
 ```
 
-A normal cycle can send one nonempty edition per local date from the configured
-time until midnight. It also checks for eligible retries from earlier editions.
+A normal cycle can send one nonempty edition per interval, aligned to UTC hour
+boundaries. It also checks for eligible retries from earlier editions.
+The interval is a clock window, so sends near adjacent boundaries can be less
+than an hour apart. Without the section scheduled export remains disabled.
 Schedule regular invocations of the existing command to run this unattended.
 
 `--preview-digest` shows the destination and HTML currently prepared for the

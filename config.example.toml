@@ -75,7 +75,7 @@ include_code = false
 # Send each article as text with every source link numbered and the story ID below.
 debug = false
 # Set to "stream" to send each nonempty cycle. Remove export.schedule first.
-mode = "daily"
+mode = "scheduled"
 # List articles sharing a proper name together after routing.
 group_articles = false
 
@@ -83,7 +83,6 @@ group_articles = false
 technology = "https://t.me/c/1234567890/42"
 science = "https://t.me/example_science"
 
-# Enable this section and set a local daily publication time to schedule export.
+# Enable this section to schedule export; the default interval is one hour.
 # [export.schedule]
-# time = "08:30"
-# timezone = "Europe/Warsaw"
+# interval_hours = 1

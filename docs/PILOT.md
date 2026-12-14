@@ -199,9 +199,9 @@ launchctl print "$domain/local.gleanerd.telegram"
 launchctl print "$domain/local.gleanerd.cycle"
 ```
 
-Once the restart and preview checks pass, enable `[export.schedule]` and
-choose a local time and IANA time zone. The cycle loads the file on each run
-and can send the daily edition when due. Inspect delivery state with
+Once the restart and preview checks pass, enable `[export.schedule]`. Its
+default interval is one hour. The cycle loads the file on each run and can send
+the scheduled edition when due. Inspect delivery state with
 `--status`. Use the following commands to stop the jobs before maintenance
 or restore:
 

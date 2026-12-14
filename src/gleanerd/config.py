@@ -2,11 +2,10 @@ import re
 import tomllib
 from collections.abc import Iterator
 from dataclasses import dataclass, field
-from datetime import datetime, time
+from datetime import datetime
 from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 type Destination = int | str
 type TelegramTransport = Literal["bot", "mtproto"]
@@ -53,35 +52,27 @@ class ComparisonSettings:
 
 @dataclass(frozen=True)
 class ExportSchedule:
-    time: time
-    zone: ZoneInfo
+    interval_hours: int = 1
 
-    def edition_key(self, now: datetime) -> str | None:
+    def edition_key(self, now: datetime) -> str:
         if now.utcoffset() is None:
             raise ValueError("An export clock must provide a time zone.")
-        local = now.astimezone(self.zone)
-        if local.time() < self.time:
-            return None
-        return f"daily/{local.date().isoformat()}"
+        period = int(now.timestamp() // (self.interval_hours * 3600))
+        return f"interval/{self.interval_hours}/{period}"
 
 
 def _export_schedule(export: dict[str, object]) -> ExportSchedule | None:
-    raw = _table(export, "schedule")
-    if not raw:
+    if "schedule" not in export:
         return None
-    wall_time, zone = raw.get("time"), raw.get("timezone")
-    if not isinstance(wall_time, str) or not re.fullmatch(
-        r"[0-9]{2}:[0-9]{2}", wall_time
-    ):
-        raise ConfigError("export.schedule.time must be a quoted HH:MM value.")
-    if not isinstance(zone, str):
-        raise ConfigError("export.schedule.timezone must be an IANA zone name.")
-    try:
-        return ExportSchedule(time.fromisoformat(wall_time), ZoneInfo(zone))
-    except ValueError, ZoneInfoNotFoundError:
+    raw = _table(export, "schedule")
+    if raw.keys() - {"interval_hours"}:
+        raise ConfigError("export.schedule accepts only interval_hours.")
+    interval = raw.get("interval_hours", 1)
+    if type(interval) is not int or not 1 <= interval <= 8760:
         raise ConfigError(
-            "export.schedule requires a valid time and IANA zone name."
-        ) from None
+            "export.schedule.interval_hours must be an integer from 1 to 8760."
+        )
+    return ExportSchedule(interval)
 
 
 @dataclass(frozen=True)
@@ -115,7 +106,7 @@ class Config:
     direct_excerpt_max_chars: int | None = None
     indexed_excerpts: bool = False
     group_articles: bool = False
-    telegram_mode: Literal["daily", "stream"] = "daily"
+    telegram_mode: Literal["scheduled", "stream"] = "scheduled"
     telegram_transport: TelegramTransport = "bot"
     single_media: bool = False
     include_code: bool = False
@@ -147,9 +138,9 @@ def load_config(path: Path) -> Config:
     group_articles = telegram.get("group_articles", False)
     if not isinstance(group_articles, bool):
         raise ConfigError("export.telegram.group_articles must be a boolean.")
-    delivery_mode = telegram.get("mode", "daily")
-    if delivery_mode != "daily" and delivery_mode != "stream":
-        raise ConfigError("export.telegram.mode must be daily or stream.")
+    delivery_mode = telegram.get("mode", "scheduled")
+    if delivery_mode != "scheduled" and delivery_mode != "stream":
+        raise ConfigError("export.telegram.mode must be scheduled or stream.")
     transport = telegram.get("transport", "bot")
     if transport != "bot" and transport != "mtproto":
         raise ConfigError("export.telegram.transport must be bot or mtproto.")
@@ -285,7 +276,7 @@ def load_config(path: Path) -> Config:
         ),
         export_schedule=schedule,
         group_articles=group_articles,
-        telegram_mode="stream" if delivery_mode == "stream" else "daily",
+        telegram_mode="stream" if delivery_mode == "stream" else "scheduled",
         telegram_transport="mtproto" if transport == "mtproto" else "bot",
         single_media=single_media,
         include_code=include_code,

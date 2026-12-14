@@ -38,8 +38,7 @@ def test_preview_does_not_consume_edition_and_export_includes_new_sources(
         [export.telegram.channels]
         science = -1001234567890
         [export.schedule]
-        time = "08:30"
-        timezone = "Europe/Warsaw"
+        interval_hours = 1
     """)
     config = load_config(config_file)
 
@@ -79,19 +78,12 @@ def test_preview_does_not_consume_edition_and_export_includes_new_sources(
             sent.append((destination, html))
             return len(sent)
 
-    before = _DUE - timedelta(minutes=1)
-    assert preview_telegram(config, data_dir=tmp_path, now=before) == []
-    assert (
-        export_due_digest(
-            config, data_dir=tmp_path, clock=lambda: before, sender=FakeSender()
-        ).sent
-        == 0
-    )
     (preview,) = preview_telegram(config, data_dir=tmp_path, now=_DUE)
     assert preview.destination == _CHANNEL
     assert sent == []
     with closing(open_database(path)) as db:
-        assert not edition_exists(db, "daily/2026-12-11")
+        assert config.export_schedule is not None
+        assert not edition_exists(db, config.export_schedule.edition_key(_DUE))
         assert delivery_status(db) == ({}, [])
         save_source(db, Source("late", "rss", "https://late.example.org/feed"))
         save_publication(
@@ -125,7 +117,7 @@ def test_preview_does_not_consume_edition_and_export_includes_new_sources(
 
     with closing(open_database(path)) as db:
         add_story(db, "second")
-    same_window = _DUE + timedelta(hours=4)
+    same_window = _DUE + timedelta(minutes=10)
     assert (
         export_due_digest(
             config, data_dir=tmp_path, clock=lambda: same_window, sender=FakeSender()
@@ -138,7 +130,7 @@ def test_preview_does_not_consume_edition_and_export_includes_new_sources(
         export_due_digest(
             config,
             data_dir=tmp_path,
-            clock=lambda: _DUE + timedelta(days=1),
+            clock=lambda: _DUE + timedelta(hours=1),
             sender=FakeSender(),
         ).sent
         == 1
@@ -153,7 +145,7 @@ def test_invalid_schedule_is_rejected_at_config_load(tmp_path, time, zone):
         load_config(filename)
 
 
-def test_daily_window_previews_a_ready_retry_from_a_prior_day(tmp_path):
+def test_hourly_window_previews_a_ready_retry_from_a_prior_day(tmp_path):
     from gleanerd.app import export_due_digest, preview_telegram
     from gleanerd.export.delivery import dispatch_pending, stage_edition
     from gleanerd.export.telegram import DigestPart, RetryDelivery
@@ -164,8 +156,7 @@ def test_daily_window_previews_a_ready_retry_from_a_prior_day(tmp_path):
         [export.telegram.channels]
         science = -1001234567890
         [export.schedule]
-        time = "08:30"
-        timezone = "Europe/Warsaw"
+        interval_hours = 1
     """)
     config = load_config(config_file)
     prior = _DUE - timedelta(days=1)
@@ -212,8 +203,7 @@ def test_saved_part_is_not_sent_after_destination_changes(tmp_path):
         [export.telegram.channels]
         science = -1001234567891
         [export.schedule]
-        time = "08:30"
-        timezone = "Europe/Warsaw"
+        interval_hours = 1
     """)
     config = load_config(config_file)
     path = tmp_path / "gleanerd.sqlite3"

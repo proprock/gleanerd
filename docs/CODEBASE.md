@@ -384,13 +384,13 @@ stores its distinct topic keys separated by commas (excluded by the key
 grammar). Preview and retry require every key to still route to the stored
 channel. Grouping is applied when preparing output.
 
-Each scheduled edition uses the local date in the configured IANA time zone
-as its key. The daily window opens at the configured wall-clock time. Preview
+Each scheduled edition uses a UTC-aligned interval as its key, one hour by
+default. Schedule configuration is absent when automatic export is disabled. Preview
 and export share the formatter. Previews do not reserve versions or cache
 rendered payloads. Sources arriving before staging can appear in the export.
 Staging records the payload for reliable delivery and retries.
 A restarted process can resume due parts of a staged edition independently of
-the daily window.
+the original interval.
 
 ## Operational scope
 
