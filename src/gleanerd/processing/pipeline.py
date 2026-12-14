@@ -4,7 +4,12 @@ from sqlite3 import Connection
 from typing import Literal
 from uuid import uuid4
 
-from gleanerd.config import STORY_EXCERPT_LIMIT, Config, source_processing
+from gleanerd.config import (
+    STORY_EXCERPT_LIMIT,
+    ComparisonSettings,
+    Config,
+    source_processing,
+)
 from gleanerd.metrics import count, detail, measure, observing_cycle, queue_details
 from gleanerd.model import (
     ModelClient,
@@ -159,89 +164,158 @@ def _process_publication(
 ) -> Story | Literal["suppressed"] | None:
     prior_story = story_for_publication(db, item.id)
     if prior_story and not prior_story.description.strip():
-        # Older databases could assign a story before the first usable caption.
+        # A story assigned before the first usable caption cannot be compared.
         prior_story = None
+    group = [item, *copies]
     key = comparison_key(item.publication.text)
-    if key:
-        since = now - timedelta(hours=config.comparison.lookback_hours)
-        with measure("exact_copy_history"):
-            exact_story = next(
-                (
-                    story
-                    for story, existing in recent_story_roots(db, since=since)
-                    if (prior_story is None or prior_story.id == story.id)
-                    and existing.revision == 1
-                    and comparison_key(existing.publication.text) == key
-                ),
-                None,
-            )
-        count("exact_copy_history", checked=1)
-        if exact_story is not None:
-            record_grouping(
-                "exact_history", publication_id=item.id, story_id=exact_story.id
-            )
-            decision = (
-                _observe_criteria(
-                    db, config, client, [item, *copies], shared, comparing=False
-                )
-                if shared is not None
-                else "normal"
-            )
-            count("exact_copy_history", matches=1)
-            if save_processing_result(
-                db,
-                item,
-                exact_story,
-                contribution="repeat",
-                expected_story_update=exact_story.update_number,
-            ):
-                _count_exact_link("exact_copy_history", item)
-                if (
-                    config.criteria_mode == "apply"
-                    and decision == "highlight"
-                    and invalidate_for_highlight(db, exact_story.id)
-                ):
-                    detail("grouping", late_highlights=1)
-                return exact_story
-            return None
+    exact_story = _exact_history_story(db, config, item, prior_story, key, now)
+    if exact_story is not None:
+        return _join_exact_story(db, config, client, group, exact_story, shared)
 
-    existing_story = None
-    supporting = prior_support = None
-    contribution = "original"
+    limit = config.comparison.candidate_limit
+    ranked = _retrieve_candidates(db, config, item, now)
+    candidates, prior_support = _with_prior_story(db, prior_story, ranked[:limit])
+    permitted = [
+        candidate
+        for candidate in candidates
+        if client.allows(
+            model_source(config, candidate.supporting_publication).permission
+        )
+    ][:limit]
+    record_grouping(
+        "submitted_candidates",
+        publication_id=item.id,
+        publication_ids=[
+            candidate.supporting_publication.id for candidate in permitted
+        ],
+    )
+    comparing = bool(permitted) and client.allows(model_source(config, item).permission)
+    detail(
+        "grouping", **{f"authorized_{min(5, len(permitted)) if comparing else 0}": 1}
+    )
+    criterion_decision = _observe_criteria(
+        db, config, client, group, shared, comparing=comparing
+    )
+    if criterion_decision == "ignore" and _suppress_ignored(
+        db, config, group, prior_story, candidates
+    ):
+        return "suppressed"
+    if comparing:
+        existing_story, contribution, supporting = _compare(
+            db, config, client, item, now, prior_story, prior_support, permitted
+        )
+    else:
+        detail("grouping", comparison_bypassed=1)
+        existing_story, supporting = None, None
+        contribution = "uncertain" if candidates else "original"
+
+    story = _assign(db, config, client, item, existing_story, contribution)
+    if story is None:
+        return None
+    record_grouping(
+        "assigned", publication_id=item.id, story_id=story.id, contribution=contribution
+    )
+    if contribution == "comparison_fallback":
+        detail("grouping", comparison_fallback=1)
+    _apply_late_highlight(db, config, criterion_decision, story.id)
+    if (
+        contribution == "repeat"
+        and supporting is not None
+        and observing_cycle()
+        and key != comparison_key(supporting.publication.text)
+    ):
+        count("model_comparison", repeats_with_changed_text=1)
+    return story
+
+
+def _exact_history_story(
+    db: Connection,
+    config: Config,
+    item: PendingPublication,
+    prior_story: Story | None,
+    key: str,
+    now: datetime,
+) -> Story | None:
+    """Return the recent story whose first version has the same comparison text."""
+    if not key:
+        return None
+    since = now - timedelta(hours=config.comparison.lookback_hours)
+    with measure("exact_copy_history"):
+        exact_story = next(
+            (
+                story
+                for story, existing in recent_story_roots(db, since=since)
+                if (prior_story is None or prior_story.id == story.id)
+                and existing.revision == 1
+                and comparison_key(existing.publication.text) == key
+            ),
+            None,
+        )
+    count("exact_copy_history", checked=1)
+    return exact_story
+
+
+def _join_exact_story(
+    db: Connection,
+    config: Config,
+    client: ModelClient,
+    group: list[PendingPublication],
+    story: Story,
+    shared: dict[tuple[str, str], CriterionEvaluation] | None,
+) -> Story | None:
+    item = group[0]
+    record_grouping("exact_history", publication_id=item.id, story_id=story.id)
+    decision = _observe_criteria(db, config, client, group, shared, comparing=False)
+    count("exact_copy_history", matches=1)
+    if not save_processing_result(
+        db,
+        item,
+        story,
+        contribution="repeat",
+        expected_story_update=story.update_number,
+    ):
+        return None
+    _count_exact_link("exact_copy_history", item)
+    _apply_late_highlight(db, config, decision, story.id)
+    return story
+
+
+def _retrieve_candidates(
+    db: Connection, config: Config, item: PendingPublication, now: datetime
+) -> list[StoryCandidate]:
+    """Return ranked lexical candidates; callers submit only the configured limit."""
     settings = config.comparison
     limit = settings.candidate_limit
     if observing_cycle() and limit < 5:
+        # Metrics report candidates that fall just outside the configured limit.
         settings = replace(settings, candidate_limit=5)
     with measure("candidate_retrieval"):
         ranked = find_candidates(db, item.publication, now=now, settings=settings)
-    candidates = ranked[:limit]
+    _report_retrieval(db, item, now, settings, ranked, limit)
+    return ranked
+
+
+def _report_retrieval(
+    db: Connection,
+    item: PendingPublication,
+    now: datetime,
+    settings: ComparisonSettings,
+    ranked: list[StoryCandidate],
+    limit: int,
+) -> None:
     if observing_grouping() and settings.candidate_limit < 5:
-        diagnostic_ranked = find_candidates(
+        extended = find_candidates(
             db, item.publication, now=now, settings=replace(settings, candidate_limit=5)
         )
         record_grouping(
             "extended_candidates",
             publication_id=item.id,
-            candidates=[
-                {
-                    "story_id": candidate.story.id,
-                    "publication_id": candidate.supporting_publication.id,
-                    "score": candidate.evidence.score,
-                }
-                for candidate in diagnostic_ranked
-            ],
+            candidates=_candidate_scores(extended),
         )
     record_grouping(
         "candidates",
         publication_id=item.id,
-        candidates=[
-            {
-                "story_id": candidate.story.id,
-                "publication_id": candidate.supporting_publication.id,
-                "score": candidate.evidence.score,
-            }
-            for candidate in ranked
-        ],
+        candidates=_candidate_scores(ranked),
         limit=limit,
     )
     if outside := ranked[limit:]:
@@ -255,6 +329,7 @@ def _process_publication(
                 any(c.evidence.names and c.evidence.dates for c in outside)
             ),
         )
+    candidates = ranked[:limit]
     count("candidate_retrieval", candidates=len(candidates))
     if observing_cycle():
         detail("grouping", **{f"retrieved_{min(5, len(candidates))}": 1})
@@ -267,133 +342,155 @@ def _process_publication(
                 evidence_name_date=int(bool(e.names and e.dates)),
                 evidence_words_only=int(not e.has_event_anchor),
             )
-    if (
+
+
+def _candidate_scores(candidates: list[StoryCandidate]) -> list[dict[str, object]]:
+    return [
+        {
+            "story_id": candidate.story.id,
+            "publication_id": candidate.supporting_publication.id,
+            "score": candidate.evidence.score,
+        }
+        for candidate in candidates
+    ]
+
+
+def _with_prior_story(
+    db: Connection, prior_story: Story | None, candidates: list[StoryCandidate]
+) -> tuple[list[StoryCandidate], PendingPublication | None]:
+    """Put a revised publication's current story first, compared by its first version."""
+    if not (
         prior_story
         and (first := first_story_update(db, prior_story.id))
         and first.excerpt.strip()
         and (support := get_publication(db, first.publication_id))
     ):
-        prior_support = support
-        snapshot = replace(
-            support, publication=replace(support.publication, text=first.excerpt)
-        )
-        candidates = [
-            StoryCandidate(prior_story, snapshot, MatchEvidence()),
-            *(
-                candidate
-                for candidate in candidates
-                if candidate.story.id != prior_story.id
-            ),
-        ]
-    permitted = [
-        candidate
-        for candidate in candidates
-        if client.allows(
-            model_source(config, candidate.supporting_publication).permission
-        )
-    ]
-    permitted = permitted[:limit]
-    record_grouping(
-        "submitted_candidates",
-        publication_id=item.id,
-        publication_ids=[
-            candidate.supporting_publication.id for candidate in permitted
-        ],
+        return candidates, None
+    snapshot = replace(
+        support, publication=replace(support.publication, text=first.excerpt)
     )
-    comparing = bool(permitted) and client.allows(model_source(config, item).permission)
-    detail(
-        "grouping", **{f"authorized_{min(5, len(permitted)) if comparing else 0}": 1}
+    return [
+        StoryCandidate(prior_story, snapshot, MatchEvidence()),
+        *(
+            candidate
+            for candidate in candidates
+            if candidate.story.id != prior_story.id
+        ),
+    ], support
+
+
+def _suppress_ignored(
+    db: Connection,
+    config: Config,
+    group: list[PendingPublication],
+    prior_story: Story | None,
+    candidates: list[StoryCandidate],
+) -> bool:
+    """Suppress an ignored group only when no story could be affected."""
+    safe = not prior_story and all(
+        member.revision == 1 and not member.publication.forward_reference
+        for member in group
     )
-    group = [item, *copies]
-    criterion_decision = (
-        _observe_criteria(db, config, client, group, shared, comparing=comparing)
-        if shared is not None
-        else "normal"
-    )
-    if criterion_decision == "ignore":
-        safe = not prior_story and all(
-            member.revision == 1 and not member.publication.forward_reference
-            for member in group
-        )
-        kind = "protected" if candidates or not safe else "empty"
-        detail("early_criteria", **{f"ignore_{kind}": 1})
-        if (
-            config.criteria_mode == "apply"
-            and safe
-            and not candidates
-            and suppress_ignored_publications(db, group)
-        ):
-            count("early_criteria", suppressed=len(group))
-            return "suppressed"
-    fast_match = None
-    if comparing:
-        with measure("evidenced_repeat"):
-            if prior_story is None and item.revision == 1:
-                fast_match = _evidenced_repeat(db, config, client, item, permitted)
-            count("evidenced_repeat", **{"bypassed" if fast_match else "fallback": 1})
+    kind = "protected" if candidates or not safe else "empty"
+    detail("early_criteria", **{f"ignore_{kind}": 1})
+    if (
+        config.criteria_mode == "apply"
+        and safe
+        and not candidates
+        and suppress_ignored_publications(db, group)
+    ):
+        count("early_criteria", suppressed=len(group))
+        return True
+    return False
+
+
+def _compare(
+    db: Connection,
+    config: Config,
+    client: ModelClient,
+    item: PendingPublication,
+    now: datetime,
+    prior_story: Story | None,
+    prior_support: PendingPublication | None,
+    permitted: list[StoryCandidate],
+) -> tuple[Story | None, str, PendingPublication | None]:
+    """Return the matched story, contribution and supporting publication."""
+    with measure("evidenced_repeat"):
+        fast_match = None
+        if prior_story is None and item.revision == 1:
+            fast_match = _evidenced_repeat(db, config, client, item, permitted)
+        count("evidenced_repeat", **{"bypassed" if fast_match else "fallback": 1})
     if fast_match:
         record_grouping(
             "evidenced_repeat", publication_id=item.id, story_id=fast_match.story.id
         )
-        existing_story = fast_match.story
-        contribution = "repeat"
-    elif comparing:
-        try:
-            with observe_model("model_comparison"):
-                decision = compare_publication(
-                    db, config, client, item, now=now, candidates=permitted
-                )
-        except ModelError as error:
-            record_grouping(
-                "model_error", publication_id=item.id, error=type(error).__name__
+        return fast_match.story, "repeat", None
+    try:
+        with observe_model("model_comparison"):
+            decision = compare_publication(
+                db, config, client, item, now=now, candidates=permitted
             )
-            if observing_cycle():
-                kind = "retry" if is_retry(db, item.id) else "fresh"
-                detail(
-                    "model_comparison",
-                    **{
-                        f"failed_{kind}": 1,
-                        f"failed_candidates_{min(5, len(permitted))}": 1,
-                    },
-                )
-            if isinstance(error, ModelTimeout):
-                reason = "timeout"
-            elif isinstance(error, ModelResponseError) and not isinstance(
-                error, ModelInputError
-            ):
-                reason = error.reason or "invalid_response"
-            else:
-                raise
-            if record_comparison_failure(db, item, reason) < _COMPARISON_FAILURE_LIMIT:
-                raise
-            contribution = "comparison_fallback"
-            existing_story = prior_story
+    except ModelError as error:
+        _report_comparison_failure(db, item, error, permitted)
+        if isinstance(error, ModelTimeout):
+            reason = "timeout"
+        elif isinstance(error, ModelResponseError) and not isinstance(
+            error, ModelInputError
+        ):
+            reason = error.reason or "invalid_response"
         else:
-            contribution = decision.label
-            if decision.story_id:
-                match = next(
-                    candidate
-                    for candidate in permitted
-                    if candidate.story.id == decision.story_id
-                )
-                existing_story = match.story
-                supporting = match.supporting_publication
-                if prior_support is not None and prior_support.id == supporting.id:
-                    supporting = prior_support
-    elif candidates and contribution == "original":
-        contribution = "uncertain"
-    if not comparing:
-        detail("grouping", comparison_bypassed=1)
-
-    excerpt = item.publication.text.strip()[:STORY_EXCERPT_LIMIT]
-    story = (
-        Story(uuid4().hex, excerpt, "", 0.0, 1)
-        if existing_story is None
-        else existing_story
+            raise
+        if record_comparison_failure(db, item, reason) < _COMPARISON_FAILURE_LIMIT:
+            raise
+        return prior_story, "comparison_fallback", None
+    if not decision.story_id:
+        return None, decision.label, None
+    match = next(
+        candidate for candidate in permitted if candidate.story.id == decision.story_id
     )
-    if existing_story is not None and contribution != "repeat":
+    supporting = match.supporting_publication
+    if prior_support is not None and prior_support.id == supporting.id:
+        supporting = prior_support
+    return match.story, decision.label, supporting
+
+
+def _report_comparison_failure(
+    db: Connection,
+    item: PendingPublication,
+    error: ModelError,
+    permitted: list[StoryCandidate],
+) -> None:
+    record_grouping("model_error", publication_id=item.id, error=type(error).__name__)
+    if observing_cycle():
+        kind = "retry" if is_retry(db, item.id) else "fresh"
+        detail(
+            "model_comparison",
+            **{
+                f"failed_{kind}": 1,
+                f"failed_candidates_{min(5, len(permitted))}": 1,
+            },
+        )
+
+
+def _assign(
+    db: Connection,
+    config: Config,
+    client: ModelClient,
+    item: PendingPublication,
+    existing_story: Story | None,
+    contribution: str,
+) -> Story | None:
+    """Save the publication as a repeat or a new story version with its announcement."""
+    excerpt = item.publication.text.strip()[:STORY_EXCERPT_LIMIT]
+    if existing_story is None:
+        story = Story(uuid4().hex, excerpt, "", 0.0, 1)
+    elif contribution == "repeat":
+        story = existing_story
+    else:
         story = replace(
-            story, description=excerpt, update_number=story.update_number + 1
+            existing_story,
+            description=excerpt,
+            update_number=existing_story.update_number + 1,
         )
     announcement = None
     if contribution != "repeat":
@@ -409,7 +506,7 @@ def _process_publication(
             item.publication.source_id,
         )
         announcement = prepare_announcement(config, client, update)
-    if save_processing_result(
+    if not save_processing_result(
         db,
         item,
         story,
@@ -418,29 +515,19 @@ def _process_publication(
         announcement=announcement,
         expected_story_update=existing_story.update_number if existing_story else None,
     ):
-        record_grouping(
-            "assigned",
-            publication_id=item.id,
-            story_id=story.id,
-            contribution=contribution,
-        )
-        if contribution == "comparison_fallback":
-            detail("grouping", comparison_fallback=1)
-        if (
-            config.criteria_mode == "apply"
-            and criterion_decision == "highlight"
-            and invalidate_for_highlight(db, story.id)
-        ):
-            detail("grouping", late_highlights=1)
-        if (
-            contribution == "repeat"
-            and supporting is not None
-            and observing_cycle()
-            and key != comparison_key(supporting.publication.text)
-        ):
-            count("model_comparison", repeats_with_changed_text=1)
-        return story
-    return None
+        return None
+    return story
+
+
+def _apply_late_highlight(
+    db: Connection, config: Config, decision: str, story_id: str
+) -> None:
+    if (
+        config.criteria_mode == "apply"
+        and decision == "highlight"
+        and invalidate_for_highlight(db, story_id)
+    ):
+        detail("grouping", late_highlights=1)
 
 
 def _evidenced_repeat(
@@ -487,11 +574,13 @@ def _observe_criteria(
     config: Config,
     client: ModelClient,
     group: list[PendingPublication],
-    shared: dict[tuple[str, str], CriterionEvaluation],
+    shared: dict[tuple[str, str], CriterionEvaluation] | None,
     *,
     comparing: bool,
 ) -> Literal["highlight", "ignore", "normal"]:
-    if not any(item.publication.source_id in config.source_criteria for item in group):
+    if shared is None or not any(
+        item.publication.source_id in config.source_criteria for item in group
+    ):
         return "normal"
     with measure("early_criteria"):
         decisions = [
