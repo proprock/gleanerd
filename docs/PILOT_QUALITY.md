@@ -1625,3 +1625,27 @@ repeats had an explicit location conflict detected by the existing local
 guard. These are isolated comparison probes, not a measured live error rate.
 Only one of the 40 reached the proposed unrelated-result fallback, so this
 sample cannot validate that fallback's false-merge rate.
+
+### Follow-up owner review
+
+The original L68 export and its 335-link score remain frozen. An optional
+follow-up pair review is scored separately: unrelated pairs must have
+different stories, a confirmed duplicate must share a story, and a new-fact
+source must share a story and contribute its own material version. A missing
+publication is unassessed and fails `--check-followup`. A material version
+alone does not prove that every fact or attachment survives rendering.
+
+For a read-only check of a rebuilt private database:
+
+```sh
+uv run --locked python scripts/evaluate-l68.py --data PRIVATE_L68_DIR \
+  --followup-review PRIVATE_REVIEW_JSON \
+  --followup-publications PRIVATE_EXTRA_PUBLICATIONS_JSON \
+  --followup-db PRIVATE_REBUILT_DB --check-followup
+```
+
+For a new replay, omit `--followup-db`; both private follow-up files remain
+required. The replay includes additional captured publications and
+`--max-unrelated` also fails if a follow-up pair fails or is unassessed. A
+`--cases` filter limits the original cases, not the independent follow-up
+pairs. No full copied-database replay has yet verified the subsequent review.

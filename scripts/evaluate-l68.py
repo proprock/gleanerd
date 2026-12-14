@@ -40,6 +40,111 @@ def _load(data: Path, name: str):
     return json.loads((data / f"{name}.json").read_text(encoding="utf-8"))
 
 
+def _load_followup(path: Path) -> list[dict]:
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict) or not isinstance(data.get("observations"), list):
+        raise TypeError("Follow-up review must contain an observations list.")
+    pairs = []
+    seen = set()
+    for row in data["observations"]:
+        if not isinstance(row, dict):
+            raise TypeError("Follow-up observations must be objects.")
+        if row.get("label") in {
+            "removed_from_folder",
+            "publication_time_metadata_needed",
+        }:
+            continue
+        if row.get("label") not in {"unrelated", "duplicate", "new_fact"}:
+            raise ValueError("Follow-up observation has an unknown label.")
+        first, second = row.get("primary_publication_id"), row.get("publication_id")
+        if (
+            type(first) is not int
+            or type(second) is not int
+            or first <= 0
+            or second <= 0
+            or first == second
+        ):
+            raise ValueError(
+                "Follow-up pair requires two distinct positive publication IDs."
+            )
+        key = tuple(sorted((first, second)))
+        if key in seen:
+            raise ValueError("Follow-up review contains a duplicate pair.")
+        seen.add(key)
+        pairs.append(row)
+    if not pairs:
+        raise ValueError("Follow-up review must contain at least one labeled pair.")
+    return pairs
+
+
+def _evaluate_followup(db: Connection, pairs: list[dict]) -> dict:
+    outcomes = []
+    for pair in pairs:
+        first, second = (
+            db.execute(
+                "SELECT story_id, contribution FROM story_sources WHERE publication_id = ?",
+                (pair[key],),
+            ).fetchone()
+            for key in ("primary_publication_id", "publication_id")
+        )
+        same = bool(first and second and first["story_id"] == second["story_id"])
+        material = bool(
+            second
+            and second["contribution"] != "repeat"
+            and db.execute(
+                "SELECT 1 FROM story_updates WHERE publication_id = ? AND story_id = ?",
+                (pair["publication_id"], second["story_id"]),
+            ).fetchone()
+        )
+        if not first or not second:
+            status = "unassessed"
+        elif pair["label"] == "unrelated":
+            status = "failed" if same else "passed"
+        elif pair["label"] == "duplicate":
+            status = "passed" if same else "failed"
+        else:
+            status = "passed" if same and material else "failed"
+        outcomes.append(
+            {
+                "primary_publication_id": pair["primary_publication_id"],
+                "publication_id": pair["publication_id"],
+                "label": pair["label"],
+                "status": status,
+                "same_story": same,
+                "material_version": material,
+            }
+        )
+    counts = Counter(row["status"] for row in outcomes)
+    return {
+        "counts": {key: counts[key] for key in ("passed", "failed", "unassessed")},
+        "pairs": outcomes,
+    }
+
+
+def _followup_failures(report: dict) -> list[str]:
+    if report["counts"]["failed"] or report["counts"]["unassessed"]:
+        return ["Follow-up owner-labeled pairs failed or were not assessed."]
+    return []
+
+
+def _load_extra_publications(path: Path, originals: dict[int, dict]) -> dict[int, dict]:
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict) or not isinstance(data.get("publications"), list):
+        raise TypeError("Follow-up publications must contain a publications list.")
+    extra: dict[int, dict] = {}
+    for row in data["publications"]:
+        if (
+            not isinstance(row, dict)
+            or type(row.get("id")) is not int
+            or row["id"] <= 0
+        ):
+            raise ValueError("Follow-up publication requires a positive ID.")
+        if row["id"] in originals or row["id"] in extra:
+            raise ValueError("Follow-up publication duplicates an archived ID.")
+        extra[row["id"]] = row
+    return extra
+
+
 def _frozen(cases: list[dict], exports: list[dict], originals: dict[int, dict]) -> dict:
     by_position = dict(enumerate(exports, 1))
     found: Counter[str] = Counter()
@@ -447,6 +552,26 @@ def main() -> None:
         help="Include private grouping identifiers and decisions in the report",
     )
     parser.add_argument(
+        "--followup-review",
+        type=Path,
+        help="Private owner-labeled follow-up pair observations",
+    )
+    parser.add_argument(
+        "--followup-publications",
+        type=Path,
+        help="Private captured publications missing from the original review",
+    )
+    parser.add_argument(
+        "--followup-db",
+        type=Path,
+        help="Score follow-up pairs against a read-only rebuilt database",
+    )
+    parser.add_argument(
+        "--check-followup",
+        action="store_true",
+        help="Exit unsuccessfully if a follow-up pair fails or is unassessed",
+    )
+    parser.add_argument(
         "--frozen-only",
         action="store_true",
         help="Score frozen links without inference",
@@ -467,17 +592,29 @@ def main() -> None:
         help="Fail on more false links or memberships, missing positive links or failed controls",
     )
     args = parser.parse_args()
+    if bool(args.followup_review) != bool(args.followup_publications):
+        parser.error("Provide both follow-up review and publication files.")
+    if (args.followup_db or args.check_followup) and not args.followup_review:
+        parser.error("Follow-up database and checks require the follow-up files.")
+    if args.followup_review and (args.frozen_only or args.release_only):
+        parser.error("Follow-up pair checks require a replay or historical database.")
     if args.max_unrelated is not None and (
         args.max_unrelated < 0
         or args.frozen_only
         or args.release_only
         or args.historical_db
+        or args.followup_db
     ):
         parser.error("--max-unrelated needs a nonnegative limit and a review replay")
     if (
         sum(
             bool(mode)
-            for mode in (args.frozen_only, args.release_only, args.historical_db)
+            for mode in (
+                args.frozen_only,
+                args.release_only,
+                args.historical_db,
+                args.followup_db,
+            )
         )
         > 1
     ):
@@ -487,6 +624,25 @@ def main() -> None:
     data = _load(args.data, "labeled-originals")
     releases = _load(args.data, "release-originals")["cases"]
     originals = {row["id"]: row for row in data["publications"]}
+    followup = []
+    if args.followup_review:
+        try:
+            followup = _load_followup(args.followup_review)
+            originals.update(
+                _load_extra_publications(args.followup_publications, originals)
+            )
+        except (OSError, UnicodeError, ValueError, TypeError) as error:
+            parser.error(str(error))
+        missing = {
+            pair[key]
+            for pair in followup
+            for key in ("primary_publication_id", "publication_id")
+            if pair[key] not in originals
+        }
+        if missing:
+            parser.error(
+                "The follow-up review refers to missing captured publications."
+            )
     cases = [case for case in labels["cases"] if case["include_in_score"]]
     if args.cases:
         if unknown := set(args.cases) - {case["export_position"] for case in cases}:
@@ -494,7 +650,7 @@ def main() -> None:
         cases = [case for case in cases if case["export_position"] in args.cases]
     frozen = _frozen(cases, _load(args.data, "review-export"), originals)
     positions = {case["export_position"] for case in cases}
-    report = {
+    report: dict = {
         "frozen_links": frozen,
         "frozen_version_checks": [
             {
@@ -508,12 +664,19 @@ def main() -> None:
             if version["export_position"] in positions
         ],
     }
-    if args.historical_db:
+    if args.followup_db:
+        uri = args.followup_db.resolve().as_uri() + "?mode=ro"
+        with closing(connect(uri, uri=True, autocommit=False)) as db:
+            db.row_factory = Row
+            report["followup"] = _evaluate_followup(db, followup)
+    elif args.historical_db:
         config = load_config(args.config)
         uri = args.historical_db.resolve().as_uri() + "?mode=ro"
         with closing(connect(uri, uri=True, autocommit=False)) as db:
             db.row_factory = Row
             report["historical"] = _evaluate_historical(db, config, cases, originals)
+            if followup:
+                report["followup"] = _evaluate_followup(db, followup)
     elif not args.frozen_only:
         config = apply_folder_sources(load_config(args.config), args.config.parent)
         # Keep every usable original to measure false associations independently of selection.
@@ -527,6 +690,11 @@ def main() -> None:
                 ids = {
                     link["publication_id"] for case in cases for link in case["links"]
                 }
+                ids.update(
+                    pair[key]
+                    for pair in followup
+                    for key in ("primary_publication_id", "publication_id")
+                )
                 publications = [originals[pid] for pid in sorted(ids)]
                 sources = {row["id"]: Source(**row) for row in data["sources"]}
                 with closing(open_database(location / "cases.sqlite3")) as db:
@@ -540,6 +708,8 @@ def main() -> None:
                         diagnostics=args.diagnostics,
                     )
                     report["labels"] = _evaluate_cases(db, config, cases, originals)
+                    if followup:
+                        report["followup"] = _evaluate_followup(db, followup)
                     report["archive"] = _check_archive(db, publications)
             controls = []
             for index, case in enumerate(releases, 1):
@@ -576,6 +746,11 @@ def main() -> None:
     reasons = []
     if args.max_unrelated is not None:
         reasons = _failures(report, args.max_unrelated)
+        if followup:
+            reasons.extend(_followup_failures(report["followup"]))
+    elif args.check_followup:
+        reasons = _followup_failures(report["followup"])
+    if args.max_unrelated is not None or args.check_followup:
         report["regression_failures"] = reasons
     print(json.dumps(report, indent=2))
     if reasons:
