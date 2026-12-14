@@ -52,6 +52,8 @@ class _ReplayEndpoint:
 
     def open(self, request, *, timeout):
         data = json.loads(json.loads(request.data)["messages"][1]["content"])
+        if "first" in data:
+            return _same_event_reply()
         self.payloads.append(data)
         incoming = data["incoming"]
         (candidate,) = data["candidates"]
@@ -467,6 +469,8 @@ class _Endpoint:
         if self.mode == "unavailable":
             raise OSError
         data = json.loads(json.loads(request.data)["messages"][1]["content"])
+        if "first" in data:
+            return _same_event_reply()
         (candidate,) = data["candidates"]
         reply = {
             "decision": "repeat",
@@ -544,7 +548,8 @@ def test_unavailable_endpoint_leaves_work_pending_until_valid_reply(queued):
     endpoint.mode = "valid"
     assert _cycle(queued, endpoint) == ProcessingResult(processed=1)
     assert _cycle(queued, endpoint) == ProcessingResult()
-    assert endpoint.calls == 5
+    # Four failed attempts, then the comparison and its same-event check.
+    assert endpoint.calls == 6
     with closing(open_database(queued)) as db:
         (original,) = eligible_story_updates(db)
         (link,) = db.execute(
@@ -565,6 +570,8 @@ def test_retry_aliases_are_local_and_mapped_to_the_correct_story(queued):
     class Inspect(_Endpoint):
         def open(self, request, *, timeout):
             data = json.loads(json.loads(request.data)["messages"][1]["content"])
+            if "first" in data:
+                return _same_event_reply()
             assert data["incoming"]["publication_id"] == 1
             assert data["candidates"][0]["publication_id"] == 2
             return super().open(request, timeout=timeout)
@@ -620,8 +627,9 @@ _FIELDS = (
 
 
 class _ComparisonEndpoint:
-    def __init__(self, decision):
+    def __init__(self, decision, *, same_event=True):
         self.decision = decision
+        self.same_event = same_event
         self.comparisons = []
         self.candidates = []
         self.identity_checks = []
@@ -630,7 +638,7 @@ class _ComparisonEndpoint:
         data = json.loads(json.loads(request.data)["messages"][1]["content"])
         if "first" in data:
             self.identity_checks.append((data["first"], data["second"]))
-            result = {"same_event": True}
+            result = {"same_event": self.same_event}
         else:
             incoming = data["incoming"]
             (candidate,) = data["candidates"]
@@ -730,6 +738,24 @@ def test_changed_report_facts_fall_back_to_model_comparison(
     assert endpoint.comparisons == [changed]
 
 
+def test_first_version_match_starts_a_new_story_when_events_differ(tmp_path):
+    endpoint = _ComparisonEndpoint("repeat", same_event=False)
+    client = ModelClient(
+        ModelSettings("http://127.0.0.1:8080/v1", "fixture"), opener=endpoint
+    )
+    original = _report(*_FIELDS)
+    other = "AR-117 telescope team publishes an essay on observatory funding."
+    with closing(open_database(tmp_path / "test.sqlite3")) as db:
+        save_source(db, Source("news", "rss", "https://news.example.org/feed.xml"))
+        _ingest(db, 1, original, client)
+        _ingest(db, 2, other, client)
+        first, second = eligible_story_updates(db)
+        assert first.story_id != second.story_id
+
+    assert endpoint.comparisons == [other]
+    assert endpoint.identity_checks == [(original, other)]
+
+
 def test_reordered_old_fields_are_compared_after_a_story_correction(tmp_path):
     endpoint = _ComparisonEndpoint("correction")
     client = ModelClient(
@@ -750,7 +776,7 @@ def test_reordered_old_fields_are_compared_after_a_story_correction(tmp_path):
     assert endpoint.comparisons == [corrected, retelling]
     assert endpoint.candidates[-1]["text"] == original
     assert endpoint.candidates[-1]["current"]["text"] == corrected
-    assert endpoint.identity_checks == [(original, retelling)]
+    assert endpoint.identity_checks == [(original, corrected), (original, retelling)]
 
 
 def test_reordered_version_heading_requires_identical_remaining_claims(tmp_path):
@@ -943,6 +969,8 @@ class _Endpoint_criteria_application:
                     candidate["publication_id"],
                 ],
             }
+        elif "first" in data:
+            return _same_event_reply()
         else:
             assert "profile" not in data, "Fixture texts should match a local topic."
             publication = data["publication"]
@@ -1471,3 +1499,12 @@ def test_first_seen_empty_edit_and_forwards_preserve_available_evidence(db):
         ("12", 1, "no_text", "https://t.me/c/5678/99"),
         ("13", 1, "no_text", None),
     ]
+
+
+def _same_event_reply():
+    """Answer the model's same-event check of two reports as one event."""
+    return io.BytesIO(
+        json.dumps(
+            {"choices": [{"message": {"content": json.dumps({"same_event": True})}}]}
+        ).encode()
+    )

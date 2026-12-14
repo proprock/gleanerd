@@ -444,6 +444,8 @@ class _ReleaseEndpoint:
                 "relevance": 1,
                 "reason": "Product announcement.",
             }
+        elif "first" in data:
+            return _same_event_reply()
         else:
             source = data["publication"]
             reply = {
@@ -489,3 +491,12 @@ def test_two_candidate_replay_retains_both_releases_and_all_sources(pilot, tmp_p
             set(fixture["stream_expectations"][entry["article"]]["source_links"])
             == links
         )
+
+
+def _same_event_reply():
+    """Answer the model's same-event check of two reports as one event."""
+    return io.BytesIO(
+        json.dumps(
+            {"choices": [{"message": {"content": json.dumps({"same_event": True})}}]}
+        ).encode()
+    )

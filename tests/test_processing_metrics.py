@@ -82,6 +82,8 @@ def test_cycle_reports_stage_counts_without_private_text(cycle, monkeypatch):
         def open(self, request, *, timeout):
             request_data = json.loads(request.data)
             data = json.loads(request_data["messages"][1]["content"])
+            if "first" in data:
+                return _same_event_reply()
             incoming = data["incoming"]
             candidate = data["candidates"][0]
             reply = {
@@ -135,7 +137,8 @@ def test_cycle_reports_stage_counts_without_private_text(cycle, monkeypatch):
         "pending_after": 0,
         "oldest_after_s": 0,
     }
-    assert stages["model_comparison"]["counts"] == {"requests": 1}
+    # One comparison and its same-event check.
+    assert stages["model_comparison"]["counts"] == {"requests": 2}
     assert stages["profile_selection"]["counts"]["saved"] == 2
     for stage in [event, *stages.values()]:
         assert datetime.fromisoformat(stage["started_at"]).utcoffset() == timedelta(0)
@@ -415,6 +418,8 @@ def test_bad_reference_recovers_once_on_later_cycle(cycle, monkeypatch):
 
         def open(self, request, *, timeout):
             data = json.loads(json.loads(request.data)["messages"][1]["content"])
+            if "first" in data:
+                return _same_event_reply()
             self.calls += 1
             reply = {
                 "decision": "repeat",
@@ -468,3 +473,12 @@ def test_model_p95_includes_failed_calls_without_exposing_samples(monkeypatch):
     report = stages["model_selection"].report()
     assert report["p95_ms"] == 19
     assert "latencies" not in report
+
+
+def _same_event_reply():
+    """Answer the model's same-event check of two reports as one event."""
+    return io.BytesIO(
+        json.dumps(
+            {"choices": [{"message": {"content": json.dumps({"same_event": True})}}]}
+        ).encode()
+    )
