@@ -120,7 +120,7 @@ class _Endpoint_comparison_cost:
         return io.BytesIO(json.dumps(response).encode())
 
 
-def test_comparison_cost_counts_only_submitted_text_after_compaction(monkeypatch):
+def test_comparison_report_counts_tokens_without_private_text(monkeypatch):
     monkeypatch.setattr(metrics, "perf_counter", count(0.0, 0.1).__next__)
     client = ModelClient(
         _SETTINGS,
@@ -145,20 +145,13 @@ def test_comparison_cost_counts_only_submitted_text_after_compaction(monkeypatch
         )
 
     report = stages["model_comparison"].report()
-    assert report["counts"] == {"requests": 1}
+    assert report["counts"] == {
+        "requests": 1,
+        "prompt_tokens": 4201,
+        "completion_tokens": 25,
+    }
     assert report["failures"] == {}
-    details = report["details"]
-    assert isinstance(details, dict)
-    assert details["submitted_5"] == 1
-    assert details["incoming_chars"] == 3000
-    assert details["support_chars"] == 3000 + 3 * len("Текст")
-    assert details["current_chars"] == len(latest.text)
-    assert details["history_chars"] == len(prior.text)
-    assert details["truncated_inputs"] == 2
-    assert details["prompt_tokens"] == 4201
-    assert details["completion_tokens"] == 25
-    assert details["outcome_unrelated"] == 1
-    assert details["latency_lt_1s"] == 1
+    assert report["p95_ms"] == 100.0
     serialized = json.dumps(report, ensure_ascii=False)
     for private in (
         "Закрытая",
@@ -186,14 +179,11 @@ def test_unusable_usage_does_not_invalidate_comparison(fields):
     assert decision.label == "unrelated"
     report = stages["model_comparison"].report()
     assert report["failures"] == {}
-    details = report["details"]
-    assert isinstance(details, dict)
-    assert details["usage_missing"] == 1
-    assert details.get("prompt_tokens", 0) == details.get("completion_tokens", 0) == 0
+    assert report["counts"] == {"requests": 1}
     assert "private" not in json.dumps(report)
 
 
-def test_timeout_records_submitted_comparison_without_a_decision():
+def test_timeout_records_comparison_failure():
     class TimeoutEndpoint:
         def open(self, request, *, timeout):
             raise TimeoutError("private diagnostic")
@@ -209,9 +199,4 @@ def test_timeout_records_submitted_comparison_without_a_decision():
     report = stages["model_comparison"].report()
     assert report["counts"] == {"requests": 1}
     assert report["failures"] == {"timeout": 1}
-    details = report["details"]
-    assert isinstance(details, dict)
-    assert details["submitted_1"] == 1
-    assert details["support_chars"] == 3000
-    assert not any(key.startswith("outcome_") for key in details)
     assert "private diagnostic" not in json.dumps(report)

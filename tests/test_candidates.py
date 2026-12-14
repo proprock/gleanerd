@@ -323,8 +323,7 @@ def test_adaptive_ranking_keeps_lexical_order_when_only_words_match(tmp_path):
         assert adaptive == ordinary
 
 
-def test_two_candidate_pilot_records_unsent_anchors_without_extra_calls(tmp_path):
-    from gleanerd.metrics import observe_cycle
+def test_candidate_limit_caps_submitted_candidates(tmp_path):
     from gleanerd.model import ModelClient, ModelSettings, ModelTimeout
     from gleanerd.processing.pipeline import process_batch
 
@@ -347,18 +346,14 @@ def test_two_candidate_pilot_records_unsent_anchors_without_extra_calls(tmp_path
         save_publication(
             db, Publication("source", "next", "Correction to AX-221.", _NOW)
         )
-        with observe_cycle(emit=False) as stages:
-            process_batch(
-                db,
-                settings,
-                Endpoint(ModelSettings("http://127.0.0.1:8080/v1", "test")),
-                now=_NOW,
-                limit=1,
-            )
+        process_batch(
+            db,
+            settings,
+            Endpoint(ModelSettings("http://127.0.0.1:8080/v1", "test")),
+            now=_NOW,
+            limit=1,
+        )
         assert calls == [2]
-        details = stages["grouping"].details
-        assert details["outside_limit"] == 3
-        assert details["outside_identifier_groups"] == 1
 
 
 def test_explicit_origin_then_matching_notice_outrank_footer(tmp_path):

@@ -423,8 +423,8 @@ def _replay(
                 }
             )
         queues = {}
-        for name, key in (("grouping", None), ("selection", profile)):
-            pending, age, retries, _ = queue_snapshot(db, now, profile_key=key)
+        for name, selection in (("grouping", False), ("selection", True)):
+            pending, age, retries = queue_snapshot(db, now, selection=selection)
             queues[name] = {"pending": pending, "oldest_s": age, "retries": retries}
         all_rows = _observations(db)
         observed = {case.id: all_rows[case.id] for case in cases}
@@ -453,13 +453,6 @@ def _replay(
             else 0
             for name in ("criteria", "comparison", "selection", "excerpt")
         },
-        "comparison_validation_errors": {
-            name.removeprefix("invalid_response_"): count
-            for name, count in comparison.counts.items()
-            if name.startswith("invalid_response_")
-        }
-        if (comparison := stages.get("model_comparison"))
-        else {},
         "early_criteria": observation.report()
         if (observation := stages.get("early_criteria"))
         else {},
@@ -467,12 +460,6 @@ def _replay(
         if (evaluation := stages.get("model_criteria"))
         else {},
         "selection_backlog_candidates": selection_backlog,
-        "evidenced_repeat": dict(stages["evidenced_repeat"].counts)
-        if "evidenced_repeat" in stages
-        else {},
-        "stage_details": {
-            name: dict(stage.details) for name, stage in stages.items() if stage.details
-        },
         "joined_distractors": [
             case.id
             for case in cases

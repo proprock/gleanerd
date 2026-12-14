@@ -681,10 +681,9 @@ def test_reordered_report_fields_attach_all_links_without_model_comparison(tmp_p
     )
     with closing(open_database(tmp_path / "test.sqlite3")) as db:
         save_source(db, Source("news", "rss", "https://news.example.org/feed.xml"))
-        with observe_cycle(emit=False) as stages:
-            _ingest(db, 1, _report(*_FIELDS), client)
-            _ingest(db, 2, _report(*reversed(_FIELDS)), client)
-            _ingest(db, 3, _report(*_FIELDS[1:], _FIELDS[0]), client)
+        _ingest(db, 1, _report(*_FIELDS), client)
+        _ingest(db, 2, _report(*reversed(_FIELDS)), client)
+        _ingest(db, 3, _report(*_FIELDS[1:], _FIELDS[0]), client)
         (update,) = eligible_story_updates(db)
         assert update.number == 1
 
@@ -697,7 +696,6 @@ def test_reordered_report_fields_attach_all_links_without_model_comparison(tmp_p
         ]
 
     assert endpoint.comparisons == []
-    assert stages["evidenced_repeat"].counts["bypassed"] == 2
 
 
 @pytest.mark.parametrize(
@@ -719,9 +717,8 @@ def test_changed_report_facts_fall_back_to_model_comparison(
     )
     with closing(open_database(tmp_path / "test.sqlite3")) as db:
         save_source(db, Source("news", "rss", "https://news.example.org/feed.xml"))
-        with observe_cycle(emit=False) as stages:
-            _ingest(db, 1, _report(*_FIELDS), client)
-            _ingest(db, 2, changed, client)
+        _ingest(db, 1, _report(*_FIELDS), client)
+        _ingest(db, 2, changed, client)
         original, revised = eligible_story_updates(db)
         assert revised.story_id == original.story_id
         assert (revised.number, revised.contribution, revised.excerpt) == (
@@ -731,7 +728,6 @@ def test_changed_report_facts_fall_back_to_model_comparison(
         )
 
     assert endpoint.comparisons == [changed]
-    assert stages["evidenced_repeat"].counts["fallback"] == 1
 
 
 def test_reordered_old_fields_are_compared_after_a_story_correction(tmp_path):
@@ -747,8 +743,7 @@ def test_reordered_old_fields_are_compared_after_a_story_correction(tmp_path):
         _ingest(db, 1, original, client)
         _ingest(db, 2, corrected, client)
         endpoint.decision = "repeat"
-        with observe_cycle(emit=False) as stages:
-            _ingest(db, 3, retelling, client)
+        _ingest(db, 3, retelling, client)
         _, latest = eligible_story_updates(db)
         assert latest.excerpt == corrected
 
@@ -756,7 +751,6 @@ def test_reordered_old_fields_are_compared_after_a_story_correction(tmp_path):
     assert endpoint.candidates[-1]["text"] == original
     assert endpoint.candidates[-1]["current"]["text"] == corrected
     assert endpoint.identity_checks == [(original, retelling)]
-    assert stages["evidenced_repeat"].counts["fallback"] == 1
 
 
 def test_reordered_version_heading_requires_identical_remaining_claims(tmp_path):
@@ -846,12 +840,8 @@ def test_disabled_and_ambiguous_sources_do_not_bridge_two_stories(tmp_path):
             ("news", _report(*_FIELDS[2:], *_FIELDS[:2])),
         ):
             save_publication(db, Publication(source, "3", text, _NOW_evidenced_repeats))
-        with observe_cycle(emit=False) as stages:
-            result = process_batch(
-                db, config, client, now=_NOW_evidenced_repeats, limit=10
-            )
+        result = process_batch(db, config, client, now=_NOW_evidenced_repeats, limit=10)
         assert (result.processed, result.deferred) == (1, 1)
-        assert stages["evidenced_repeat"].counts["fallback"] == 1
         assert len(eligible_story_updates(db)) == 3
 
 
@@ -1148,18 +1138,14 @@ def test_highlighted_exact_copy_reselects_an_existing_excluded_story(tmp_path):
             build_digest_entries(db, _CONFIG_criteria_application, client=client) == []
         )
 
-        from gleanerd.metrics import observe_cycle
-
         save_publication(db, highlighted_copy)
-        with observe_cycle(emit=False) as stages:
-            process_batch(
-                db,
-                _CONFIG_criteria_application,
-                client,
-                now=_NOW_criteria_application,
-                limit=10,
-            )
-        assert stages["grouping"].details["late_highlights"] == 1
+        process_batch(
+            db,
+            _CONFIG_criteria_application,
+            client,
+            now=_NOW_criteria_application,
+            limit=10,
+        )
         assert (
             select_stories(db, _CONFIG_criteria_application, client=client, limit=10)
             == 1
@@ -1326,10 +1312,7 @@ def test_observation_shares_criteria_for_copies_and_preserves_group(
     expected_requests = [{"promo"}, {"release"}] if highlight_copy else [{"promo"}]
     assert endpoint.criteria == expected_requests
     assert stages["model_criteria"].counts["requests"] == len(expected_requests)
-    assert stages["early_criteria"].details["shared_hits"] == 3 - len(expected_requests)
-    counts = stages["early_criteria"].counts
-    assert counts["highlighted_groups"] == int(highlight_copy)
-    assert counts["proposed_skips"] == int(not highlight_copy)
+    assert stages["early_criteria"].counts["highlighted_groups"] == int(highlight_copy)
 
 
 _DATE = datetime(2026, 12, 1, tzinfo=UTC)

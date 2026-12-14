@@ -260,34 +260,30 @@ def is_retry(db: sqlite3.Connection, key: int | str) -> bool:
 
 
 def queue_snapshot(
-    db: sqlite3.Connection, now: datetime, *, profile_key: str | None = None
-) -> tuple[int, int, int, int]:
-    """Return queued count, oldest input age, retries and changed profiles."""
-    if profile_key is None:
+    db: sqlite3.Connection, now: datetime, *, selection: bool = False
+) -> tuple[int, int, int]:
+    """Return queued count, oldest input age and retries."""
+    if not selection:
         row = db.execute("""
-            SELECT COUNT(*), MIN(retrieved_at), COUNT(*) FILTER (WHERE processing_attempts > 0), 0
+            SELECT COUNT(*), MIN(retrieved_at), COUNT(*) FILTER (WHERE processing_attempts > 0)
             FROM publications WHERE processing_state = 'pending'
         """).fetchone()
     else:
-        row = db.execute(
-            f"""
+        row = db.execute(f"""
             SELECT COUNT(*), MIN(publications.retrieved_at),
-                COUNT(*) FILTER (WHERE selection_attempts > 0),
-                COUNT(*) FILTER (WHERE substr(profile_key,1,64) <> ?)
+                COUNT(*) FILTER (WHERE selection_attempts > 0)
             FROM stories
             LEFT JOIN story_selections ON story_selections.story_id = stories.id
             LEFT JOIN story_updates u ON u.story_id = stories.id AND u.number = stories.update_number
             LEFT JOIN publications ON publications.id = u.publication_id
             WHERE {_NEEDS_SELECTION}
-        """,
-            (profile_key,),
-        ).fetchone()
+        """).fetchone()
     age = (
         max(0, int((now - datetime.fromisoformat(row[1])).total_seconds()))
         if row[1]
         else 0
     )
-    return row[0], age, row[2], row[3]
+    return row[0], age, row[2]
 
 
 def stories_for_selection(

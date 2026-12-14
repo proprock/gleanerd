@@ -10,7 +10,7 @@ from gleanerd.config import (
     Config,
     source_processing,
 )
-from gleanerd.metrics import count, detail, measure, observing_cycle, queue_details
+from gleanerd.metrics import count, measure, observing_cycle, queue
 from gleanerd.model import (
     ModelClient,
     ModelError,
@@ -46,7 +46,6 @@ from gleanerd.storage import (
     flush_albums,
     get_publication,
     invalidate_for_highlight,
-    is_retry,
     latest_story_update,
     pending_publications,
     queue_snapshot,
@@ -78,21 +77,13 @@ def process_batch(
     processed = deferred = 0
     flush_albums(db, now)
     pending = pending_publications(db, limit=limit)
-    with measure("exact_copy_batch"):
-        groups = group_exact_copies(pending)
-    count("exact_copy_batch", checked=len(pending), matches=len(pending) - len(groups))
-    if observing_cycle():
-        queue_details("grouping", queue_snapshot(db, now), attempts=len(pending))
-        for item in pending:
-            _count_forward_difference(db, item)
-
+    groups = group_exact_copies(pending)
     shared: dict[tuple[str, str], CriterionEvaluation] | None = (
         {} if config.criteria_mode != "off" and config.source_criteria else None
     )
     for primary, *copies in groups:
         if not primary.publication.text.strip():
             if finish_blank(db, primary):
-                detail("grouping", skipped_blank=1)
                 processed += 1
             else:
                 deferred += 1
@@ -122,7 +113,6 @@ def process_batch(
                     expected_story_update=story.update_number,
                 )
                 if saved:
-                    _count_exact_link("exact_copy_batch", copy)
                     record_grouping(
                         "exact_batch", publication_id=copy.id, story_id=story.id
                     )
@@ -132,8 +122,8 @@ def process_batch(
                 defer_publication(db, copy)
                 deferred += 1
     if observing_cycle():
-        queue_details("grouping", queue_snapshot(db, now))
-        detail("grouping", completed=processed)
+        queue("grouping", queue_snapshot(db, now))
+    count("grouping", completed=processed, deferred=deferred)
     return ProcessingResult(processed, deferred)
 
 
@@ -174,7 +164,7 @@ def _process_publication(
 
     limit = config.comparison.candidate_limit
     ranked = _retrieve_candidates(db, config, item, now)
-    candidates, prior_support = _with_prior_story(db, prior_story, ranked[:limit])
+    candidates = _with_prior_story(db, prior_story, ranked[:limit])
     permitted = [
         candidate
         for candidate in candidates
@@ -190,23 +180,17 @@ def _process_publication(
         ],
     )
     comparing = bool(permitted) and client.allows(model_source(config, item).permission)
-    detail(
-        "grouping", **{f"authorized_{min(5, len(permitted)) if comparing else 0}": 1}
-    )
-    criterion_decision = _observe_criteria(
-        db, config, client, group, shared, comparing=comparing
-    )
+    criterion_decision = _observe_criteria(db, config, client, group, shared)
     if criterion_decision == "ignore" and _suppress_ignored(
         db, config, group, prior_story, candidates
     ):
         return "suppressed"
     if comparing:
-        existing_story, contribution, supporting = _compare(
-            db, config, client, item, now, prior_story, prior_support, permitted
+        existing_story, contribution = _compare(
+            db, config, client, item, now, prior_story, permitted
         )
     else:
-        detail("grouping", comparison_bypassed=1)
-        existing_story, supporting = None, None
+        existing_story = None
         contribution = "uncertain" if candidates else "original"
 
     story = _assign(db, config, client, item, existing_story, contribution)
@@ -215,16 +199,7 @@ def _process_publication(
     record_grouping(
         "assigned", publication_id=item.id, story_id=story.id, contribution=contribution
     )
-    if contribution == "comparison_fallback":
-        detail("grouping", comparison_fallback=1)
     _apply_late_highlight(db, config, criterion_decision, story.id)
-    if (
-        contribution == "repeat"
-        and supporting is not None
-        and observing_cycle()
-        and key != comparison_key(supporting.publication.text)
-    ):
-        count("model_comparison", repeats_with_changed_text=1)
     return story
 
 
@@ -240,19 +215,16 @@ def _exact_history_story(
     if not key:
         return None
     since = now - timedelta(hours=config.comparison.lookback_hours)
-    with measure("exact_copy_history"):
-        exact_story = next(
-            (
-                story
-                for story, existing in recent_story_roots(db, since=since)
-                if (prior_story is None or prior_story.id == story.id)
-                and existing.revision == 1
-                and comparison_key(existing.publication.text) == key
-            ),
-            None,
-        )
-    count("exact_copy_history", checked=1)
-    return exact_story
+    return next(
+        (
+            story
+            for story, existing in recent_story_roots(db, since=since)
+            if (prior_story is None or prior_story.id == story.id)
+            and existing.revision == 1
+            and comparison_key(existing.publication.text) == key
+        ),
+        None,
+    )
 
 
 def _join_exact_story(
@@ -265,8 +237,7 @@ def _join_exact_story(
 ) -> Story | None:
     item = group[0]
     record_grouping("exact_history", publication_id=item.id, story_id=story.id)
-    decision = _observe_criteria(db, config, client, group, shared, comparing=False)
-    count("exact_copy_history", matches=1)
+    decision = _observe_criteria(db, config, client, group, shared)
     if not save_processing_result(
         db,
         item,
@@ -275,7 +246,6 @@ def _join_exact_story(
         expected_story_update=story.update_number,
     ):
         return None
-    _count_exact_link("exact_copy_history", item)
     _apply_late_highlight(db, config, decision, story.id)
     return story
 
@@ -285,13 +255,8 @@ def _retrieve_candidates(
 ) -> list[StoryCandidate]:
     """Return ranked lexical candidates; callers submit only the configured limit."""
     settings = config.comparison
-    limit = settings.candidate_limit
-    if observing_cycle() and limit < 5:
-        # Metrics report candidates that fall just outside the configured limit.
-        settings = replace(settings, candidate_limit=5)
-    with measure("candidate_retrieval"):
-        ranked = find_candidates(db, item.publication, now=now, settings=settings)
-    _report_retrieval(db, item, now, settings, ranked, limit)
+    ranked = find_candidates(db, item.publication, now=now, settings=settings)
+    _report_retrieval(db, item, now, settings, ranked)
     return ranked
 
 
@@ -301,7 +266,6 @@ def _report_retrieval(
     now: datetime,
     settings: ComparisonSettings,
     ranked: list[StoryCandidate],
-    limit: int,
 ) -> None:
     if observing_grouping() and settings.candidate_limit < 5:
         extended = find_candidates(
@@ -316,32 +280,8 @@ def _report_retrieval(
         "candidates",
         publication_id=item.id,
         candidates=_candidate_scores(ranked),
-        limit=limit,
+        limit=settings.candidate_limit,
     )
-    if outside := ranked[limit:]:
-        detail(
-            "grouping",
-            outside_limit=len(outside),
-            outside_groups=1,
-            outside_identifier_groups=int(any(c.evidence.identifiers for c in outside)),
-            outside_link_groups=int(any(c.evidence.links for c in outside)),
-            outside_name_date_groups=int(
-                any(c.evidence.names and c.evidence.dates for c in outside)
-            ),
-        )
-    candidates = ranked[:limit]
-    count("candidate_retrieval", candidates=len(candidates))
-    if observing_cycle():
-        detail("grouping", **{f"retrieved_{min(5, len(candidates))}": 1})
-        for candidate in candidates:
-            e = candidate.evidence
-            detail(
-                "grouping",
-                evidence_link=int(bool(e.links)),
-                evidence_identifier=int(bool(e.identifiers)),
-                evidence_name_date=int(bool(e.names and e.dates)),
-                evidence_words_only=int(not e.has_event_anchor),
-            )
 
 
 def _candidate_scores(candidates: list[StoryCandidate]) -> list[dict[str, object]]:
@@ -357,7 +297,7 @@ def _candidate_scores(candidates: list[StoryCandidate]) -> list[dict[str, object
 
 def _with_prior_story(
     db: Connection, prior_story: Story | None, candidates: list[StoryCandidate]
-) -> tuple[list[StoryCandidate], PendingPublication | None]:
+) -> list[StoryCandidate]:
     """Put a revised publication's current story first, compared by its first version."""
     if not (
         prior_story
@@ -365,7 +305,7 @@ def _with_prior_story(
         and first.excerpt.strip()
         and (support := get_publication(db, first.publication_id))
     ):
-        return candidates, None
+        return candidates
     snapshot = replace(
         support, publication=replace(support.publication, text=first.excerpt)
     )
@@ -376,7 +316,7 @@ def _with_prior_story(
             for candidate in candidates
             if candidate.story.id != prior_story.id
         ),
-    ], support
+    ]
 
 
 def _suppress_ignored(
@@ -391,8 +331,6 @@ def _suppress_ignored(
         member.revision == 1 and not member.publication.forward_reference
         for member in group
     )
-    kind = "protected" if candidates or not safe else "empty"
-    detail("early_criteria", **{f"ignore_{kind}": 1})
     if (
         config.criteria_mode == "apply"
         and safe
@@ -411,27 +349,26 @@ def _compare(
     item: PendingPublication,
     now: datetime,
     prior_story: Story | None,
-    prior_support: PendingPublication | None,
     permitted: list[StoryCandidate],
-) -> tuple[Story | None, str, PendingPublication | None]:
-    """Return the matched story, contribution and supporting publication."""
-    with measure("evidenced_repeat"):
-        fast_match = None
-        if prior_story is None and item.revision == 1:
-            fast_match = _evidenced_repeat(db, config, client, item, permitted)
-        count("evidenced_repeat", **{"bypassed" if fast_match else "fallback": 1})
+) -> tuple[Story | None, str]:
+    """Return the matched story and contribution."""
+    fast_match = None
+    if prior_story is None and item.revision == 1:
+        fast_match = _evidenced_repeat(db, config, client, item, permitted)
     if fast_match:
         record_grouping(
             "evidenced_repeat", publication_id=item.id, story_id=fast_match.story.id
         )
-        return fast_match.story, "repeat", None
+        return fast_match.story, "repeat"
     try:
         with observe_model("model_comparison"):
             decision = compare_publication(
                 db, config, client, item, now=now, candidates=permitted
             )
     except ModelError as error:
-        _report_comparison_failure(db, item, error, permitted)
+        record_grouping(
+            "model_error", publication_id=item.id, error=type(error).__name__
+        )
         if isinstance(error, ModelTimeout):
             reason = "timeout"
         elif isinstance(error, ModelResponseError) and not isinstance(
@@ -442,34 +379,13 @@ def _compare(
             raise
         if record_comparison_failure(db, item, reason) < _COMPARISON_FAILURE_LIMIT:
             raise
-        return prior_story, "comparison_fallback", None
+        return prior_story, "comparison_fallback"
     if not decision.story_id:
-        return None, decision.label, None
+        return None, decision.label
     match = next(
         candidate for candidate in permitted if candidate.story.id == decision.story_id
     )
-    supporting = match.supporting_publication
-    if prior_support is not None and prior_support.id == supporting.id:
-        supporting = prior_support
-    return match.story, decision.label, supporting
-
-
-def _report_comparison_failure(
-    db: Connection,
-    item: PendingPublication,
-    error: ModelError,
-    permitted: list[StoryCandidate],
-) -> None:
-    record_grouping("model_error", publication_id=item.id, error=type(error).__name__)
-    if observing_cycle():
-        kind = "retry" if is_retry(db, item.id) else "fresh"
-        detail(
-            "model_comparison",
-            **{
-                f"failed_{kind}": 1,
-                f"failed_candidates_{min(5, len(permitted))}": 1,
-            },
-        )
+    return match.story, decision.label
 
 
 def _assign(
@@ -522,12 +438,8 @@ def _assign(
 def _apply_late_highlight(
     db: Connection, config: Config, decision: str, story_id: str
 ) -> None:
-    if (
-        config.criteria_mode == "apply"
-        and decision == "highlight"
-        and invalidate_for_highlight(db, story_id)
-    ):
-        detail("grouping", late_highlights=1)
+    if config.criteria_mode == "apply" and decision == "highlight":
+        invalidate_for_highlight(db, story_id)
 
 
 def _evidenced_repeat(
@@ -575,8 +487,6 @@ def _observe_criteria(
     client: ModelClient,
     group: list[PendingPublication],
     shared: dict[tuple[str, str], CriterionEvaluation] | None,
-    *,
-    comparing: bool,
 ) -> Literal["highlight", "ignore", "normal"]:
     if shared is None or not any(
         item.publication.source_id in config.source_criteria for item in group
@@ -591,44 +501,7 @@ def _observe_criteria(
         ]
     proposed_skip = all(decision == "ignore" for decision in decisions)
     highlighted = "highlight" in decisions
-    count(
-        "early_criteria",
-        groups=1,
-        highlighted_groups=int(highlighted),
-        proposed_skips=int(proposed_skip),
-        potential_comparison_skips=int(proposed_skip and comparing),
-    )
+    count("early_criteria", groups=1, highlighted_groups=int(highlighted))
     if highlighted:
         return "highlight"
     return "ignore" if proposed_skip else "normal"
-
-
-def _count_exact_link(stage: str, item: PendingPublication) -> None:
-    if item.publication.forward_reference:
-        count(stage, linked_with_forward=1)
-    else:
-        count(stage, linked_without_forward=1)
-
-
-def _count_forward_difference(db: Connection, item: PendingPublication) -> None:
-    ref = item.publication.forward_reference
-    if not ref:
-        return
-    prefix, _, post_id = ref.rpartition("/")
-    canonical_prefix, _, channel_id = prefix.rpartition("/")
-    if canonical_prefix != "https://t.me/c":
-        return
-    original = db.execute(
-        """
-        SELECT publications.text
-        FROM sources
-        JOIN publications ON publications.source_id = sources.id
-        WHERE sources.kind = 'telegram' AND sources.native_identity = ?
-          AND publications.native_id = ?
-        """,
-        (channel_id, post_id),
-    ).fetchone()
-    if original is not None and comparison_key(original[0]) != comparison_key(
-        item.publication.text
-    ):
-        count("grouping", forwards_with_changed_text=1)

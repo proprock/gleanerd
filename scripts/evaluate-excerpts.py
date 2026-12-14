@@ -47,8 +47,8 @@ def run(config, client, cases, *, review=False):
         "total_s": round(sum(r[-1] for r in results), 2),
         "misses": [i for i, _, hit, _ in results if not hit],
         "failures": dict(model.failures) if model else {},
-        "prompt_tokens": model.details["prompt_tokens"] if model else 0,
-        "completion_tokens": model.details["completion_tokens"] if model else 0,
+        "prompt_tokens": model.counts["prompt_tokens"] if model else 0,
+        "completion_tokens": model.counts["completion_tokens"] if model else 0,
     }
 
 

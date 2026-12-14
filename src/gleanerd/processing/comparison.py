@@ -3,7 +3,6 @@ from datetime import datetime
 from sqlite3 import Connection
 
 from gleanerd.config import STORY_EXCERPT_LIMIT, Config, source_processing
-from gleanerd.metrics import detail
 from gleanerd.model import (
     MAX_CANDIDATES,
     SOURCE_TEXT_LIMIT,
@@ -81,7 +80,6 @@ def compare_publication(
         ):
             current[key] = source
             shown[key] = [entry for entry in shown[key] if entry != excerpt]
-            detail("model_comparison", shared_prefix_chars=len(excerpt.text))
         if len(sources) >= MAX_CANDIDATES:
             break
     return client.compare(

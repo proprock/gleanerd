@@ -229,48 +229,27 @@ the cycle's top-level elapsed time for overall duration. Stages that were
 skipped may be absent. RSS ingestion is measured in the cycle. The live
 Telegram listener runs separately.
 
-Use the `exact_copy_batch` and `exact_copy_history` stages to compare
-`checked` and `matches` with successful exact links
-(`linked_with_forward` and `linked_without_forward`). The match counters
-describe attempts and may include retries. The link counters describe results
-saved without a model comparison for that publication. The legacy CLI tally
-runs a separate batch check timed as `exact_copy_batch_summary`. The grouping stage
-also counts changed forwards when the original referenced in Telegram
-metadata is present locally. The comparison stage tracks saved model repeats
-whose stored text differs from the matched publication.
+The record holds operational totals only:
 
-Compare deferred publication and profile-selection counts with model request
-counts and failures in `model_comparison`, `model_selection`, and
-`model_excerpt`. Failures use the fixed categories `timeout`,
-`invalid_input`, `invalid_response`, `policy`, and `unavailable`. The comparison
-stage also reports `invalid_response_*` counts for malformed JSON, an
-invalid response envelope, a size limit, an invalid decision or invalid
-story and publication references. Each count contributes to the same
-`invalid_response` failure total, and the publication remains eligible for
-retry. The JSON contains timing and aggregate counts. Publication text,
-prompts, source links, credentials, and session data are omitted.
+| Stage | Counts |
+|---|---|
+| `cycle` | `received`, `processed`, `deferred` |
+| `source_ingestion` | `received`, `unavailable_feeds` |
+| `grouping` | `completed`, `deferred`, `pending_after`, `oldest_after_s` |
+| `early_criteria` | `groups`, `highlighted_groups`, `suppressed` |
+| `profile_selection` | `saved`, `deferred`, `pending_after`, `oldest_after_s` |
+| `digest_preparation` | `entries`, `parts` |
+| `telegram_reactions` | `checked`, `changed`, `failed_channels` |
+| `model_*` | `requests`, `prompt_tokens`, `completion_tokens` |
 
-The additional stage `details` counters preserve the original `counts`
-and `failures`. In grouping, `retrieved_N` counts lexical shortlist sizes
-before adding an edit target and `authorized_N` counts permitted candidates
-for an authorized input. The final bucket includes five or more. Evidence
-counts can overlap. `comparison_bypassed` counts ordinary standalone decisions
-after retrieval. Exact links and criteria suppressions have separate counts.
-The criteria cache distinguishes database hits from shared batch results.
-
-For each queue, `pending_before` and `pending_after` cover the entire queue.
-Oldest age in seconds uses the input retrieval time at the stage reference
-clock, including for a story awaiting reselection. It does not measure time
-since a profile change. Fresh and retry attempts reflect batch order.
-Grouping `completed` counts successful revisions including suppressed items.
-A profile change alone no longer queues selections. The legacy profile invalidation count applies only within independently pending work.
-
-The comparison stage records `submitted_N`, compacted character totals by
-role, truncated inputs and validated outcomes. Each timed model run enters
-one latency bucket (upper bounds of 1, 5, 15, 30 and 60 seconds, then 60 or
-more). Token totals cover responses with usable prompt and completion usage.
-`usage_missing` counts parsed envelopes without usable usage. A timeout has
-no envelope.
+`pending_after` covers the entire queue after the stage. `oldest_after_s` is
+the oldest pending input's age in seconds at the stage reference clock.
+Model stages (`model_comparison`, `model_selection`, `model_criteria`,
+`model_excerpt`) also report `failures` in the fixed categories `timeout`,
+`invalid_input`, `invalid_response`, `policy` and `unavailable`, and `p95_ms`
+over all timed attempts including failures. A failed publication remains
+eligible for retry. Token totals cover responses with usable usage. The JSON
+omits publication text, prompts, source links, credentials and session data.
 
 ## Back up and recover the application database
 
@@ -358,36 +337,17 @@ starts when the full intended source set is active. Collect seven consecutive
 days of normal ingestion and processing before choosing a retention policy
 and running the aged-data rehearsal. See [the blocking condition](../TODO.md).
 
-### Checking the candidate limit and retries
-
-When the configured limit is below five, grouping measures the next
-ranks through five from the same retrieval pass. Only the configured
-shortlist reaches comparison, including the prioritized edit target.
-`outside_limit` counts omitted slots and `outside_groups` affected inputs.
-The overlapping `outside_identifier_groups`, `outside_link_groups` and
-`outside_name_date_groups` describe evidence, not validated misses.
-
-Model details include `failed_ms`, `failed_fresh` and `failed_retry`.
-Comparison reports `failed_candidates_N` and `invalid_story`,
-`invalid_incoming`, `invalid_support` and `invalid_id_set`. Selection
-validation distinguishes shape, topic, tags, relevance and reason.
-Selection queue causes are retry, unselected and version.
-Unselected includes explicit invalidations after a late highlight.
-Criteria groups record `ignore_empty` or `ignore_protected`. Only actual suppressions count as suppressed.
-
 ### Comparison recovery in schema 14
 
 Back up SQLite before opening the database with the updated checkout.
 The upgrade starts the new comparison counters at zero, even for old
 pending work. The queue's existing attempt count includes outages and
 continues to determine scheduling. Only comparison timeouts and invalid
-responses use the three-attempt allowance. `model_comparison.details.alias_requests`
-counts calls using request-local publication IDs, including retries.
-`grouping.details` counts committed `comparison_fallback` contributions.
-Review them using the current decision view and the history command after
-selection.
-`grouping.details.late_highlights` counts previous ordinary selections
-invalidated by a new highlight on an unsent version. Further highlights
+responses use the three-attempt allowance. Review committed
+`comparison_fallback` contributions using the current decision view and the
+history command after selection.
+A new highlight on an unsent version invalidates a previous ordinary
+selection. Further highlights
 on an already prioritized version retain attribution without another
 selection request. A changed version still requires selection.
 

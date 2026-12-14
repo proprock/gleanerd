@@ -6,7 +6,6 @@ from sqlite3 import Connection
 from urllib.parse import urlsplit
 
 from gleanerd.config import Config, source_processing
-from gleanerd.metrics import detail
 from gleanerd.model import ModelClient, ModelError, ModelSource, observe_model
 from gleanerd.processing.repeats import comparison_key
 from gleanerd.storage import (
@@ -151,7 +150,6 @@ def prepare_announcement(
         else:
             sentences = _excerpt_sentences(text)
             if any(len(part) <= limit for part in sentences):
-                detail("digest_preparation", indexed_requests=1)
                 with observe_model("model_excerpt"):
                     return client.select_excerpt(
                         ModelSource(
@@ -160,11 +158,9 @@ def prepare_announcement(
                         sentences,
                         max_chars=limit,
                     )
-            detail("digest_preparation", no_complete_sentence=1)
             return lead
     except ModelError:
         pass
-    detail("digest_preparation", excerpt_fallbacks=1)
     return lead
 
 

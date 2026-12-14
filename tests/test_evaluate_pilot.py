@@ -217,7 +217,7 @@ def test_dense_replay_excludes_seeded_history_from_model_work_and_totals(tmp_pat
     assert result["processed"] == 100
     assert len(result["observations"]) == 100
     assert len(result["grouping_diagnostics"]) == 40
-    assert result["stage_details"]["model_comparison"]["submitted_5"] > 0
+    assert result["model_calls"]["comparison"] > 0
     assert result["joined_distractors"] == []
     assert result["metrics"]["redundant_entries"]
 

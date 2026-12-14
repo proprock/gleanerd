@@ -204,7 +204,7 @@ def _measure(client, items, width, combined, *, rules=RULES, byte_limit=6000):
         "fallback": fallback,
         "fallback_s": round(fallback_s, 2),
         "calls": sum(s.counts["requests"] for s in stages.values()),
-        "tokens": sum(s.details["prompt_tokens"] for s in stages.values()),
+        "tokens": sum(s.counts["prompt_tokens"] for s in stages.values()),
     }
 
 

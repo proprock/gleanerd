@@ -142,9 +142,8 @@ def run_cycle(
             )
         else:
             result = CycleResult(0)
-        with measure("exact_copy_batch_summary"):
-            pending = pending_publications(db, limit=_PENDING_BATCH)
-            groups = group_exact_copies(pending)
+        pending = pending_publications(db, limit=_PENDING_BATCH)
+        groups = group_exact_copies(pending)
         result = replace(result, exact_repeats=len(pending) - len(groups))
         client = configured_model(config)
         if process_pending is not None:

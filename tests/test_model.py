@@ -254,15 +254,16 @@ def test_publication_aliases_do_not_accept_database_ids():
 
 
 @pytest.mark.parametrize(
-    ("story", "ids", "key"),
+    ("story", "ids"),
     [
-        ("S2", [900, 800], "invalid_story"),
-        ("S1", [901, 800], "invalid_incoming"),
-        ("S1", [900, 801], "invalid_support"),
-        ("S1", [900, 800, 800], "invalid_id_set"),
+        ("S2", [900, 800]),
+        ("S1", [901, 800]),
+        ("S1", [900, 801]),
+        ("S1", [900, 800, 800]),
     ],
+    ids=["story", "incoming", "support", "id_set"],
 )
-def test_comparison_reference_failures(story, ids, key):
+def test_comparison_reference_failures(story, ids):
     endpoint = _Endpoint_failure_details(
         {**_UPDATE, "story_id": story, "publication_ids": ids}
     )
@@ -273,23 +274,22 @@ def test_comparison_reference_failures(story, ids, key):
         observe_model("model_comparison"),
     ):
         client.compare(_INCOMING, _CANDIDATES)
-    stage = stages["model_comparison"]
-    assert stage.details[key] == 1
-    assert stage.counts["invalid_response_invalid_reference"] == 1
+    assert stages["model_comparison"].failures["invalid_response"] == 1
     assert len(endpoint.requests) == 1
 
 
 @pytest.mark.parametrize(
-    ("value", "key"),
+    "value",
     [
-        ([], "invalid_shape"),
-        ({**_SELECTION, "primary_topic": "foreign"}, "invalid_topic"),
-        ({**_SELECTION, "secondary_tags": ["rail"]}, "invalid_tags"),
-        ({**_SELECTION, "relevance": True}, "invalid_relevance"),
-        ({**_SELECTION, "reason": "  "}, "invalid_reason"),
+        [],
+        {**_SELECTION, "primary_topic": "foreign"},
+        {**_SELECTION, "secondary_tags": ["rail"]},
+        {**_SELECTION, "relevance": True},
+        {**_SELECTION, "reason": "  "},
     ],
+    ids=["shape", "topic", "tags", "relevance", "reason"],
 )
-def test_selection_failures(value, key):
+def test_selection_failures(value):
     endpoint = _Endpoint_failure_details(value)
     client = ModelClient(_SETTINGS, opener=endpoint)
     with (
@@ -298,7 +298,7 @@ def test_selection_failures(value, key):
         observe_model("model_selection"),
     ):
         client.select(_INCOMING, {}, ("rail",))
-    assert stages["model_selection"].details[key] == 1
+    assert stages["model_selection"].failures["invalid_response"] == 1
     assert len(endpoint.requests) == 1
 
 

@@ -3,7 +3,6 @@ from hashlib import sha256
 from sqlite3 import Connection
 
 from gleanerd.config import Config, ProcessingPermission, source_processing
-from gleanerd.metrics import detail
 from gleanerd.model import (
     SOURCE_TEXT_LIMIT,
     ModelClient,
@@ -35,10 +34,6 @@ def evaluate_criteria(
     if not publication.text.strip():
         return None
     if len(publication.text) > SOURCE_TEXT_LIMIT:
-        detail(
-            "early_criteria" if shared is not None else "profile_selection",
-            incomplete=1,
-        )
         return None
     details = _criteria_request(config, client, publication.source_id)
     if details is None:
@@ -47,16 +42,11 @@ def evaluate_criteria(
     bindings = config.source_criteria[publication.source_id]
     copy_key = (rules_key, publication.text)
     if cached := read_criterion_evaluation(db, item, rules_key):
-        detail(
-            "early_criteria" if shared is not None else "profile_selection",
-            criteria_cache_hits=1,
-        )
         if shared is not None:
             shared[copy_key] = cached
         return cached
 
     if shared is not None and (copy := shared.get(copy_key)) is not None:
-        detail("early_criteria", shared_hits=1)
         save_criterion_evaluation(db, item, rules_key, copy)
         return read_criterion_evaluation(db, item, rules_key)
 
