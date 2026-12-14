@@ -259,6 +259,8 @@ formats are ordered by known publication time, with unknown times last. This
 order and the `copy` label do not establish original authorship. The time of
 an ingested forward is not substituted for an unavailable original's time.
 Long diagnostic information may span multiple messages. Debug defaults to false.
+Debug information is generated when output is prepared, using the current
+system timezone; cached ordinary drafts do not contain diagnostic timestamps.
 
 Only one test export can be active per database. Undo deletes the text and
 every confirmed media item using the destination and transport stored in

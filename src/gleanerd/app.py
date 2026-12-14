@@ -49,6 +49,7 @@ from gleanerd.export.telegram import (
     Sender,
     StoryVersion,
     UncertainDelivery,
+    add_debug_parts,
     render_topic_parts,
 )
 from gleanerd.export.test_run import (
@@ -275,30 +276,6 @@ def _pending_parts(
         "mtproto-caption" if config.telegram_transport == "mtproto" else "bot",
         "sources-ordered-by-publication-time-v1",
     ]
-    if config.telegram_debug:
-        review_entries = describe_digest_entries(db, config, updates, client=None)
-        draft_scope.append(
-            (
-                "debug-local-times-v1",
-                [
-                    (
-                        entry.story_id,
-                        entry.number,
-                        [
-                            (
-                                link.url,
-                                link.published_at.astimezone().isoformat()
-                                if link.published_at is not None
-                                and link.published_at.utcoffset() is not None
-                                else None,
-                            )
-                            for link in entry.source_links
-                        ],
-                    )
-                    for entry in review_entries
-                ],
-            )
-        )
     if config.single_media:
         draft_scope.append("single-media")
     if config.uses_legacy_announcements:
@@ -348,30 +325,31 @@ def _pending_parts(
             for story, number in part.updates
         ):
             count("digest_preparation", cached_parts=len(cached))
-            return with_attachments(
-                media, cached, captions=config.telegram_transport == "mtproto"
-            )
-        clear_draft(db, draft_key, draft_profile)
+            parts = cached
+        else:
+            clear_draft(db, draft_key, draft_profile)
+            parts = []
+    else:
+        parts = []
 
-    entries = build_digest_entries(db, config, client=client, routed_only=True)
-    parts = render_topic_parts(
-        entries,
-        config.destinations,
-        group_articles=config.group_articles,
-        album_versions=frozenset(media),
-        caption_media=config.telegram_transport == "mtproto",
-        code_blocks=code_blocks,
-        debug=config.telegram_debug,
-    )
-    count("digest_preparation", entries=len(entries), parts=len(parts))
-    return (
-        with_attachments(
-            media,
-            save_draft(db, draft_key, draft_profile, parts),
-            captions=config.telegram_transport == "mtproto",
+    if not parts:
+        entries = build_digest_entries(db, config, client=client, routed_only=True)
+        parts = render_topic_parts(
+            entries,
+            config.destinations,
+            group_articles=config.group_articles,
+            album_versions=frozenset(media),
+            caption_media=config.telegram_transport == "mtproto",
+            code_blocks=code_blocks,
         )
-        if parts
-        else []
+        count("digest_preparation", entries=len(entries), parts=len(parts))
+        if parts:
+            parts = save_draft(db, draft_key, draft_profile, parts)
+    if parts and config.telegram_debug:
+        entries = describe_digest_entries(db, config, updates, client=None)
+        parts = add_debug_parts(parts, entries)
+    return with_attachments(
+        media, parts, captions=config.telegram_transport == "mtproto"
     )
 
 

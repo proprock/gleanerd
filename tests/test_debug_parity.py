@@ -1,3 +1,4 @@
+import sqlite3
 import time
 from contextlib import closing
 from dataclasses import replace
@@ -187,10 +188,22 @@ def test_cached_debug_preview_tracks_system_timezone(tmp_path, monkeypatch):
         with monkeypatch.context() as context:
             context.setenv("TZ", "UTC")
             time.tzset()
+            normal = preview_telegram(
+                replace(config, telegram_debug=False), data_dir=tmp_path
+            )
+
+            def database_snapshot():
+                with closing(sqlite3.connect(tmp_path / "gleanerd.sqlite3")) as db:
+                    return tuple(db.iterdump())
+
+            snapshot = database_snapshot()
             first = preview_telegram(config, data_dir=tmp_path)
+            assert database_snapshot() == snapshot
             context.setenv("TZ", "Europe/Warsaw")
             time.tzset()
             second = preview_telegram(config, data_dir=tmp_path)
+            assert database_snapshot() == snapshot
+            assert first[0] == second[0] == normal[0]
             assert "08.12.26 16:46" in first[-1].html
             assert "08.12.26 17:46" in second[-1].html
     finally:

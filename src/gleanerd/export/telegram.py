@@ -117,10 +117,25 @@ def render_topic_parts(
             )
     if not debug:
         return parts
+    return add_debug_parts(
+        parts,
+        [entry for batch in by_topic.values() for entry in batch],
+        max_units=max_units,
+    )
+
+
+def add_debug_parts(
+    parts: list[DigestPart],
+    entries: Iterable[DigestEntry],
+    *,
+    max_units: int = TELEGRAM_TEXT_LIMIT,
+) -> list[DigestPart]:
+    """Add current local-time diagnostics without changing ordinary parts."""
     by_version = {
-        (entry.story_id, entry.number): entry
-        for batch in by_topic.values()
-        for entry in batch
+        (entry.story_id, entry.number): replace(
+            entry, source_links=tuple(sorted(entry.source_links, key=_source_time_key))
+        )
+        for entry in entries
     }
     with_debug = []
     for part in parts:
