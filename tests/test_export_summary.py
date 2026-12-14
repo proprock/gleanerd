@@ -25,21 +25,31 @@ NOW = datetime.now(UTC) + timedelta(minutes=1)
 DESTINATION = -1001234567890
 
 
-def _story(db, name, *, repeat_of=None):
+def _story(db, name, *, repeat_of=None, topic="tech", relevance=1):
     save_source(db, Source("news", "rss", "https://example.test/"))
     save_publication(db, Publication("news", name, name, NOW))
     (pending,) = pending_publications(db, limit=1)
     if repeat_of is not None:
         save_processing_result(
-            db, pending, Story(repeat_of, repeat_of, "", 0, 1), contribution="repeat"
+            db,
+            pending,
+            Story(repeat_of, repeat_of, topic, relevance, 1),
+            contribution="repeat",
         )
         return None
     save_processing_result(
         db,
         pending,
-        Story(name, name, "tech", 1, 1),
+        Story(name, name, topic, relevance, 1),
         contribution="original",
         record_update=True,
+    )
+    # A selection logs the original's decision, as the pipeline does.
+    db.execute(
+        """INSERT INTO story_selections
+        (story_id, update_number, profile_key, secondary_tags, reason)
+        VALUES (?, 1, 'fixture', '[]', 'fixture')""",
+        (name,),
     )
     return (name, 1)
 
@@ -101,14 +111,17 @@ def test_export_posts_one_summary_below_news_and_marks_channel_unread(tmp_path):
     _stage(tmp_path, "first", ["one", "two"])
     with closing(open_database(tmp_path / "gleanerd.sqlite3")) as db:
         _story(db, "copy", repeat_of="one")
+        _story(db, "dull", relevance=0)
+        _story(db, "elsewhere", topic="other")
+        _story(db, "elsewhere copy", repeat_of="elsewhere", topic="other")
     reader, bot = Reader(), Bot()
 
     assert _export(tmp_path, config, reader, bot).sent == 2
     ((destination, html),) = bot.sent
     assert destination == DESTINATION
-    assert "Input: 3" in html
+    assert "Input: 4" in html
     assert "Duplicates: 1" in html
-    assert "Rejected: 0" in html
+    assert "Rejected: 1" in html
     assert "Exported: 2" in html
     assert 'href="https://t.me/c/1234567890/101"' in html
     assert reader.marked == [DESTINATION]

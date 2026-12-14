@@ -479,6 +479,7 @@ def _close_test_export(
             db,
             destination,
             f"test:{now.isoformat()}",
+            None,
             now=now,
             exported=exported,
             first_message_id=json.loads(first[0])[0],
@@ -645,7 +646,9 @@ def _run_export(
                     open_mtproto_sender(data_dir, destinations)
                 )
             result = dispatch_pending(db, sender, clock=clock)
-        record_finished_editions(db, now=clock(), summary=config.export_summary)
+        record_finished_editions(
+            db, config.destinations, now=clock(), summary=config.export_summary
+        )
         if has_open_exports(db):
             if sender is None:
                 sender = stack.enter_context(

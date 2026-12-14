@@ -7,6 +7,7 @@ the previous export to the same channel and a link to the first news message.
 """
 
 import sys
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from html import escape
 from sqlite3 import Connection
@@ -40,40 +41,50 @@ def message_link(destination: Destination, message_id: int) -> str:
 def summary_html(
     db: Connection,
     destination: Destination,
+    topics: tuple[str, ...] | None,
     *,
     now: datetime,
     exported: int,
     first_message_id: int,
 ) -> str:
-    """Count work since the previous export to this channel."""
+    """Count decisions since the previous export to this channel.
+
+    Counts cover the channel's topics; None (a test export) counts every topic.
+    """
     previous = db.execute(
         "SELECT max(finished_at) FROM channel_exports WHERE destination = ?",
         (str(destination),),
     ).fetchone()[0]
     window = (previous or "0001-01-01T00:00:00+00:00", _timestamp(now))
-    received = db.execute(
-        """SELECT count(*) FROM publications
-        WHERE julianday(retrieved_at) > julianday(?)
-          AND julianday(retrieved_at) <= julianday(?)""",
-        window,
-    ).fetchone()[0]
-    outcomes = dict(
+    # Repeats carry no topic of their own; they count under their story's topic.
+    scope = (
+        ""
+        if topics is None
+        else (f"AND coalesce(d.topic, s.topic) IN ({', '.join('?' * len(topics))})")
+    )
+    counts = dict(
         db.execute(
-            """SELECT outcome, count(DISTINCT publication_id) FROM decision_log
-            WHERE outcome IN ('duplicate', 'rejected')
-              AND julianday(recorded_at) > julianday(?)
-              AND julianday(recorded_at) <= julianday(?)
-            GROUP BY outcome""",
-            window,
+            f"""SELECT 'input', count(DISTINCT d.publication_id) FROM decision_log d
+            LEFT JOIN stories s ON s.id = d.story_id
+            WHERE julianday(d.recorded_at) > julianday(?)
+              AND julianday(d.recorded_at) <= julianday(?) {scope}
+            UNION ALL
+            SELECT d.outcome, count(DISTINCT d.publication_id) FROM decision_log d
+            LEFT JOIN stories s ON s.id = d.story_id
+            WHERE d.outcome IN ('duplicate', 'rejected')
+              AND julianday(d.recorded_at) > julianday(?)
+              AND julianday(d.recorded_at) <= julianday(?) {scope}
+            GROUP BY d.outcome""",
+            (*window, *(topics or ()), *window, *(topics or ())),
         )
     )
     link = escape(message_link(destination, first_message_id), quote=True)
     return "\n".join(
         (
             "<b>Export summary</b>",
-            f"Input: {received}",
-            f"Duplicates: {outcomes.get('duplicate', 0)}",
-            f"Rejected: {outcomes.get('rejected', 0)}",
+            f"Input: {counts.get('input', 0)}",
+            f"Duplicates: {counts.get('duplicate', 0)}",
+            f"Rejected: {counts.get('rejected', 0)}",
             f"Exported: {exported}",
             f'<a href="{link}">First news</a>',
         )
@@ -84,6 +95,7 @@ def record_export(
     db: Connection,
     destination: Destination,
     export_key: str,
+    topics: tuple[str, ...] | None,
     *,
     now: datetime,
     exported: int,
@@ -95,6 +107,7 @@ def record_export(
         summary_html(
             db,
             destination,
+            topics,
             now=now,
             exported=exported,
             first_message_id=first_message_id,
@@ -116,7 +129,13 @@ def record_export(
     )
 
 
-def record_finished_editions(db: Connection, *, now: datetime, summary: bool) -> None:
+def record_finished_editions(
+    db: Connection,
+    destinations: Mapping[str, Destination],
+    *,
+    now: datetime,
+    summary: bool,
+) -> None:
     """Journal each edition whose parts for a channel are all settled."""
     rows = db.execute(
         """
@@ -145,6 +164,11 @@ def record_finished_editions(db: Connection, *, now: datetime, summary: bool) ->
                 db,
                 int(destination),
                 edition_key,
+                tuple(
+                    topic
+                    for topic, target in destinations.items()
+                    if str(target) == destination
+                ),
                 now=now,
                 exported=exported,
                 first_message_id=first_id,
