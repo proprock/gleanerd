@@ -61,10 +61,8 @@ def test_captioned_album_is_staged_with_its_article_and_confirms_once(tmp_path):
         assert parts[0].updates == (("1", 1),)
         assert stage_edition(db, "fixture", parts, now=_NOW)
         assert tuple(
-            db.execute(
-                "SELECT delivery_key, parent_key FROM delivery_albums"
-            ).fetchone()
-        ) == ("fixture/1", "fixture/1")
+            db.execute("SELECT delivery_key FROM delivery_albums").fetchone()
+        ) == ("fixture/1",)
         outcome = dispatch_pending(db, FakeSender(), clock=lambda: _NOW)
         assert outcome.sent == 1
         assert outcome.rejected == outcome.uncertain == 0

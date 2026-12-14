@@ -20,7 +20,7 @@ def prior_selection(number: str) -> str:
 # A criterion match is advisory until suppression is actually committed.
 # A repeat retains attribution but has no independent export decision.
 _CURRENT = f"""
-CREATE VIEW current_decisions AS
+CREATE VIEW IF NOT EXISTS current_decisions AS
 SELECT p.id AS publication_id, p.revision, p.text_hash, p.source_id, p.original_url,
        a.story_id, coalesce(old.story_version,s.update_number) AS story_version, a.contribution,
        c.decision AS criterion_decision, coalesce(c.matched, '[]') AS matched, c.rules_key,
@@ -58,7 +58,7 @@ LEFT JOIN decision_log old ON old.revision=p.revision AND old.id=(
 """
 
 _LOG = """
-CREATE TABLE decision_log (
+CREATE TABLE IF NOT EXISTS decision_log (
     id INTEGER PRIMARY KEY,
     recorded_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
     origin TEXT NOT NULL,
@@ -76,76 +76,65 @@ _FIELDS = """publication_id, revision, text_hash, source_id, original_url,
              rules_key, profile_key, outcome, reason, topic"""
 
 
-def install_decision_history(db: Connection) -> None:
-    """Install inside the caller's migration transaction, including for active writers."""
-    db.execute(_LOG)
-    db.execute(_CURRENT)
-    db.execute(
-        "CREATE INDEX decisions_by_publication ON decision_log(publication_id, revision, id)"
-    )
+_TRIGGERS = (
+    (
+        "selection",
+        "INSERT ON story_selections",
+        "1",
+        "story_id = NEW.story_id AND story_version = NEW.update_number AND outcome IN ('accepted','rejected')",
+    ),
+    (
+        "reselection",
+        "UPDATE ON story_selections",
+        "1",
+        "story_id = NEW.story_id AND story_version = NEW.update_number AND outcome IN ('accepted','rejected')",
+    ),
+    (
+        "repeat",
+        "INSERT ON story_sources",
+        "NEW.contribution = 'repeat'",
+        "publication_id = NEW.publication_id",
+    ),
+    (
+        "repeat_edit",
+        "UPDATE ON story_sources",
+        "NEW.contribution = 'repeat'",
+        "publication_id = NEW.publication_id",
+    ),
+    (
+        "skip",
+        "UPDATE OF processing_state ON publications",
+        "NEW.skip_reason IS NOT NULL AND NEW.processing_state='processed' AND OLD.processing_state='pending'",
+        "publication_id = NEW.id",
+    ),
+    (
+        "ignore",
+        "UPDATE OF suppressed ON publication_criteria",
+        "NEW.suppressed=1 AND OLD.suppressed=0",
+        "publication_id = NEW.publication_id",
+    ),
+)
+
+
+def schema() -> str:
+    """DDL for the decision journal: log table, current view and live triggers."""
     insert = f"INSERT INTO decision_log(origin, {_FIELDS})"
-    db.execute(f"""
-        {insert} SELECT 'snapshot', {_FIELDS} FROM current_decisions
-        WHERE outcome <> 'pending' ORDER BY publication_id
-    """)
-    install_triggers(db)
-
-
-def upgrade_decision_history(db: Connection) -> None:
-    db.execute("DROP VIEW current_decisions")
-    db.execute(_CURRENT)
-    install_triggers(db)
-
-
-def install_triggers(db: Connection) -> None:
-    insert = f"INSERT INTO decision_log(origin, {_FIELDS})"
+    statements = [
+        _LOG,
+        _CURRENT,
+        "CREATE INDEX IF NOT EXISTS decisions_by_publication"
+        + " ON decision_log(publication_id, revision, id)",
+    ]
     # Capture both branches of the selection and story-source upserts.
-    for name, event, condition, scope in (
-        (
-            "selection",
-            "INSERT ON story_selections",
-            "1",
-            "story_id = NEW.story_id AND story_version = NEW.update_number AND outcome IN ('accepted','rejected')",
-        ),
-        (
-            "reselection",
-            "UPDATE ON story_selections",
-            "1",
-            "story_id = NEW.story_id AND story_version = NEW.update_number AND outcome IN ('accepted','rejected')",
-        ),
-        (
-            "repeat",
-            "INSERT ON story_sources",
-            "NEW.contribution = 'repeat'",
-            "publication_id = NEW.publication_id",
-        ),
-        (
-            "repeat_edit",
-            "UPDATE ON story_sources",
-            "NEW.contribution = 'repeat'",
-            "publication_id = NEW.publication_id",
-        ),
-        (
-            "skip",
-            "UPDATE OF processing_state ON publications",
-            "NEW.skip_reason IS NOT NULL AND NEW.processing_state='processed' AND OLD.processing_state='pending'",
-            "publication_id = NEW.id",
-        ),
-        (
-            "ignore",
-            "UPDATE OF suppressed ON publication_criteria",
-            "NEW.suppressed=1 AND OLD.suppressed=0",
-            "publication_id = NEW.publication_id",
-        ),
-    ):
-        db.execute(f"DROP TRIGGER IF EXISTS record_{name}")
-        db.execute(f"""
-            CREATE TRIGGER record_{name} AFTER {event}
+    for name, event, condition, scope in _TRIGGERS:
+        statements.append(f"""
+            CREATE TRIGGER IF NOT EXISTS record_{name} AFTER {event}
             WHEN {condition}
             BEGIN
                 {insert} SELECT 'live', {_FIELDS} FROM current_decisions WHERE {scope};
             END
         """)
+    return ";\n".join(statements) + ";\n"
 
 
 def print_decisions(

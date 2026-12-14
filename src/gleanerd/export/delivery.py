@@ -113,10 +113,9 @@ def stage_edition(
                 if len(part.updates) != 1:
                     raise ValueError("A captioned attachment requires one article.")
                 peer, ids = part.album
-                # The article is its own parent: it is sent as the media caption.
                 db.execute(
-                    "INSERT INTO delivery_albums VALUES (?,?,?,?,?)",
-                    (str(part.destination), part_key, part_key, peer, json.dumps(ids)),
+                    "INSERT INTO delivery_albums VALUES (?,?,?,?)",
+                    (str(part.destination), part_key, peer, json.dumps(ids)),
                 )
             db.executemany(
                 "INSERT INTO delivery_updates (story_id, number, destination, delivery_key) VALUES (?, ?, ?, ?)",
@@ -369,12 +368,10 @@ def _finish(
                 (row[0], row[1])
                 for row in db.execute(
                     """
-                    SELECT u.story_id, u.number FROM delivery_updates u
-                    WHERE u.destination = ? AND u.delivery_key = coalesce(
-                        (SELECT parent_key FROM delivery_albums WHERE destination = ? AND delivery_key = ?), ?
-                    )
+                    SELECT story_id, number FROM delivery_updates
+                    WHERE destination = ? AND delivery_key = ?
                     """,
-                    (str(part.destination), str(part.destination), part.key, part.key),
+                    (str(part.destination), part.key),
                 )
             )
             register_reaction_target(db, part.destination, message_ids, versions)

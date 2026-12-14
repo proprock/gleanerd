@@ -47,7 +47,7 @@ def send_test_parts(
     for number, part in enumerate(parts, 1):
         album = part.album
         db.execute(
-            "INSERT INTO telegram_test_parts (part_number, destination, transport) VALUES (?, ?, 'mtproto')",
+            "INSERT INTO telegram_test_parts (part_number, destination) VALUES (?, ?)",
             (number, destination),
         )
         media_error = None

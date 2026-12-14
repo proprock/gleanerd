@@ -9,38 +9,40 @@ from gleanerd.publications import Publication
 _SETTLE = timedelta(seconds=5)
 
 
-def install(db: Connection) -> None:
-    db.execute("""
-        CREATE TABLE IF NOT EXISTS telegram_album_members (
-            source_id TEXT NOT NULL REFERENCES sources(id),
-            group_id INTEGER NOT NULL,
-            message_id INTEGER NOT NULL,
-            peer_id INTEGER NOT NULL,
-            caption TEXT NOT NULL,
-            original_url TEXT NOT NULL,
-            published_at TEXT NOT NULL,
-            updated_at TEXT NOT NULL,
-            retrieved_at TEXT NOT NULL,
-            forward_reference TEXT,
-            blocked_reason TEXT,
-            anchor TEXT,
-            dirty INTEGER NOT NULL DEFAULT 1,
-            PRIMARY KEY(source_id, message_id)
-        )
-    """)
-    db.execute("""CREATE INDEX IF NOT EXISTS telegram_album_group
-        ON telegram_album_members(source_id, group_id, message_id)""")
-    db.execute("""CREATE INDEX IF NOT EXISTS telegram_album_anchor
-        ON telegram_album_members(source_id, anchor)""")
-    db.execute("""
-        CREATE TABLE IF NOT EXISTS delivery_albums (
-            destination TEXT NOT NULL, delivery_key TEXT NOT NULL,
-            parent_key TEXT NOT NULL, peer_id INTEGER NOT NULL, message_ids TEXT NOT NULL,
-            PRIMARY KEY(destination, delivery_key),
-            FOREIGN KEY(destination,delivery_key) REFERENCES deliveries(destination,delivery_key),
-            FOREIGN KEY(destination,parent_key) REFERENCES deliveries(destination,delivery_key)
-        )
-    """)
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS telegram_album_members (
+    source_id TEXT NOT NULL REFERENCES sources(id),
+    group_id INTEGER NOT NULL,
+    message_id INTEGER NOT NULL,
+    peer_id INTEGER NOT NULL,
+    caption TEXT NOT NULL,
+    original_url TEXT NOT NULL,
+    published_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    retrieved_at TEXT NOT NULL,
+    forward_reference TEXT,
+    blocked_reason TEXT,
+    anchor TEXT,
+    dirty INTEGER NOT NULL DEFAULT 1,
+    PRIMARY KEY(source_id, message_id)
+);
+
+CREATE INDEX IF NOT EXISTS telegram_album_group
+    ON telegram_album_members(source_id, group_id, message_id);
+
+CREATE INDEX IF NOT EXISTS telegram_album_anchor
+    ON telegram_album_members(source_id, anchor);
+
+-- Media sent as the caption carrier of one delivery part.
+CREATE TABLE IF NOT EXISTS delivery_albums (
+    destination TEXT NOT NULL,
+    delivery_key TEXT NOT NULL,
+    peer_id INTEGER NOT NULL,
+    message_ids TEXT NOT NULL,
+    PRIMARY KEY(destination, delivery_key),
+    FOREIGN KEY(destination, delivery_key) REFERENCES deliveries(destination, delivery_key)
+);
+"""
 
 
 def store_member(db: Connection, item: Publication, unarchived: str) -> bool:

@@ -8,120 +8,15 @@ from hashlib import sha256
 from pathlib import Path
 from typing import Literal
 
-from gleanerd import albums
-from gleanerd.decisions import (
-    install_decision_history,
-    prior_selection,
-    upgrade_decision_history,
-)
+from gleanerd import albums, decisions
+from gleanerd.decisions import prior_selection
 from gleanerd.publications import Publication
 
-_FETCH_FAILURES = """
-CREATE TABLE IF NOT EXISTS fetch_failures (
-    source_id TEXT PRIMARY KEY NOT NULL,
-    kind TEXT NOT NULL,
-    error TEXT NOT NULL,
-    retry_at TEXT NOT NULL
-)
-"""
-_STORY_UPDATES = """
-CREATE TABLE IF NOT EXISTS story_updates (
-    story_id TEXT NOT NULL REFERENCES stories(id),
-    number INTEGER NOT NULL,
-    publication_id INTEGER NOT NULL REFERENCES publications(id),
-    excerpt TEXT NOT NULL,
-    contribution TEXT NOT NULL,
-    shown_at TEXT,
-    PRIMARY KEY (story_id, number)
-)
-"""
-_STORY_SELECTIONS = """
-CREATE TABLE IF NOT EXISTS story_selections (
-    story_id TEXT PRIMARY KEY NOT NULL REFERENCES stories(id),
-    update_number INTEGER NOT NULL,
-    profile_key TEXT NOT NULL,
-    secondary_tags TEXT NOT NULL,
-    reason TEXT NOT NULL
-)
-"""
-_DELIVERY_EDITIONS = """
-CREATE TABLE IF NOT EXISTS delivery_editions (
-    edition_key TEXT PRIMARY KEY NOT NULL,
-    created_at TEXT NOT NULL
-)
-"""
-_DELIVERIES = """
-CREATE TABLE IF NOT EXISTS deliveries (
-    destination TEXT NOT NULL,
-    delivery_key TEXT NOT NULL,
-    payload TEXT NOT NULL,
-    status TEXT NOT NULL DEFAULT 'pending'
-        CHECK (status IN ('pending', 'sending', 'sent', 'uncertain', 'rejected')),
-    message_id INTEGER,
-    edition_key TEXT REFERENCES delivery_editions(edition_key),
-    part_number INTEGER,
-    topic TEXT,
-    attempts INTEGER NOT NULL DEFAULT 0,
-    retry_at TEXT,
-    error TEXT,
-    PRIMARY KEY (destination, delivery_key),
-    UNIQUE (edition_key, part_number)
-)
-"""
-_DELIVERY_UPDATES = """
-CREATE TABLE IF NOT EXISTS delivery_updates (
-    story_id TEXT NOT NULL,
-    number INTEGER NOT NULL,
-    destination TEXT NOT NULL,
-    delivery_key TEXT NOT NULL,
-    PRIMARY KEY (story_id, number),
-    FOREIGN KEY (story_id, number) REFERENCES story_updates(story_id, number),
-    FOREIGN KEY (destination, delivery_key) REFERENCES deliveries(destination, delivery_key)
-)
-"""
-_TELEGRAM_TEST_PARTS = """
-CREATE TABLE IF NOT EXISTS telegram_test_parts (
-    part_number INTEGER PRIMARY KEY,
-    destination INTEGER NOT NULL,
-    message_ids TEXT
-)
-"""
-_TELEGRAM_REACTION_TARGETS = """
-CREATE TABLE IF NOT EXISTS telegram_reaction_targets (
-    destination TEXT NOT NULL,
-    message_id INTEGER NOT NULL,
-    story_id TEXT NOT NULL,
-    number INTEGER NOT NULL,
-    is_test INTEGER NOT NULL CHECK (is_test IN (0, 1)),
-    active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
-    checked_at TEXT,
-    PRIMARY KEY (destination, message_id),
-    FOREIGN KEY (story_id, number) REFERENCES story_updates (story_id, number)
-)
-"""
-_TELEGRAM_REACTION_OBSERVATIONS = """
-CREATE TABLE IF NOT EXISTS telegram_reaction_observations (
-    id INTEGER PRIMARY KEY,
-    destination TEXT NOT NULL,
-    message_id INTEGER NOT NULL,
-    observed_at TEXT NOT NULL,
-    reactions TEXT NOT NULL,
-    FOREIGN KEY (destination, message_id) REFERENCES telegram_reaction_targets
-)
-"""
-_PUBLICATION_CRITERIA = """
-CREATE TABLE IF NOT EXISTS publication_criteria (
-    publication_id INTEGER PRIMARY KEY REFERENCES publications(id) ON DELETE CASCADE,
-    revision INTEGER NOT NULL,
-    rules_key TEXT NOT NULL,
-    decision TEXT NOT NULL CHECK (decision IN ('highlight', 'ignore', 'normal', 'uncertain')),
-    matched TEXT NOT NULL,
-    suppressed INTEGER NOT NULL DEFAULT 0 CHECK (suppressed IN (0, 1))
-)
-"""
-_SCHEMA = f"""
-BEGIN IMMEDIATE;
+# Bump when the schema changes. During development an older database is
+# recreated rather than migrated (see AGENTS.md).
+SCHEMA_VERSION = 23
 
+_TABLES = """
 CREATE TABLE IF NOT EXISTS sources (
     id TEXT PRIMARY KEY NOT NULL,
     kind TEXT NOT NULL,
@@ -129,6 +24,7 @@ CREATE TABLE IF NOT EXISTS sources (
     enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),
     cursor TEXT,
     last_successful_fetch TEXT,
+    title TEXT,
     UNIQUE (kind, native_identity)
 );
 
@@ -149,6 +45,7 @@ CREATE TABLE IF NOT EXISTS publications (
     skip_reason TEXT,
     processing_state TEXT NOT NULL DEFAULT 'pending'
         CHECK (processing_state IN ('pending', 'processed')),
+    has_media INTEGER CHECK (has_media IN (0, 1)),
     UNIQUE (source_id, native_id)
 );
 
@@ -172,16 +69,120 @@ CREATE TABLE IF NOT EXISTS story_sources (
 
 CREATE INDEX IF NOT EXISTS story_sources_story ON story_sources (story_id);
 
-{_DELIVERY_EDITIONS};
-{_DELIVERIES};
-{_DELIVERY_UPDATES};
-{_FETCH_FAILURES};
-{_STORY_UPDATES};
-{_STORY_SELECTIONS};
-{_PUBLICATION_CRITERIA};
-PRAGMA user_version = 12;
-COMMIT;
+CREATE TABLE IF NOT EXISTS story_updates (
+    story_id TEXT NOT NULL REFERENCES stories(id),
+    number INTEGER NOT NULL,
+    publication_id INTEGER NOT NULL REFERENCES publications(id),
+    excerpt TEXT NOT NULL,
+    contribution TEXT NOT NULL,
+    shown_at TEXT,
+    announcement TEXT,
+    PRIMARY KEY (story_id, number)
+);
+
+CREATE TABLE IF NOT EXISTS story_selections (
+    story_id TEXT PRIMARY KEY NOT NULL REFERENCES stories(id),
+    update_number INTEGER NOT NULL,
+    profile_key TEXT NOT NULL,
+    secondary_tags TEXT NOT NULL,
+    reason TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS fetch_failures (
+    source_id TEXT PRIMARY KEY NOT NULL,
+    kind TEXT NOT NULL,
+    error TEXT NOT NULL,
+    retry_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS publication_criteria (
+    publication_id INTEGER PRIMARY KEY REFERENCES publications(id) ON DELETE CASCADE,
+    revision INTEGER NOT NULL,
+    rules_key TEXT NOT NULL,
+    decision TEXT NOT NULL CHECK (decision IN ('highlight', 'ignore', 'normal', 'uncertain')),
+    matched TEXT NOT NULL,
+    suppressed INTEGER NOT NULL DEFAULT 0 CHECK (suppressed IN (0, 1))
+);
+
+CREATE TABLE IF NOT EXISTS comparison_failures (
+    publication_id INTEGER PRIMARY KEY REFERENCES publications(id) ON DELETE CASCADE,
+    revision INTEGER NOT NULL,
+    failures INTEGER NOT NULL,
+    reason TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS delivery_editions (
+    edition_key TEXT PRIMARY KEY NOT NULL,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS deliveries (
+    destination TEXT NOT NULL,
+    delivery_key TEXT NOT NULL,
+    payload TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending'
+        CHECK (status IN ('pending', 'sending', 'sent', 'uncertain', 'rejected')),
+    message_id INTEGER,
+    edition_key TEXT REFERENCES delivery_editions(edition_key),
+    part_number INTEGER,
+    topic TEXT,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    retry_at TEXT,
+    error TEXT,
+    PRIMARY KEY (destination, delivery_key),
+    UNIQUE (edition_key, part_number)
+);
+
+CREATE TABLE IF NOT EXISTS delivery_updates (
+    story_id TEXT NOT NULL,
+    number INTEGER NOT NULL,
+    destination TEXT NOT NULL,
+    delivery_key TEXT NOT NULL,
+    PRIMARY KEY (story_id, number),
+    FOREIGN KEY (story_id, number) REFERENCES story_updates(story_id, number),
+    FOREIGN KEY (destination, delivery_key) REFERENCES deliveries(destination, delivery_key)
+);
+
+CREATE TABLE IF NOT EXISTS telegram_test_parts (
+    part_number INTEGER PRIMARY KEY,
+    destination INTEGER NOT NULL,
+    message_ids TEXT
+);
+
+CREATE TABLE IF NOT EXISTS telegram_reaction_targets (
+    destination TEXT NOT NULL,
+    message_id INTEGER NOT NULL,
+    story_id TEXT NOT NULL,
+    number INTEGER NOT NULL,
+    is_test INTEGER NOT NULL CHECK (is_test IN (0, 1)),
+    active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
+    checked_at TEXT,
+    PRIMARY KEY (destination, message_id),
+    FOREIGN KEY (story_id, number) REFERENCES story_updates (story_id, number)
+);
+
+CREATE TABLE IF NOT EXISTS telegram_reaction_observations (
+    id INTEGER PRIMARY KEY,
+    destination TEXT NOT NULL,
+    message_id INTEGER NOT NULL,
+    observed_at TEXT NOT NULL,
+    reactions TEXT NOT NULL,
+    FOREIGN KEY (destination, message_id) REFERENCES telegram_reaction_targets
+);
+
+CREATE INDEX IF NOT EXISTS telegram_reaction_latest
+    ON telegram_reaction_observations (destination, message_id, id DESC);
 """
+
+
+def _schema_script() -> str:
+    return (
+        "BEGIN IMMEDIATE;\n"
+        + _TABLES
+        + albums.SCHEMA
+        + decisions.schema()
+        + f"PRAGMA user_version = {SCHEMA_VERSION};\nCOMMIT;\n"
+    )
 
 
 @dataclass(frozen=True)
@@ -565,112 +566,13 @@ def open_database(path: Path) -> sqlite3.Connection:
         db.execute("PRAGMA foreign_keys = ON")
         version = db.execute("PRAGMA user_version").fetchone()[0]
         if version == 0:
-            db.executescript(_SCHEMA)
-            version = 12
-        if 1 <= version <= 21:
-            with write_transaction(db):
-                current = db.execute("PRAGMA user_version").fetchone()[0]
-                if current == 1:
-                    db.execute(
-                        "ALTER TABLE publications ADD COLUMN source_updated_at TEXT"
-                    )
-                if current in {1, 2}:
-                    db.execute(_FETCH_FAILURES)
-                if current in {1, 2, 3}:
-                    db.execute(_STORY_UPDATES)
-                if current in {1, 2, 3, 4}:
-                    db.execute(_STORY_SELECTIONS)
-                if current in {1, 2, 3, 4, 5}:
-                    db.execute(
-                        "ALTER TABLE publications ADD COLUMN processing_attempts INTEGER NOT NULL DEFAULT 0"
-                    )
-                    db.execute(
-                        "ALTER TABLE stories ADD COLUMN selection_attempts INTEGER NOT NULL DEFAULT 0"
-                    )
-                if current in {1, 2, 3, 4, 5, 6}:
-                    db.execute("ALTER TABLE deliveries RENAME TO legacy_deliveries")
-                    db.execute(_DELIVERY_EDITIONS)
-                    db.execute(_DELIVERIES)
-                    db.execute(
-                        """
-                        INSERT INTO deliveries (destination, delivery_key, payload, status, message_id)
-                        SELECT destination, delivery_key, payload, status, message_id FROM legacy_deliveries
-                        """
-                    )
-                    db.execute("DROP TABLE legacy_deliveries")
-                    db.execute(_DELIVERY_UPDATES)
-                if 1 <= current <= 9:
-                    db.execute(_PUBLICATION_CRITERIA)
-                elif current == 10:
-                    db.execute(
-                        "ALTER TABLE publication_criteria ADD COLUMN suppressed "
-                        "INTEGER NOT NULL DEFAULT 0 CHECK (suppressed IN (0, 1))"
-                    )
-                if 1 <= current <= 11:
-                    db.execute("ALTER TABLE publications ADD COLUMN skip_reason TEXT")
-                    db.execute("""
-                        UPDATE publications SET skip_reason = CASE
-                            WHEN revision > 1 THEN 'caption_removed' ELSE 'no_text' END
-                        WHERE processing_state = 'processed'
-                          AND trim(text, char(9,10,11,12,13,32)) = ''
-                    """)
-                if 1 <= current <= 12:
-                    install_decision_history(db)
-                if 1 <= current <= 13:
-                    db.execute("""
-                        CREATE TABLE comparison_failures (
-                            publication_id INTEGER PRIMARY KEY REFERENCES publications(id) ON DELETE CASCADE,
-                            revision INTEGER NOT NULL,
-                            failures INTEGER NOT NULL,
-                            reason TEXT NOT NULL
-                        )
-                    """)
-                    db.execute("PRAGMA user_version = 14")
-                if 1 <= current <= 14:
-                    albums.install(db)
-                    db.execute("PRAGMA user_version = 15")
-                if 13 <= current <= 15:
-                    upgrade_decision_history(db)
-                if 1 <= current <= 16:
-                    db.execute(
-                        "ALTER TABLE publications ADD COLUMN has_media INTEGER "
-                        "CHECK (has_media IN (0, 1))"
-                    )
-                if 1 <= current <= 17:
-                    db.execute(_TELEGRAM_TEST_PARTS)
-                if 1 <= current <= 18:
-                    db.execute("ALTER TABLE sources ADD COLUMN title TEXT")
-                if 1 <= current <= 19:
-                    db.execute("""
-                        ALTER TABLE telegram_test_parts ADD COLUMN transport
-                        TEXT NOT NULL DEFAULT 'bot' CHECK (transport IN ('bot', 'mtproto'))
-                    """)
-                if current <= 20:
-                    db.execute(_TELEGRAM_REACTION_TARGETS)
-                    db.execute(_TELEGRAM_REACTION_OBSERVATIONS)
-                    db.execute("""
-                        CREATE INDEX IF NOT EXISTS telegram_reaction_latest
-                        ON telegram_reaction_observations (destination, message_id, id DESC)
-                    """)
-                    db.execute("""
-                        INSERT OR IGNORE INTO telegram_reaction_targets
-                            (destination, message_id, story_id, number, is_test)
-                        SELECT d.destination, d.message_id, u.story_id, u.number, 0
-                        FROM deliveries d
-                        LEFT JOIN delivery_albums a USING (destination, delivery_key)
-                        JOIN delivery_updates u ON d.destination = u.destination
-                            AND coalesce(a.parent_key, d.delivery_key) = u.delivery_key
-                        WHERE d.status = 'sent' AND d.message_id > 0
-                        GROUP BY d.destination, d.message_id HAVING count(*) = 1
-                    """)
-                    db.execute("PRAGMA user_version = 21")
-                if 1 <= current <= 21:
-                    db.execute("ALTER TABLE story_updates ADD COLUMN announcement TEXT")
-                    db.execute("PRAGMA user_version = 22")
-        elif version != 22:
+            # IF NOT EXISTS keeps concurrent first opens safe.
+            db.executescript(_schema_script())
+        elif version != SCHEMA_VERSION:
             raise sqlite3.DatabaseError(
-                f"Unsupported database schema version {version}. "
-                "Use a compatible version of gleanerd."
+                f"Database schema version {version} is not supported; this "
+                f"version of gleanerd uses {SCHEMA_VERSION}. Move {path} aside "
+                "and start again to create a new database."
             )
     except BaseException:
         db.close()

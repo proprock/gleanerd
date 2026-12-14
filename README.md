@@ -324,10 +324,8 @@ The count covers failed model replies and timeouts, including failures
 before a successful retry. Acceptance describes the saved selection. Use
 `--status` for delivery. A criterion match alone does not imply exclusion.
 
-History includes previous final decisions across edits and reevaluations.
-Migration captures the available state as `snapshot` at upgrade time.
-Subsequent commits are marked `live`. Older overwritten decisions cannot
-be reconstructed. See [the decision journal](docs/CODEBASE.md#decision-journal).
+History includes previous final decisions across edits and reevaluations,
+recorded as they are committed. See [the decision journal](docs/CODEBASE.md#decision-journal).
 
 ### Collect Telegram reactions
 
@@ -372,22 +370,23 @@ labels, release originals, and `historical-context.json`. Its parent
 directory supplies `config.toml` with the local model. Tests replay the
 stored history in temporary databases and report case and link numbers.
 
-### Processing options and upgrades
+### Processing options and database version
 
-The local database upgrades to schema 21 on open. Back up the application
-database before upgrading and restart both listener and cycle on the same
-checkout. Earlier versions cannot open the upgraded database. Blank posts
+The project is in active development and does not migrate databases. A
+database created by a different schema version is rejected on open. Stop the
+listener and the cycle, move `.local/gleanerd.sqlite3` aside and start them
+again from the same checkout: a new database is created and the listener
+re-imports recent channel history. Blank posts
 stay stored for future captions and attribution. They skip text inference.
 New Telegram messages record whether they carry a photo, document, video
-or album. A link preview alone does not count. Existing rows default to
+or album. A link preview alone does not count. Other adapters leave it
 unknown. The topic check receives only a flag about the attachment.
 
 Telegram albums settle for five seconds before the next processing pass.
 One article carries the distinct captions. The publishing account needs
 access to the source channel to reuse media. Protected or inaccessible media leave the text and
 source link intact.
-A confirmed article is never sent again to recover a missing photo. Previously
-collected messages are not scanned for albums during migration.
+A confirmed article is never sent again to recover a missing photo.
 
 After three invalid comparison replies or timeouts on one revision, the
 publication continues to normal topic selection as a separate story.

@@ -152,36 +152,6 @@ def test_legacy_empty_story_does_not_consume_a_selection_slot(database):
         assert select_stories(db, _CONFIG, client=_CLIENT, limit=1) == 0
 
 
-def test_schema_11_migration_preserves_blank_history_and_pending_work(
-    downgrade_to_v12, database
-):
-    with closing(open_database(database)) as db:
-        save_publication(db, Publication("news", "1", "", _NOW))
-        (item,) = pending_publications(db, limit=1)
-        save_processing_result(
-            db,
-            item,
-            Story("old", "", "", 0, 1),
-            contribution="original",
-            record_update=True,
-        )
-        save_publication(db, Publication("news", "2", "https://example.org", _NOW))
-        downgrade_to_v12(db)
-        db.execute("ALTER TABLE publications DROP COLUMN skip_reason")
-        db.execute("PRAGMA user_version=11")
-    with closing(open_database(database)) as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 22
-        assert (
-            db.execute(
-                "SELECT skip_reason FROM publications WHERE native_id='1'"
-            ).fetchone()[0]
-            == "no_text"
-        )
-        assert _process(db).processed == 1
-        assert db.execute("SELECT COUNT(*) FROM stories").fetchone()[0] == 2
-        assert db.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
-
-
 def test_caption_added_to_a_legacy_blank_has_no_empty_comparison_target(database):
     with closing(open_database(database)) as db:
         save_publication(db, Publication("news", "1", "", _NOW))

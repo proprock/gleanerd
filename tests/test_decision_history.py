@@ -151,37 +151,6 @@ def test_failed_audit_insert_rolls_back_selection(db):
     assert not db.execute("SELECT * FROM story_selections").fetchall()
 
 
-def test_upgrade_seeds_only_known_outcomes_and_existing_writer_keeps_logging(
-    tmp_path, downgrade_to_v12
-):
-    path = tmp_path / "older.db"
-    with closing(open_database(path)) as writer:
-        save_source(writer, Source("inbox", "telegram", "1234"))
-        save_processing_result(
-            writer,
-            _pending(writer),
-            Story("story", "Preview", "", 0, 1),
-            contribution="original",
-            record_update=True,
-        )
-        save_story_selection(
-            writer,
-            StorySelection("story", "tech", (), 1, "Local rule"),
-            number=1,
-            profile_key="v1",
-        )
-        item = _pending(writer, 2, "")
-        downgrade_to_v12(writer)
-        with closing(open_database(path)) as reader:
-            (snapshot,) = _events(reader)
-            assert snapshot["origin"] == "snapshot"
-            assert snapshot["outcome"] == "accepted"
-            assert finish_blank(writer, item)
-        with closing(open_database(path)) as reopened:
-            assert [r["origin"] for r in _events(reopened)] == ["snapshot", "live"]
-            assert not reopened.execute("PRAGMA foreign_key_check").fetchall()
-
-
 def test_separate_correction_preserves_previous_rejection_in_review(db):
     for n, topic in [(1, None), (2, "tech")]:
         assert save_processing_result(
@@ -207,55 +176,3 @@ def test_separate_correction_preserves_previous_rejection_in_review(db):
         (2, "accepted", "tech", "v2", "Reason 2"),
     ]
     assert len(_events(db)) == 2
-
-
-def test_versions_first_selected_together_keep_their_route_after_upgrade(tmp_path):
-    from gleanerd.storage import selected_story_updates
-
-    path = tmp_path / "pilot.db"
-    with closing(open_database(path)) as db:
-        save_source(db, Source("inbox", "telegram", "1234"))
-        for n in (1, 2):
-            assert save_processing_result(
-                db,
-                _pending(db, n, f"Report {n}"),
-                Story("story", f"Report {n}", "", 0, n),
-                contribution="original" if n == 1 else "update",
-                record_update=True,
-            )
-        assert save_story_selection(
-            db,
-            StorySelection("story", "tech", (), 1, "Tech"),
-            number=2,
-            profile_key="v1",
-        )
-        events = _events(db)
-        db.execute("ALTER TABLE publications DROP COLUMN has_media")
-        db.execute("ALTER TABLE sources DROP COLUMN title")
-        db.execute("ALTER TABLE telegram_test_parts DROP COLUMN transport")
-        db.execute("ALTER TABLE story_updates DROP COLUMN announcement")
-        db.execute("PRAGMA user_version=15")
-    with closing(open_database(path)) as db:
-        assert _events(db) == events
-        assert save_processing_result(
-            db,
-            _pending(db, 3, "New topic"),
-            Story("story", "New topic", "", 0, 3),
-            contribution="correction",
-            record_update=True,
-        )
-        assert save_story_selection(
-            db,
-            StorySelection("story", "space", (), 1, "Space"),
-            number=3,
-            profile_key="v2",
-        )
-        assert [
-            (topic, u.number)
-            for topic, u in selected_story_updates(db, limit=5, topics=("tech",))
-        ] == [("tech", 1), ("tech", 2)]
-        assert [
-            (topic, u.number)
-            for topic, u in selected_story_updates(db, limit=5, topics=("space",))
-        ] == [("space", 3)]
-        assert len(_events(db)) == 3

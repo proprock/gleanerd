@@ -119,27 +119,6 @@ def test_unavailable_endpoint_leaves_work_pending_until_valid_reply(queued):
         )
 
 
-def test_upgrade_does_not_count_prior_outages_as_invalid_comparisons(queued):
-    from gleanerd.storage import comparison_failures
-
-    with closing(open_database(queued)) as db:
-        db.execute("DROP TABLE comparison_failures")
-        db.execute("ALTER TABLE publications DROP COLUMN has_media")
-        db.execute("ALTER TABLE sources DROP COLUMN title")
-        db.execute("ALTER TABLE telegram_test_parts DROP COLUMN transport")
-        db.execute("ALTER TABLE story_updates DROP COLUMN announcement")
-        db.execute("PRAGMA user_version=13")
-        db.execute(
-            "UPDATE publications SET processing_attempts=20 WHERE processing_state='pending'"
-        )
-    assert _cycle(queued, _Endpoint("invalid")) == ProcessingResult(deferred=1)
-    with closing(open_database(queued)) as db:
-        (item,) = pending_publications(db, limit=1)
-        assert comparison_failures(db, item) == 1
-        assert db.execute("pragma user_version").fetchone()[0] == 22
-        assert not db.execute("pragma foreign_key_check").fetchall()
-
-
 def test_retry_aliases_are_local_and_mapped_to_the_correct_story(queued):
     class Inspect(_Endpoint):
         def open(self, request, *, timeout):
