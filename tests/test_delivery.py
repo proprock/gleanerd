@@ -1,5 +1,6 @@
 import io
 import json
+import re
 from contextlib import closing
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -573,7 +574,8 @@ def test_new_correction_can_cite_archived_original_without_resending_it(archived
     )
     assert len(sender.sent) == 2
     _, html = sender.sent[1]
-    assert correction.text in html and _ORIGINAL.text not in html
+    body = re.sub(r"<a [^>]*>.*?</a>", "", html)
+    assert correction.text in body and _ORIGINAL.text not in body
     assert correction.original_url in html and _ORIGINAL.original_url in html
 
 
@@ -650,8 +652,10 @@ def test_unsent_versions_preserve_their_own_selection(
         == 0
     )
     html = "\n".join(part for _, part in sender.sent)
-    assert html.count(_ORIGINAL.text) == int(accept_original)
-    assert html.count(correction.text) == int(accept_correction)
+    # Source link labels repeat each post's first line; check the article body.
+    body = re.sub(r"<a [^>]*>.*?</a>", "", html)
+    assert body.count(_ORIGINAL.text) == int(accept_original)
+    assert body.count(correction.text) == int(accept_correction)
     assert _ORIGINAL.original_url in html
     if accept_correction:
         assert correction.original_url in html

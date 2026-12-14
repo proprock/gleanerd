@@ -476,3 +476,46 @@ def test_cached_debug_preview_tracks_system_timezone(tmp_path, monkeypatch):
             assert "08.12.26 17:46" in second[-1].html
     finally:
         time.tzset()
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (
+            "\n  ⚡️ OpenAI   выпустили модель\nВторая строка",
+            "⚡️ OpenAI выпустили модель",
+        ),
+        ("   \n\t", None),
+        (
+            "Aurora сегодня радует — вышла Lumen Grove 3 с превосходным качеством текста",
+            "Aurora сегодня радует — вышла Lumen Grove 3 с превосходным…",
+        ),
+    ],
+)
+def test_source_headline_keeps_the_first_line_in_original_wording(text, expected):
+    from gleanerd.digest import headline
+
+    assert headline(text) == expected
+    assert expected is None or len(expected) <= 60
+
+
+def test_long_link_labels_fall_back_instead_of_dropping_links():
+    from gleanerd.export.telegram import _render_entry
+
+    links = tuple(
+        SourceLink(
+            index,
+            f"channel{index}",
+            f"https://example.org/{index}",
+            "original",
+            f"Channel {index}",
+            headline=f"Post {index} " + "word " * 10,
+        )
+        for index in range(1, 9)
+    )
+    entry = DigestEntry("s", 1, "tech", "Story.", None, "original", "channel1", links)
+    html, _ = _render_entry(entry, max_units=200)
+    for index in range(1, 9):
+        assert f'href="https://example.org/{index}"' in html
+    assert "Channel 1: Post 1" in html
+    assert ">Channel 8<" in html or ">8<" in html

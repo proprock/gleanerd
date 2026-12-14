@@ -243,7 +243,16 @@ def _small_debug_parts(
 def _render_entry(entry: DigestEntry, max_units: int) -> tuple[str, int]:
     description = entry.description.strip()
     links = [
-        (link.label or entry.source_id, link.url)
+        (
+            tuple(
+                dict.fromkeys(
+                    label
+                    for label in (link.label, link.channel_label, entry.source_id)
+                    if label
+                )
+            ),
+            link.url,
+        )
         for link in entry.source_links
         if is_source_url(link.url)
         and len(_anchor("1", link.url).encode()) <= _TELEGRAM_HTML_LIMIT
@@ -252,8 +261,8 @@ def _render_entry(entry: DigestEntry, max_units: int) -> tuple[str, int]:
         body = _shorten(description or entry.source_id or "…", max_units)
         return escape(body, quote=False), _units(body)
 
-    label, url = links[0]
-    label = _shorten(label or "1", max_units)
+    labels, url = links[0]
+    label = _shorten(labels[0] if labels else "1", max_units)
     anchor = _anchor(label, url)
     if len(anchor.encode()) > _TELEGRAM_HTML_LIMIT:
         label = "1"
@@ -264,16 +273,20 @@ def _render_entry(entry: DigestEntry, max_units: int) -> tuple[str, int]:
     link_units = _units(label)
     description_units = _units(description)
     separator = 2 if description else 0
-    for extra_label, extra_url in links[1:]:
-        extra_label = extra_label or str(len(anchors) + 1)
-        size = 1 + _units(extra_label)
-        extra_anchor = _anchor(extra_label, extra_url)
-        extra_bytes = 1 + len(extra_anchor.encode())
-        if (
-            description_units + separator + link_units + size > max_units
-            or desc_bytes + separator + anchor_bytes + extra_bytes
-            > _TELEGRAM_HTML_LIMIT
-        ):
+    for extra_labels, extra_url in links[1:]:
+        # Prefer the headline, then the channel alone, then a number, so a
+        # long label never drops a source link that would fit.
+        for extra_label in (*extra_labels, str(len(anchors) + 1)):
+            size = 1 + _units(extra_label)
+            extra_anchor = _anchor(extra_label, extra_url)
+            extra_bytes = 1 + len(extra_anchor.encode())
+            if (
+                description_units + separator + link_units + size <= max_units
+                and desc_bytes + separator + anchor_bytes + extra_bytes
+                <= _TELEGRAM_HTML_LIMIT
+            ):
+                break
+        else:
             break
         anchors.append(extra_anchor)
         link_units += size

@@ -33,9 +33,17 @@ class SourceLink:
     contribution: str
     title: str | None = None
     published_at: datetime | None = None
+    headline: str | None = None
 
     @property
     def label(self) -> str:
+        """Channel and the start of the linked post, so a wrong link is visible."""
+        if self.headline:
+            return f"{self.channel_label}: {self.headline}"
+        return self.channel_label
+
+    @property
+    def channel_label(self) -> str:
         name = self.title or self.source_id
         if self.title is None and self.url.lower().startswith(
             ("https://t.me/", "http://t.me/")
@@ -213,6 +221,7 @@ def _links(
                 contribution,
                 titles.get(publication.source_id),
                 publication.published_at,
+                headline(publication.text),
             )
         )
     return tuple(links)
@@ -255,8 +264,25 @@ def _telegram_original(
                 "original",
                 titles.get(publication.source_id),
                 publication.published_at,
+                headline(publication.text),
             )
     return SourceLink(forwarded.id, "Telegram original", reference, "original")
+
+
+_HEADLINE_LIMIT = 60
+
+
+def headline(text: str) -> str | None:
+    """Return the first line of a post in its original wording, shortened."""
+    line = next(
+        (" ".join(line.split()) for line in text.splitlines() if line.strip()), ""
+    )
+    if len(line) <= _HEADLINE_LIMIT:
+        return line or None
+    cut = line[: _HEADLINE_LIMIT - 1]
+    if " " in cut:
+        cut = cut.rsplit(" ", 1)[0]
+    return cut.rstrip(" ,.;:-–—") + "…"
 
 
 def is_source_url(url: str) -> bool:

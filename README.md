@@ -120,6 +120,11 @@ owner-only temporary copy of its session. The account needs permission to post
 in each destination, and to delete posts for test undo. The Telegram bot
 does not publish news.
 
+Each source link is labeled `Channel: first line of the post`, shortened to
+60 characters in its original wording, so a wrongly attached source is
+visible without opening it. When a message has no room for that label, the
+link falls back to the channel name and then to its number.
+
 `[export.telegram]` options, all false by default:
 
 - `single_media`: send only the first copyable attachment. The original link
