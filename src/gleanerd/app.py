@@ -276,6 +276,11 @@ def _pending_parts(
     return with_attachments(media, parts)
 
 
+def _has_selected_updates(db: Connection, config: Config) -> bool:
+    topics = tuple(config.destinations)
+    return next(selected_story_updates(db, topics=topics, limit=1), None) is not None
+
+
 def preview_telegram(
     config: Config, *, data_dir: Path = Path(".local"), now: datetime | None = None
 ) -> list[TelegramPreview]:
@@ -311,14 +316,7 @@ def preview_telegram(
         if config.export_schedule and slot is None:
             return list(previews.values())
         sender = None
-        if (
-            config.include_code
-            and next(
-                selected_story_updates(db, topics=tuple(config.destinations), limit=1),
-                None,
-            )
-            is not None
-        ):
+        if config.include_code and _has_selected_updates(db, config):
             sender = stack.enter_context(
                 open_mtproto_sender(data_dir, config.destinations.values())
             )
@@ -427,26 +425,19 @@ def export_test_digest(
             if with_code or config.include_code
             else {}
         )
-        if with_code:
-            parts = []
-            for entry in entries:
-                parts.extend(
-                    render_topic_parts(
-                        [entry],
-                        config.destinations,
-                        album_versions=frozenset(media),
-                        code_blocks=code_blocks,
-                        debug=config.telegram_debug,
-                    )
-                )
-        else:
-            parts = render_topic_parts(
-                entries,
+        # With original code, each article is rendered as its own part.
+        batches = [[entry] for entry in entries] if with_code else [entries]
+        parts = [
+            part
+            for batch in batches
+            for part in render_topic_parts(
+                batch,
                 config.destinations,
                 album_versions=frozenset(media),
                 code_blocks=code_blocks,
                 debug=config.telegram_debug,
             )
+        ]
         return send_test_parts(db, sender, destination, with_attachments(media, parts))
 
 
@@ -548,17 +539,7 @@ def _run_export(
             db, destinations
         )
         if sender is None and (
-            ready_to_send(db, now)
-            or (
-                stage
-                and next(
-                    selected_story_updates(
-                        db, topics=tuple(config.destinations), limit=1
-                    ),
-                    None,
-                )
-                is not None
-            )
+            ready_to_send(db, now) or (stage and _has_selected_updates(db, config))
         ):
             sender = stack.enter_context(open_mtproto_sender(data_dir, destinations))
         if poll:
