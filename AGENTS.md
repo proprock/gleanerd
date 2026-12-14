@@ -1,5 +1,6 @@
 # Working on gleanerd
 
+- Before making changes, present a high-level plan to the owner and wait for explicit approval. Do not start editing while approval is pending.
 - Read README.md, docs/CODEBASE.md and the relevant TODO.md stage first. Treat proposed modules as planned work until implemented.
 - Keep the system a single-user Python modular monolith with uv and local SQLite. Prefer embedded libraries. Keep source-specific details in adapters.
 - Implement one assigned backlog item and its acceptance check at a time. Ask the owner about unresolved product choices before making them defaults.
