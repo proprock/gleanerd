@@ -36,7 +36,6 @@ Put the following variables in `.local/pilot.env` as shell assignments with
 quoted values. Use a local editor so the values stay out of terminal history.
 
 - `TELEGRAM_API_ID` and `TELEGRAM_API_HASH` come from [Telegram's API development tools instructions](https://core.telegram.org/api/obtaining_api_id).
-- `GLEANERD_TELEGRAM_BOT_TOKEN` comes from [BotFather](https://core.telegram.org/bots/tutorial#obtain-your-bot-token). The listener uses your user account and has its own credentials.
 - `GLEANERD_MODEL_API_KEY` is optional when the configured model server requires authentication.
 
 Uncomment the assignments you need and replace the empty values in the
@@ -73,7 +72,7 @@ non-loopback endpoint requires HTTPS and per-source external permission.
 ## Configure the output channels
 
 In Telegram, create a private broadcast channel for each enabled topic and
-add the export bot as an administrator with permission to post messages.
+make the reader account an administrator with permission to post and delete messages.
 Copy a private post link from each channel and use it in
 `export.telegram.channels` under the corresponding topic key. A numeric
 Bot API channel ID also works. A private post link looks like
@@ -421,9 +420,9 @@ FROM telegram_album_members
 GROUP BY source_id, group_id, blocked_reason;
 ```
 
-Check delivery status separately for text and copied media. A bot without
-access to the source may only deliver text and links. Review uncertain
-copies at the destination. Do not resend the article.
+Check delivery status for captioned media. If the reader account cannot
+reuse the source media, the article is sent as text with its links. Review
+uncertain sends at the destination. Do not resend the article.
 
 On 12 December the restarted listener stored four members with one caption.
 The 14:30 UTC cycle linked all four to one processed publication at revision

@@ -22,9 +22,9 @@ from telethon.tl.types import (
 
 from gleanerd.config import ConfigError, Destination
 from gleanerd.export.telegram import (
-    BotAuthenticationError,
     RejectDelivery,
     RetryDelivery,
+    TelegramAuthenticationError,
     UncertainDelivery,
 )
 from gleanerd.sources.telegram import TelegramSourceError, open_user_client
@@ -76,40 +76,6 @@ class MtprotoSender:
             for message in fetched
             if isinstance(message, Message) and message.id in requested
         }
-
-    def copy_album(
-        self,
-        destination: Destination,
-        from_chat_id: int,
-        message_ids: tuple[int, ...],
-        /,
-    ) -> int:
-        confirmed = self.copy_album_messages(destination, from_chat_id, message_ids)
-        if len(confirmed) != len(message_ids):
-            raise UncertainDelivery(
-                "Telegram did not confirm every MTProto attachment."
-            )
-        return confirmed[0]
-
-    def copy_album_messages(
-        self,
-        destination: Destination,
-        from_chat_id: int,
-        message_ids: tuple[int, ...],
-        /,
-    ) -> tuple[int, ...]:
-        output = self._destination(destination)
-        source, _ = self._source_media(from_chat_id, message_ids)
-        results = self._call(
-            self._client.forward_messages(
-                output,
-                message_ids,
-                from_peer=source,
-                drop_author=True,
-                drop_media_captions=True,
-            )
-        )
-        return _confirmed_attachment_ids(results, len(message_ids))
 
     def send_captioned_media(
         self,
@@ -256,7 +222,7 @@ class MtprotoSender:
             ) from None
         except RPCError as error:
             if error.code == 401:
-                raise BotAuthenticationError(
+                raise TelegramAuthenticationError(
                     "Telegram rejected the MTProto user session."
                 ) from None
             if isinstance(error.code, int) and 400 <= error.code < 500:

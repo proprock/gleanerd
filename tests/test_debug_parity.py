@@ -66,7 +66,6 @@ def test_debug_keeps_normal_caption_code_and_media_once():
             [entry],
             {"news": -100123},
             album_versions=frozenset({version}),
-            caption_media=True,
             code_blocks={version: "print('hello')"},
             debug=debug,
         )
@@ -75,7 +74,7 @@ def test_debug_keeps_normal_caption_code_and_media_once():
     debug = render(True)
     assert debug[0] == normal[0]
     assert "<pre>" in debug[0].html
-    attached = with_attachments({version: (-100777, (5,))}, debug, captions=True)
+    attached = with_attachments({version: (-100777, (5,))}, debug)
     assert sum(part.album is not None for part in attached) == 1
     assert attached[0].album == (-100777, (5,))
     assert all(part.album is None for part in attached[1:])

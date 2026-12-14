@@ -62,11 +62,9 @@ endpoint = "http://127.0.0.1:8080/v1"
 timeout_seconds = 20
 
 [export.telegram]
-# Set to "mtproto" to send as the existing reader account. The default uses the export bot.
-transport = "bot"
 # Keep only the first copyable attachment per article. The original source link still opens the full post.
 single_media = false
-# Include a compact code block from the Telegram original. Requires MTProto.
+# Include a compact code block from the Telegram original.
 include_code = false
 # Send each article as text with every source link numbered and the story ID below.
 debug = false

@@ -19,8 +19,8 @@ from gleanerd.storage import (
 )
 
 
-@pytest.mark.parametrize("transport", ["unknown", "user"])
-def test_invalid_telegram_transport(tmp_path, transport):
+@pytest.mark.parametrize("transport", ["mtproto", "bot"])
+def test_removed_telegram_transport_setting_is_rejected(tmp_path, transport):
     path = tmp_path / "config.toml"
     path.write_text(f'[export.telegram]\ntransport="{transport}"\n')
     with pytest.raises(ConfigError, match="transport"):
@@ -36,7 +36,6 @@ def test_mtproto_exact_test_sample_uses_original_media_and_code(
         [topics.tech]
         terms = ["python"]
         [export.telegram]
-        transport = "mtproto"
         [export.telegram.channels]
         tech = -1001234567890
     """)
@@ -134,7 +133,6 @@ def test_normal_export_code_matches_preview_and_is_opt_in(tmp_path, monkeypatch)
         [topics.tech]
         terms = ["python"]
         [export.telegram]
-        transport = "mtproto"
         include_code = true
         [export.telegram.channels]
         tech = -1001234567890
@@ -201,7 +199,6 @@ def test_cli_exports_story_file_in_exact_order_with_debug_labels(tmp_path, monke
     config.write_text("""
         [topics.tech]
         [export.telegram]
-        transport = "mtproto"
         debug = true
         [export.telegram.channels]
         tech = -1001234567890

@@ -385,38 +385,6 @@ def test_v18_upgrade_keeps_channel_cursor_when_title_is_refreshed(tmp_path):
         )
 
 
-def test_v19_upgrade_preserves_test_messages_and_assigns_bot_transport(tmp_path):
-    from gleanerd.storage import open_database
-
-    path = tmp_path / "v19.sqlite3"
-    with closing(open_database(path)) as db:
-        db.executescript("""
-            DROP TABLE telegram_reaction_observations;
-            DROP TABLE telegram_reaction_targets;
-            DROP TABLE telegram_test_parts;
-            CREATE TABLE telegram_test_parts (
-                part_number INTEGER PRIMARY KEY,
-                destination INTEGER NOT NULL,
-                message_ids TEXT
-            );
-            INSERT INTO telegram_test_parts VALUES (1, -1000000001234, '[39,43]');
-            ALTER TABLE story_updates DROP COLUMN announcement;
-            PRAGMA user_version=19;
-        """)
-
-    with closing(open_database(path)) as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 22
-        from gleanerd.export.test_run import test_run_transport
-
-        assert test_run_transport(db) == "bot"
-        assert tuple(db.execute("SELECT * FROM telegram_test_parts").fetchone()) == (
-            1,
-            -1000000001234,
-            "[39,43]",
-            "bot",
-        )
-
-
 @pytest.mark.parametrize(
     (
         "source_kind",

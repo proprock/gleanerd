@@ -56,7 +56,7 @@ def test_captioned_album_is_staged_with_its_article_and_confirms_once(tmp_path):
 
     with closing(open_database(tmp_path / "test.sqlite3")) as db:
         _seed(db, 2)
-        parts = with_attachments(media, _parts(2)[:1], captions=True)
+        parts = with_attachments(media, _parts(2)[:1])
         assert len(parts) == 1
         assert parts[0].updates == (("1", 1),)
         assert stage_edition(db, "fixture", parts, now=_NOW)
@@ -96,9 +96,7 @@ def test_rejected_captioned_media_falls_back_to_confirmed_text(tmp_path):
 
     with closing(open_database(tmp_path / "test.sqlite3")) as db:
         _seed(db, 1)
-        parts = with_attachments(
-            {("1", 1): (-1000000001234, (11,))}, _parts(1), captions=True
-        )
+        parts = with_attachments({("1", 1): (-1000000001234, (11,))}, _parts(1))
         assert stage_edition(db, "fixture", parts, now=_NOW)
         outcome = dispatch_pending(db, FakeSender(), clock=lambda: _NOW)
         assert outcome.sent == outcome.rejected == 1
@@ -126,9 +124,7 @@ def test_partial_captioned_album_confirmation_does_not_send_text(tmp_path):
 
     with closing(open_database(tmp_path / "test.sqlite3")) as db:
         _seed(db, 1)
-        parts = with_attachments(
-            {("1", 1): (-1000000001234, (11, 12))}, _parts(1), captions=True
-        )
+        parts = with_attachments({("1", 1): (-1000000001234, (11, 12))}, _parts(1))
         assert stage_edition(db, "fixture", parts, now=_NOW)
         outcome = dispatch_pending(db, FakeSender(), clock=lambda: _NOW)
         assert outcome.uncertain == 1
@@ -338,7 +334,7 @@ def test_bot_authentication_error_keeps_parts_pending_for_corrected_token(tmp_pa
         edition_deliveries,
         stage_edition,
     )
-    from gleanerd.export.telegram import BotAuthenticationError
+    from gleanerd.export.telegram import TelegramAuthenticationError
 
     attempts = []
 
@@ -346,7 +342,7 @@ def test_bot_authentication_error_keeps_parts_pending_for_corrected_token(tmp_pa
         def send(self, destination, html):
             attempts.append(html)
             if len(attempts) == 1:
-                raise BotAuthenticationError("Check the bot credentials.")
+                raise TelegramAuthenticationError("Check the bot credentials.")
             return len(attempts)
 
     with closing(open_database(tmp_path / "test.sqlite3")) as db:

@@ -8,7 +8,6 @@ from typing import Literal
 from urllib.parse import urlsplit
 
 type Destination = int | str
-type TelegramTransport = Literal["bot", "mtproto"]
 type ProcessingPermission = Literal["local", "external", "disabled"]
 type AnnouncementMode = Literal["lead", "summary", "excerpt"]
 STORY_EXCERPT_LIMIT = 1200
@@ -101,7 +100,6 @@ class Config:
     )
     source_criteria: dict[str, dict[str, CriterionAction]] = field(default_factory=dict)
     telegram_mode: Literal["scheduled", "stream"] = "scheduled"
-    telegram_transport: TelegramTransport = "bot"
     single_media: bool = False
     include_code: bool = False
     telegram_debug: bool = False
@@ -116,7 +114,7 @@ _REMOVED_PROCESSING = (
     "direct_excerpt_max_chars",
     "indexed_excerpts",
 )
-_REMOVED_TELEGRAM = ("group_articles",)
+_REMOVED_TELEGRAM = ("group_articles", "transport")
 
 
 def _reject_removed(table: dict[str, object], name: str, keys: tuple[str, ...]) -> None:
@@ -142,17 +140,12 @@ def load_config(path: Path) -> Config:
     delivery_mode = telegram.get("mode", "scheduled")
     if delivery_mode != "scheduled" and delivery_mode != "stream":
         raise ConfigError("export.telegram.mode must be scheduled or stream.")
-    transport = telegram.get("transport", "bot")
-    if transport != "bot" and transport != "mtproto":
-        raise ConfigError("export.telegram.transport must be bot or mtproto.")
     single_media = telegram.get("single_media", False)
     if not isinstance(single_media, bool):
         raise ConfigError("export.telegram.single_media must be a boolean.")
     include_code = telegram.get("include_code", False)
     if not isinstance(include_code, bool):
         raise ConfigError("export.telegram.include_code must be a boolean.")
-    if include_code and transport != "mtproto":
-        raise ConfigError("export.telegram.include_code requires MTProto transport.")
     telegram_debug = telegram.get("debug", False)
     if not isinstance(telegram_debug, bool):
         raise ConfigError("export.telegram.debug must be a boolean.")
@@ -256,7 +249,6 @@ def load_config(path: Path) -> Config:
         comparison=ComparisonSettings(lookback, limit, adaptive),
         export_schedule=schedule,
         telegram_mode="stream" if delivery_mode == "stream" else "scheduled",
-        telegram_transport="mtproto" if transport == "mtproto" else "bot",
         single_media=single_media,
         include_code=include_code,
         telegram_debug=telegram_debug,

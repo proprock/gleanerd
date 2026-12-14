@@ -171,9 +171,12 @@ listener after upgrading to collect titles for existing enabled channels.
 Until a title is available, links show the public username or a generic
 Telegram label.
 
-The default Telegram transport is `bot`. Set `GLEANERD_TELEGRAM_BOT_TOKEN`
-and give the bot permission to post in each destination channel. To publish
-the selected entries immediately, run:
+News is published as the existing Telegram reader account through MTProto,
+using its API credentials and an owner-only temporary copy of its session.
+The account must have access to the source and permission to post in each
+configured broadcast destination. Undo also requires permission to delete the
+posts. The Telegram bot does not publish news. To publish the selected entries
+immediately, run:
 
 ```sh
 uv run --locked gleanerd --config .local/config.toml --send-digest
@@ -183,12 +186,7 @@ Delivery stores rendered parts before contacting Telegram. Repeating the
 command resumes eligible retries. Inspect rejected and uncertain parts with
 `--status`. They require operator review before any manual resend.
 
-Set `transport = "mtproto"` under `[export.telegram]` to publish as the
-existing Telegram reader account. This transport uses its API credentials
-and an owner-only temporary copy of its session. The account must have
-access to the source and permission to post in the configured broadcast
-destination. Undo also requires permission to delete the posts. MTProto
-can reuse original albums and verified unprotected, non-expiring single
+The exporter can reuse original albums and verified unprotected, non-expiring single
 photos and documents without downloading them. It puts the announcement
 and source links below the media as a Telegram caption. Captions are capped
 at 1,024 UTF-16 units. A definitive media rejection falls back to sending
@@ -196,11 +194,10 @@ the announcement and source links as text.
 
 Set `single_media = true` under `[export.telegram]` to send only the first
 copyable attachment in the original order in regular and test exports.
-With MTProto the attachment carries the announcement and source links
-as its caption. The original link opens the complete post with its
+The attachment carries the announcement and source links as its caption. The original link opens the complete post with its
 remaining media. The option defaults to false.
 
-Set `include_code = true` under `[export.telegram]` with MTProto to include
+Set `include_code = true` under `[export.telegram]` to include
 the first code block from the original in ordinary exports and previews.
 The exporter uses the code verbatim and includes it only when it is at
 most 1,000 characters and fits alongside the announcement and links.
@@ -211,8 +208,8 @@ For a reversible test in one output channel, name its configured topic.
 The destination must resolve to a numeric channel ID. The default sample
 contains three eligible articles. Use `--test-digest-limit` to choose up to
 ten and `--test-digest-with-media` to sample only articles with copyable
-attachments. The Bot API transport checks stored album references. MTProto
-also checks original Telegram posts for standalone media during sending.
+attachments. The exporter checks stored album references and original
+Telegram posts for standalone media during sending.
 
 ```sh
 uv run --locked gleanerd --config .local/config.toml --test-send-digest test --test-digest-with-media --test-digest-limit 1
@@ -222,8 +219,7 @@ uv run --locked gleanerd --config .local/config.toml --undo-test-digest
 To test specific articles, set `--test-digest-source URL` once per
 representative Telegram post, up to ten in the order you want them sent.
 Each post must represent an eligible article in the selected topic.
-The option applies to articles still eligible for delivery. With the
-MTProto transport, add `--test-digest-with-code` to show a source code fragment
+The option applies to articles still eligible for delivery. Add `--test-digest-with-code` to show a source code fragment
 of up to 1,000 characters, when present, separately from the announcement
 within the same message.
 
@@ -264,11 +260,9 @@ Debug information is generated when output is prepared, using the current
 system timezone; preview does not store diagnostic timestamps.
 
 Only one test export can be active per database. Undo deletes the text and
-every confirmed media item using the destination and transport stored in
-the test journal. The articles stay eligible for normal delivery and for
-another test. For a bot test, run undo within Telegram's
-[48-hour deletion window](https://core.telegram.org/bots/api#deletemessage).
-If confirmation was lost or the deletion window expired, inspect the channel
+every confirmed media item using the destination stored in the test journal.
+The articles stay eligible for normal delivery and for another test.
+If confirmation was lost, inspect the channel
 and remove any remaining test messages. Then run `--undo-test-digest
 --confirm-test-removed` to clear the local journal.
 
@@ -389,9 +383,8 @@ or album. A link preview alone does not count. Existing rows default to
 unknown. The topic check receives only a flag about the attachment.
 
 Telegram albums settle for five seconds before the next processing pass.
-One article carries the distinct captions. Bot API previews show the number
-of copyable attachments. The publishing account needs access to the source
-channel to copy media. Protected or inaccessible media leave the text and
+One article carries the distinct captions. The publishing account needs
+access to the source channel to reuse media. Protected or inaccessible media leave the text and
 source link intact.
 A confirmed article is never sent again to recover a missing photo. Previously
 collected messages are not scanned for albums during migration.

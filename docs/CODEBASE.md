@@ -11,7 +11,7 @@ gleanerd serves one reader on an always-on Mac mini M1 with 16 GB of shared memo
 | processing | Text normalization, duplicate candidates, event grouping and comparison with previously shown facts | Turn a publication into a story or an update with supporting publication IDs |
 | preferences | Local editable topic names, priorities, free-text interests, exclusions and exceptions | Rank a story and select its primary topic and optional secondary tags |
 | model | Timeouts, input limits and validation for the configured OpenAI-compatible endpoint | Compare candidates, assign topics and summarize selected content |
-| export | Formatting, Telegram bot credentials, destination and delivery state | Render selected stories with source links and publish them |
+| export | Formatting, the MTProto publishing session, destination and delivery state | Render selected stories with source links and publish them |
 | app | Configuration, scheduling, shutdown and operator commands | Coordinate the modules and isolate failures per source |
 
 The source interface accepts partial metadata. A future Reddit or Threads adapter maps platform IDs, links and its own cursor to that interface. Each adapter owns its polling and recovery rules. The future discovery service can submit publications through the same boundary. A future newspaper can read selected stories, links and interests through application functions. Introduce a versioned external API when a second process needs it.
@@ -197,7 +197,7 @@ channel-and-post ID even if the original link uses a public username.
 
 ## Topic channels and languages
 
-The owner creates private Telegram channels, grants the export bot posting access, and maps each enabled topic key to a Telegram destination in local configuration. Validate that mapping before export. Send each story to its primary topic only. Secondary tags remain available for classification.
+The owner creates private Telegram channels, grants the reader account posting access, and maps each enabled topic key to a Telegram destination in local configuration. Validate that mapping before export. Send each story to its primary topic only. Secondary tags remain available for classification.
 
 Example local configuration (TOML, illustrative destinations):
 
@@ -290,9 +290,7 @@ and history retries run independently within the authenticated listener.
 Export stores an edition, its rendered parts and their story versions in
 one transaction. Each version is reserved once. A successful response saves
 the Telegram message ID and marks the corresponding versions shown together.
-The sender uses the configured bot token only with Telegram's official HTTPS
-endpoint. Set `export.telegram.transport` to `mtproto` to send as the reader
-account. The MTProto sender uses the existing credentials and an owner-only
+News is sent as the reader account over MTProto. The sender uses the existing credentials and an owner-only
 temporary SQLite backup of the reader session. The backup reads the
 listener's session file and Telethon writes export session state to the
 temporary copy. Restrict destinations to configured broadcast channels
@@ -328,11 +326,10 @@ debug rendering include versioned source publications only from the selected
 version and earlier versions. Repeats and verified forwards can still supply
 links. Confirmed Telegram deliveries use the stored rendered contents.
 
-Schema 20 stores the transport with each test journal row. The undo command
-uses the recorded transport and destination even if the current transport
-setting has changed. Explicit source selection accepts up to ten eligible
+The undo command uses the destination recorded in the test journal.
+Explicit source selection accepts up to ten eligible
 representative Telegram post URLs for the requested topic and preserves
-their order. An explicit-source MTProto run can also show a source code
+their order. An explicit-source run can also show a source code
 block separately from the announcement in the same article message.
 
 Each scheduled edition uses a UTC-aligned interval as its key, one hour by
@@ -443,21 +440,14 @@ story. Keep grouped articles in order and isolate each article with media.
 With `export.telegram.single_media` enabled, retain only the first eligible
 attachment in source order. The original links stay in the rendered article.
 With `export.telegram.include_code` enabled, retrieve the representative
-Telegram post during MTProto preparation. Prefer a preformatted entity,
+Telegram post during preparation. Prefer a preformatted entity,
 then inline code. Escape the result as HTML and keep it only within the
 code, message, and caption limits.
-Resolve message IDs from storage when preparing a delivery. With MTProto,
-use the rendered article as a caption on the first attachment in a single
+Resolve message IDs from storage when preparing a delivery. Use the
+rendered article as a caption on the first attachment in a single
 request and keep the remaining items captionless. A self-parent row in
 `delivery_albums` identifies this combined delivery. A definitive media
-rejection sends the caption as text. For Bot API delivery, preview displays
-attachment counts, and the media have a separate delivery row. After the
-text is confirmed, [copyMessages](https://core.telegram.org/bots/api#copymessages)
-preserves album grouping, including the single remaining item case. Removing
-captions avoids duplicate text and caption length limits. This avoids
-downloading media and managing uploads for sendMediaGroup. The bot must
-have source access. The MTProto transport instead uses the reader account
-to retrieve and reuse Telegram-hosted media references. It handles original
+rejection sends the caption as text. The reader account retrieves and reuse Telegram-hosted media references. It handles original
 albums and verified unprotected, non-expiring single photos and documents
 without downloading their files. Protected groups are skipped. Unsupported
 or expiring members retain their blocked reason. A definitive copy rejection

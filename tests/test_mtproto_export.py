@@ -102,24 +102,6 @@ def test_transport_uses_html_and_disables_link_previews():
     ]
 
 
-def test_media_forward_uses_one_request_for_exact_ids_and_omits_captions():
-    client = Client()
-    with Runner() as runner:
-        sender = MtprotoSender(runner, cast(TelegramClient, client), [DESTINATION])
-        assert sender.copy_album_messages(DESTINATION, SOURCE, (7, 8)) == (71, 72)
-    assert client.forwarded == [
-        (
-            client.destination,
-            (7, 8),
-            {
-                "from_peer": client.source,
-                "drop_author": True,
-                "drop_media_captions": True,
-            },
-        )
-    ]
-
-
 @pytest.mark.parametrize("ids", [(7, 8), (7,)])
 def test_captioned_media_uses_existing_media_and_first_caption_only(ids):
     client = Client()
@@ -147,16 +129,6 @@ def test_captioned_media_returns_only_confirmed_ids():
         assert sender.send_captioned_media(DESTINATION, SOURCE, (7, 8), "News") == (71,)
 
 
-def test_media_forward_exposes_confirmed_partial_ids_only():
-    client = Client()
-    client.result[1] = None
-    with Runner() as runner:
-        sender = MtprotoSender(runner, cast(TelegramClient, client), [DESTINATION])
-        assert sender.copy_album_messages(DESTINATION, SOURCE, (7, 8)) == (71,)
-        with pytest.raises(UncertainDelivery):
-            sender.copy_album(DESTINATION, SOURCE, (7, 8))
-
-
 def test_media_discovery_and_send_respect_message_protection():
     client = Client()
     client.items = [photo(7, album=None, protected=True), photo(8, album=None)]
@@ -165,8 +137,8 @@ def test_media_discovery_and_send_respect_message_protection():
         assert not sender.has_standalone(SOURCE, 7)
         assert sender.has_standalone(SOURCE, 8)
         with pytest.raises(RejectDelivery):
-            sender.copy_album_messages(DESTINATION, SOURCE, (7,))
-    assert not client.forwarded
+            sender.send_captioned_media(DESTINATION, SOURCE, (7,), "News")
+    assert not client.files
 
 
 def test_delete_is_scoped_to_allowlisted_destination():
@@ -226,7 +198,7 @@ def test_telegram_protection_406_is_a_confirmed_rejection():
     with Runner() as runner:
         sender = MtprotoSender(runner, cast(TelegramClient, client), [DESTINATION])
         with pytest.raises(RejectDelivery):
-            sender.copy_album_messages(DESTINATION, SOURCE, (7, 8))
+            sender.send_captioned_media(DESTINATION, SOURCE, (7, 8), "News")
 
 
 def test_export_session_is_private_temporary_snapshot(tmp_path, monkeypatch):

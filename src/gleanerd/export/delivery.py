@@ -9,12 +9,12 @@ from sqlite3 import Connection, Row
 
 from gleanerd.config import ConfigError, Destination
 from gleanerd.export.telegram import (
-    BotAuthenticationError,
     DigestPart,
     RejectDelivery,
     RetryDelivery,
     Sender,
     StoryVersion,
+    TelegramAuthenticationError,
     UncertainDelivery,
 )
 from gleanerd.reactions import register_reaction_target
@@ -66,27 +66,14 @@ def edition_exists(db: Connection, key: str) -> bool:
 def with_attachments(
     media: Mapping[StoryVersion, tuple[int, tuple[int, ...]]],
     parts: Sequence[DigestPart],
-    *,
-    captions: bool = False,
 ) -> list[DigestPart]:
-    """Attach available media to rendered messages."""
+    """Attach available media to their article so the article becomes the caption."""
     result = []
     for part in parts:
-        result.append(part)
-        for position, version in enumerate(part.updates, 1):
-            album = media.get(version)
-            if album:
-                if captions:
-                    if len(part.updates) != 1:
-                        raise ValueError("A captioned attachment requires one article.")
-                    result[-1] = replace(part, album=album)
-                    continue
-                label = f"Article {position} · {len(album[1])} attachment(s)"
-                result.append(
-                    DigestPart(
-                        part.topic, part.destination, label, len(label), (), album
-                    )
-                )
+        albums = [media[version] for version in part.updates if version in media]
+        if albums and len(part.updates) != 1:
+            raise ValueError("A captioned attachment requires one article.")
+        result.append(replace(part, album=albums[0]) if albums else part)
     return result
 
 
@@ -113,7 +100,6 @@ def stage_edition(
         ).rowcount
         if not created:
             return False
-        parent = None
         for number, part in enumerate(parts, 1):
             part_key = f"{key}/{number}"
             db.execute(
@@ -123,17 +109,14 @@ def stage_edition(
                 """,
                 (str(part.destination), part_key, part.html, key, number, part.topic),
             )
-            if part.album is None or part.updates:
-                parent = part_key
             if part.album is not None:
-                if parent is None:
-                    raise ValueError("An album requires a preceding article.")
-                if len(part.updates) > 1:
+                if len(part.updates) != 1:
                     raise ValueError("A captioned attachment requires one article.")
                 peer, ids = part.album
+                # The article is its own parent: it is sent as the media caption.
                 db.execute(
                     "INSERT INTO delivery_albums VALUES (?,?,?,?,?)",
-                    (str(part.destination), part_key, parent, peer, json.dumps(ids)),
+                    (str(part.destination), part_key, part_key, peer, json.dumps(ids)),
                 )
             db.executemany(
                 "INSERT INTO delivery_updates (story_id, number, destination, delivery_key) VALUES (?, ?, ?, ?)",
@@ -308,16 +291,13 @@ def dispatch_pending(
         media_error = None
         try:
             media = db.execute(
-                """
-                SELECT a.peer_id,a.message_ids,a.parent_key,p.status FROM delivery_albums a
-                JOIN deliveries p ON p.destination=a.destination AND p.delivery_key=a.parent_key
-                WHERE a.destination=? AND a.delivery_key=?
-            """,
+                """SELECT peer_id, message_ids FROM delivery_albums
+                WHERE destination=? AND delivery_key=?""",
                 (str(part.destination), part.key),
             ).fetchone()
             if media is None:
                 message_ids = (sender.send(part.destination, part.html),)
-            elif media["parent_key"] == part.key:
+            else:
                 source_ids = tuple(json.loads(media["message_ids"]))
                 ids, media_error = send_captioned_part(
                     db,
@@ -331,28 +311,7 @@ def dispatch_pending(
                         "Telegram confirmed only part of the captioned media."
                     )
                 message_ids = ids
-            else:
-                if media["status"] != "sent":
-                    raise RejectDelivery(
-                        "Album skipped because the article was not confirmed."
-                    )
-                copy_album = getattr(sender, "copy_album", None)
-                if copy_album is None:
-                    raise RejectDelivery("The sender cannot copy Telegram albums.")
-                ids = tuple(json.loads(media["message_ids"]))
-                check_album_copyable(db, media["peer_id"], ids)
-                copy_album_messages = getattr(sender, "copy_album_messages", None)
-                if copy_album_messages is None:
-                    message_ids = (copy_album(part.destination, media["peer_id"], ids),)
-                else:
-                    message_ids = copy_album_messages(
-                        part.destination, media["peer_id"], ids
-                    )
-                    if len(message_ids) != len(ids):
-                        raise UncertainDelivery(
-                            "Telegram confirmed only part of the album."
-                        )
-        except BotAuthenticationError as error:
+        except TelegramAuthenticationError as error:
             _finish(db, part, "pending", error=str(error))
             raise ConfigError(str(error)) from None
         except RetryDelivery as error:

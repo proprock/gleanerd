@@ -126,28 +126,31 @@ def seed(path, protected=False):
 
 
 class Sender:
-    def __init__(self):
+    def __init__(self, *, retry_first=False):
         self.texts = []
         self.media = []
+        self.captions = []
+        self.retry_first = retry_first
 
     def send(self, dest, html):
         self.texts.append(html)
         return 11
 
-    def copy_album(self, dest, peer, ids):
+    def send_captioned_media(self, dest, peer, ids, html):
         self.media.append((dest, peer, ids))
-        if len(self.media) == 1:
+        self.captions.append(html)
+        if self.retry_first and len(self.media) == 1:
             raise RetryDelivery("Retry.")
-        return 12
+        return tuple(range(12, 12 + len(ids)))
 
 
-def test_album_retry_never_reposts_confirmed_text(tmp_path):
+def test_captioned_album_retry_sends_the_article_once(tmp_path):
     seed(tmp_path / "gleanerd.sqlite3")
-    sender = Sender()
+    sender = Sender(retry_first=True)
     preview = preview_telegram(CONFIG, data_dir=tmp_path, now=NOW)
-    assert any("3 attachment" in p.html for p in preview)
+    assert any("https://t.me/c/12/3" in p.html for p in preview)
     first = export_digest(CONFIG, data_dir=tmp_path, clock=lambda: NOW, sender=sender)
-    assert first.sent == 1 and first.retried == 1
+    assert first.sent == 0 and first.retried == 1
     for _ in range(2):
         export_digest(
             CONFIG,
@@ -155,7 +158,7 @@ def test_album_retry_never_reposts_confirmed_text(tmp_path):
             clock=lambda: NOW + timedelta(hours=1),
             sender=sender,
         )
-    assert len(sender.texts) == 1 and "https://t.me/c/12/3" in sender.texts[0]
+    assert not sender.texts and "https://t.me/c/12/3" in sender.captions[-1]
     assert sender.media == [(-1001234567890, -1000000000012, (1, 2, 3))] * 2
 
 
@@ -180,7 +183,7 @@ def test_exact_album_copy_attaches_to_existing_unsent_story(tmp_path):
     seed(tmp_path / "gleanerd.sqlite3")
     sender = Sender()
     export_digest(CONFIG, data_dir=tmp_path, clock=lambda: NOW, sender=sender)
-    assert len(sender.texts) == 1
+    assert not sender.texts
     assert sender.media == [(-1001234567890, -1000000000012, (1, 2, 3))]
 
 
@@ -204,15 +207,15 @@ def test_unconfirmed_text_never_sends_or_retries_its_album(tmp_path):
     from gleanerd.export.telegram import UncertainDelivery
 
     class Interrupted(Sender):
-        def send(self, dest, html):
-            self.texts.append(html)
+        def send_captioned_media(self, dest, peer, ids, html):
+            self.media.append((dest, peer, ids))
             raise UncertainDelivery("Lost confirmation.")
 
     seed(tmp_path / "gleanerd.sqlite3")
     sender = Interrupted()
     for _ in range(2):
         export_digest(CONFIG, data_dir=tmp_path, clock=lambda: NOW, sender=sender)
-    assert len(sender.texts) == 1 and not sender.media
+    assert len(sender.media) == 1 and not sender.texts
 
 
 def test_archived_album_keeps_caption_and_rechecks_protection(tmp_path):
@@ -233,7 +236,7 @@ def test_archived_album_keeps_caption_and_rechecks_protection(tmp_path):
             == "Telescope."
         )
     export_digest(CONFIG, data_dir=tmp_path, clock=lambda: later, sender=sender)
-    assert len(sender.texts) == len(sender.media) == 1
+    assert len(sender.media) == 1 and not sender.texts
 
 
 def test_debug_export_rolls_back_text_and_every_album_item(tmp_path):
@@ -245,11 +248,11 @@ def test_debug_export_rolls_back_text_and_every_album_item(tmp_path):
         result = export_test_digest(
             CONFIG, "space", data_dir=tmp_path, sender=sender, media_only=True
         )
-        assert (result.sent, result.uncertain, result.rejected) == (2, 0, 0)
-        assert undo_test_digest(data_dir=tmp_path, sender=sender) == 4
+        assert (result.sent, result.uncertain, result.rejected) == (1, 0, 0)
+        assert undo_test_digest(data_dir=tmp_path, sender=sender) == 3
 
-    assert sender.sent == [11, 12, 14, 19] * 2
-    assert sender.deleted == [12, 14, 19, 11] * 2
+    assert sender.sent == [12, 14, 19] * 2
+    assert sender.deleted == [12, 14, 19] * 2
     with closing(open_database(tmp_path / "gleanerd.sqlite3")) as db:
         assert db.execute("SELECT COUNT(*) FROM telegram_test_parts").fetchone()[0] == 0
         assert db.execute("SELECT COUNT(*) FROM deliveries").fetchone()[0] == 0
@@ -262,9 +265,9 @@ def test_debug_export_rolls_back_confirmed_items_of_a_partial_album(tmp_path):
     seed(tmp_path / "gleanerd.sqlite3")
     sender = DebugSender(album=(12, 14))
     result = export_test_digest(CONFIG, "space", data_dir=tmp_path, sender=sender)
-    assert (result.sent, result.uncertain) == (1, 1)
-    assert undo_test_digest(data_dir=tmp_path, sender=sender) == 3
-    assert sender.deleted == [12, 14, 11]
+    assert (result.sent, result.uncertain) == (0, 1)
+    assert undo_test_digest(data_dir=tmp_path, sender=sender) == 2
+    assert sender.deleted == [12, 14]
 
 
 def test_debug_undo_retries_only_rows_telegram_has_not_confirmed(tmp_path):
@@ -276,14 +279,14 @@ def test_debug_undo_retries_only_rows_telegram_has_not_confirmed(tmp_path):
     seed(tmp_path / "gleanerd.sqlite3")
     sender = DebugSender()
     export_test_digest(CONFIG, "space", data_dir=tmp_path, sender=sender)
-    sender.fail_text_delete = True
+    sender.fail_delete = True
     with pytest.raises(ConfigError, match="undo"):
         undo_test_digest(data_dir=tmp_path, sender=sender)
     with pytest.raises(ConfigError, match="undo"):
         export_test_digest(CONFIG, "space", data_dir=tmp_path, sender=sender)
-    sender.fail_text_delete = False
-    assert undo_test_digest(data_dir=tmp_path, sender=sender) == 1
-    assert sender.deleted == [12, 14, 19, 11]
+    sender.fail_delete = False
+    assert undo_test_digest(data_dir=tmp_path, sender=sender) == 3
+    assert sender.deleted == [12, 14, 19]
 
 
 def test_debug_undo_retains_unconfirmed_sends_for_manual_review(tmp_path):
@@ -299,13 +302,13 @@ def test_debug_undo_retains_unconfirmed_sends_for_manual_review(tmp_path):
     ).uncertain
     with pytest.raises(ConfigError, match="confirm-test-removed"):
         undo_test_digest(data_dir=tmp_path, sender=sender)
-    assert sender.deleted == [11]
+    assert sender.deleted == []
     undo_test_digest(data_dir=tmp_path, confirmed_removed=True)
     assert (
         export_test_digest(
             CONFIG, "space", data_dir=tmp_path, sender=DebugSender()
         ).sent
-        == 2
+        == 1
     )
 
 
@@ -315,7 +318,7 @@ class DebugSender:
         self.lose_album_confirmation = lose_album_confirmation
         self.sent = []
         self.deleted = []
-        self.fail_text_delete = False
+        self.fail_delete = False
 
     def send(self, destination, html):
         assert destination == CONFIG.destinations["space"]
@@ -323,10 +326,11 @@ class DebugSender:
         self.sent.append(11)
         return 11
 
-    def copy_album_messages(self, destination, peer, ids):
+    def send_captioned_media(self, destination, peer, ids, html):
         from gleanerd.export.telegram import UncertainDelivery
 
         assert destination == CONFIG.destinations["space"]
+        assert "Telescope." in html
         assert (peer, ids) == (-1000000000012, (1, 2, 3))
         if self.lose_album_confirmation:
             raise UncertainDelivery("Response lost")
@@ -335,7 +339,7 @@ class DebugSender:
 
     def delete_messages(self, destination, ids):
         assert destination == CONFIG.destinations["space"]
-        if self.fail_text_delete and ids == (11,):
+        if self.fail_delete:
             raise RetryDelivery("Retry")
         self.deleted.extend(ids)
 
@@ -349,11 +353,10 @@ def test_single_media_keeps_first_album_item_with_original_link(
     from gleanerd.config import load_config
 
     path = tmp_path / "config.toml"
-    path.write_text('[export.telegram]\ntransport = "mtproto"\nsingle_media = true\n')
+    path.write_text("[export.telegram]\nsingle_media = true\n")
     options = load_config(path)
     config = replace(
         CONFIG,
-        telegram_transport=options.telegram_transport,
         single_media=options.single_media,
         telegram_debug=debug,
     )

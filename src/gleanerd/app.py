@@ -1,7 +1,6 @@
 import argparse
 import asyncio
 import json
-import os
 import sys
 from collections.abc import Callable, Sequence
 from contextlib import ExitStack, closing
@@ -22,7 +21,6 @@ from gleanerd.config import (
 )
 from gleanerd.decisions import print_decisions
 from gleanerd.digest import DigestEntry, build_digest_entries, describe_digest_entries
-from gleanerd.export.bot import BotSender
 from gleanerd.export.delivery import (
     DispatchResult,
     delivery_status,
@@ -39,20 +37,20 @@ from gleanerd.export.delivery import (
 )
 from gleanerd.export.mtproto import open_mtproto_sender
 from gleanerd.export.telegram import (
-    BotAuthenticationError,
     DigestPart,
     RejectDelivery,
     RetryDelivery,
     Sender,
     StoryVersion,
+    TelegramAuthenticationError,
     UncertainDelivery,
     render_topic_parts,
 )
 from gleanerd.export.test_run import (
     TestRunSender,
+    has_test_run,
     require_no_test_run,
     send_test_parts,
-    test_run_transport,
     undo_test_parts,
 )
 from gleanerd.export.test_selection import read_story_versions, resolve_story_versions
@@ -271,14 +269,11 @@ def _pending_parts(
         entries,
         config.destinations,
         album_versions=frozenset(media),
-        caption_media=config.telegram_transport == "mtproto",
         code_blocks=code_blocks,
         debug=config.telegram_debug,
     )
     count("digest_preparation", entries=len(entries), parts=len(parts))
-    return with_attachments(
-        media, parts, captions=config.telegram_transport == "mtproto"
-    )
+    return with_attachments(media, parts)
 
 
 def preview_telegram(
@@ -374,10 +369,8 @@ def export_test_digest(
         )
     if source_file is not None and (sources or media_only or limit != 3 or with_code):
         raise ConfigError("Use a test digest file by itself to choose the articles.")
-    if with_code and (not sources or config.telegram_transport != "mtproto"):
-        raise ConfigError(
-            "Showing original code requires specific source links and MTProto transport."
-        )
+    if with_code and not sources:
+        raise ConfigError("Showing original code requires specific source links.")
     versions = read_story_versions(source_file) if source_file is not None else ()
     database = data_dir / "gleanerd.sqlite3"
     if not database.exists():
@@ -411,7 +404,7 @@ def export_test_digest(
                 )
             candidates = iter(found[url] for url in sources)
             limit = len(sources)
-        if sender is None and config.telegram_transport == "mtproto":
+        if sender is None:
             sender = stack.enter_context(open_mtproto_sender(data_dir, (destination,)))
         updates = []
         media = {}
@@ -442,7 +435,6 @@ def export_test_digest(
                         [entry],
                         config.destinations,
                         album_versions=frozenset(media),
-                        caption_media=True,
                         code_blocks=code_blocks,
                         debug=config.telegram_debug,
                     )
@@ -452,26 +444,10 @@ def export_test_digest(
                 entries,
                 config.destinations,
                 album_versions=frozenset(media),
-                caption_media=config.telegram_transport == "mtproto",
                 code_blocks=code_blocks,
                 debug=config.telegram_debug,
             )
-        if sender is None:
-            if config.telegram_transport == "mtproto":
-                sender = stack.enter_context(
-                    open_mtproto_sender(data_dir, (destination,))
-                )
-            else:
-                sender = BotSender(os.environ.get("GLEANERD_TELEGRAM_BOT_TOKEN", ""))
-        return send_test_parts(
-            db,
-            sender,
-            destination,
-            with_attachments(
-                media, parts, captions=config.telegram_transport == "mtproto"
-            ),
-            transport=config.telegram_transport,
-        )
+        return send_test_parts(db, sender, destination, with_attachments(media, parts))
 
 
 def undo_test_digest(
@@ -498,22 +474,16 @@ def undo_test_digest(
                     )
                 db.execute("DELETE FROM telegram_test_parts")
             return 0
-        transport = test_run_transport(db)
-        if transport is None:
+        if not has_test_run(db):
             return 0
         if sender is None:
-            if transport == "mtproto":
-                destinations = tuple(
-                    row[0]
-                    for row in db.execute(
-                        "SELECT DISTINCT destination FROM telegram_test_parts"
-                    )
+            destinations = tuple(
+                row[0]
+                for row in db.execute(
+                    "SELECT DISTINCT destination FROM telegram_test_parts"
                 )
-                sender = stack.enter_context(
-                    open_mtproto_sender(data_dir, destinations)
-                )
-            else:
-                sender = BotSender(os.environ.get("GLEANERD_TELEGRAM_BOT_TOKEN", ""))
+            )
+            sender = stack.enter_context(open_mtproto_sender(data_dir, destinations))
         return undo_test_parts(db, sender)
 
 
@@ -577,25 +547,21 @@ def _run_export(
         poll = (stage or ready_to_send(db, now)) and has_reaction_targets(
             db, destinations
         )
-        if (
-            sender is None
-            and config.telegram_transport == "mtproto"
-            and (
-                ready_to_send(db, now)
-                or (
-                    stage
-                    and next(
-                        selected_story_updates(
-                            db, topics=tuple(config.destinations), limit=1
-                        ),
-                        None,
-                    )
-                    is not None
+        if sender is None and (
+            ready_to_send(db, now)
+            or (
+                stage
+                and next(
+                    selected_story_updates(
+                        db, topics=tuple(config.destinations), limit=1
+                    ),
+                    None,
                 )
+                is not None
             )
         ):
             sender = stack.enter_context(open_mtproto_sender(data_dir, destinations))
-        if poll and config.telegram_transport == "mtproto":
+        if poll:
             try:
                 if sender is None:
                     sender = stack.enter_context(
@@ -619,7 +585,7 @@ def _run_export(
                 RejectDelivery,
                 RetryDelivery,
                 UncertainDelivery,
-                BotAuthenticationError,
+                TelegramAuthenticationError,
             ):
                 print(
                     "Telegram reaction sync could not open the reader session. It will be retried.",
@@ -635,7 +601,7 @@ def _run_export(
         if not ready_to_send(db, clock()):
             return DispatchResult(uncertain=recovered, rejected=rejected)
         if sender is None:
-            sender = BotSender(os.environ.get("GLEANERD_TELEGRAM_BOT_TOKEN", ""))
+            sender = stack.enter_context(open_mtproto_sender(data_dir, destinations))
         result = dispatch_pending(db, sender, clock=clock)
         return replace(
             result,
@@ -944,7 +910,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     except (
         ConfigError,
         TelegramSourceError,
-        BotAuthenticationError,
+        TelegramAuthenticationError,
         RetryDelivery,
     ) as error:
         parser.error(str(error))

@@ -33,7 +33,6 @@ def render_topic_parts(
     *,
     max_units: int = TELEGRAM_TEXT_LIMIT,
     album_versions: frozenset[StoryVersion] = frozenset(),
-    caption_media: bool = False,
     code_blocks: Mapping[StoryVersion, str] | None = None,
     debug: bool = False,
 ) -> list[DigestPart]:
@@ -63,7 +62,6 @@ def render_topic_parts(
                 destinations[topic],
                 max_units,
                 album_versions,
-                caption_media,
                 code_blocks,
             )
         )
@@ -112,7 +110,6 @@ def _render_parts(
     destination: Destination,
     max_units: int,
     album_versions: frozenset[StoryVersion],
-    caption_media: bool,
     code_blocks: Mapping[StoryVersion, str],
 ) -> Iterable[DigestPart]:
     html: list[str] = []
@@ -126,7 +123,7 @@ def _render_parts(
         version = (entry.story_id, entry.number)
         entry_limit = (
             min(max_units, TELEGRAM_CAPTION_LIMIT)
-            if caption_media and version in album_versions
+            if version in album_versions
             else max_units
         )
         body, size = _render_entry(entry, entry_limit)
@@ -343,5 +340,5 @@ class UncertainDelivery(RuntimeError):
     """A message may have been accepted without a usable confirmation."""
 
 
-class BotAuthenticationError(RuntimeError):
-    """The bot credentials must be fixed before any queued part can be sent."""
+class TelegramAuthenticationError(RuntimeError):
+    """Telegram credentials must be fixed before any queued part can be sent."""
