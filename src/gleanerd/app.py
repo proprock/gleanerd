@@ -56,7 +56,6 @@ from gleanerd.export.test_run import (
     undo_test_parts,
 )
 from gleanerd.export.test_selection import read_story_versions, resolve_story_versions
-from gleanerd.feedback import run_feedback
 from gleanerd.metrics import count, measure, observe_cycle
 from gleanerd.model import configured_model
 from gleanerd.preferences import select_stories
@@ -842,28 +841,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         action="store_true",
         help="Clear the test journal after manually removing all remaining test posts.",
     )
-    mode.add_argument(
-        "--feedback-stories",
-        nargs="?",
-        const=20,
-        type=int,
-        metavar="COUNT",
-        help="List recent story IDs and feedback. Defaults to 20 stories.",
-    )
-    mode.add_argument(
-        "--feedback",
-        nargs=2,
-        metavar=("STORY_ID", "JUDGMENT"),
-        help="Record interesting, irrelevant, or incorrectly-grouped feedback.",
-    )
-    mode.add_argument(
-        "--suggest-profile",
-        action="store_true",
-        help="Review suggested interest edits.",
-    )
-    parser.add_argument(
-        "--feedback-term", help="Optional phrase for profile suggestions."
-    )
     args = parser.parse_args(argv)
     if args.test_send_digest is None and (
         args.test_digest_limit is not None
@@ -898,10 +875,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.error(
             "Pending work has no final decision. Use --decisions --outcome pending without --history."
         )
-    if args.feedback_term is not None and not args.feedback:
-        parser.error("--feedback-term requires --feedback.")
-    if args.feedback_stories is not None and args.feedback_stories < 1:
-        parser.error("--feedback-stories requires a positive count.")
 
     try:
         config = load_config(args.config)
@@ -925,14 +898,6 @@ def main(argv: Sequence[str] | None = None) -> int:
             return int(bool(reactions.failed_channels))
         if not args.listen_telegram:
             config = apply_folder_sources(config, Path(".local"))
-        if args.feedback_stories is not None or args.feedback or args.suggest_profile:
-            run_feedback(
-                config,
-                limit=args.feedback_stories,
-                rating=args.feedback,
-                term=args.feedback_term,
-            )
-            return 0
         if args.preview_digest:
             for part in preview_telegram(config):
                 status = f" [{part.status}]" if part.status else ""

@@ -354,31 +354,7 @@ uv run --locked gleanerd --config .local/config.toml --sync-reactions
 
 Messages grouping several news versions do not provide an article-level
 signal. Test messages are labeled separately. Reaction history does not
-change selection or override manual feedback.
-
-### Review stories and give feedback
-
-List recent stable story IDs, excerpts and any saved judgments. The optional
-count defaults to 20.
-
-```sh
-uv run --offline --locked gleanerd --config .local/config.toml --feedback-stories
-uv run --offline --locked gleanerd --config .local/config.toml --feedback STORY_ID interesting --feedback-term "space telescope"
-uv run --offline --locked gleanerd --config .local/config.toml --suggest-profile
-```
-
-Replace `STORY_ID` with an ID from the list. The accepted judgments are
-`interesting`, `irrelevant` and `incorrectly-grouped`. A new judgment for the
-same story replaces the previous one. Supply an optional phrase for interesting
-or irrelevant feedback when you want suggestions. Grouping feedback records the
-problem for review without changing the grouping.
-
-Two distinct stories with the same phrase and the same judgment can suggest an
-addition to `interests.include`, `interests.exclude` or `interests.exceptions`.
-Conflicting judgments for a phrase suppress its proposal. The commands run
-offline. To apply a proposal, append the phrase yourself to the indicated
-array in the existing `[interests]` section of your private TOML. An inclusion
-suggestion applies only when you already use an inclusion list.
+change selection.
 
 Run the development checks with:
 

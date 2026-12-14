@@ -14,7 +14,7 @@ gleanerd serves one reader on an always-on Mac mini M1 with 16 GB of shared memo
 | export | Formatting, Telegram bot credentials, destination and delivery state | Render selected stories with source links and publish them |
 | app | Configuration, scheduling, shutdown and operator commands | Coordinate the modules and isolate failures per source |
 
-The source interface accepts partial metadata. A future Reddit or Threads adapter maps platform IDs, links and its own cursor to that interface. Each adapter owns its polling and recovery rules. The future discovery service can submit publications through the same boundary. A future newspaper can read selected stories, links, interests and explicit feedback through application functions. Introduce a versioned external API when a second process needs it.
+The source interface accepts partial metadata. A future Reddit or Threads adapter maps platform IDs, links and its own cursor to that interface. Each adapter owns its polling and recovery rules. The future discovery service can submit publications through the same boundary. A future newspaper can read selected stories, links and interests through application functions. Introduce a versioned external API when a second process needs it.
 
 ## Data flow
 
@@ -191,12 +191,6 @@ Changing announcement settings affects subsequent processing, not existing
 versions. Old versions without a stored announcement use a fixed lead fallback
 without calling a model or modifying their records.
 
-The local feedback commands read story IDs and store one judgment per story
-in the application database. Agreement on a phrase across at least two
-stories can suggest a profile edit. Grouping judgments and conflicting votes
-do not produce filter rules. Suggestions read the current TOML and leave
-applying the edit to the reader.
-
 A failed comparison or semantic selection yields its turn to unattempted
 work in the next bounded batch. A Telegram forward can match the canonical
 channel-and-post ID even if the original link uses a public username.
@@ -245,7 +239,6 @@ Use a local application SQLite database. Keep reader's feed cache and Telethon's
 | Story | Stable ID, current short description, topic, relevance and update number |
 | Story source | Story ID, publication ID, contribution such as repeat or correction |
 | Delivery | Destination, edition or story update key, rendered payload, status and returned message ID |
-| Feedback | Stable story ID, current judgment and optional profile phrase |
 
 The RSS adapter refreshes each enabled feed through reader and then streams
 its cached entries into the application database, even after a failed refresh.
