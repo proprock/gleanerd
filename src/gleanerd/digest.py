@@ -266,7 +266,21 @@ def _telegram_original(
                 publication.published_at,
                 headline(publication.text),
             )
-    return SourceLink(forwarded.id, "Telegram original", reference, "original")
+    # The original predates every forward of it, so it is listed first by time.
+    forwarded_at = [
+        item.publication.published_at
+        for item, _ in sources
+        if item.publication.forward_reference == reference
+        and item.publication.published_at is not None
+    ]
+    return SourceLink(
+        forwarded.id,
+        "Telegram original",
+        reference,
+        "original",
+        published_at=min(forwarded_at, default=None),
+        headline=headline(forwarded.publication.text),
+    )
 
 
 _HEADLINE_LIMIT = 60

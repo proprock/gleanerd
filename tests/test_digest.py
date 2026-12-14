@@ -231,6 +231,7 @@ def test_digest_leads_with_the_telegram_original_even_when_copy_is_ingested_firs
 
 def test_digest_keeps_telegram_reference_when_original_is_not_ingested(tmp_path):
     from gleanerd.digest import build_digest_entries
+    from gleanerd.export.telegram import render_topic_parts
 
     config = Config(topics={"science": {"terms": ["телескоп"]}})
     with closing(open_database(tmp_path / "test.sqlite3")) as db:
@@ -261,7 +262,14 @@ def test_digest_keeps_telegram_reference_when_original_is_not_ingested(tmp_path)
             ("https://t.me/c/100/3", "original"),
             ("https://t.me/news_channel/9", "forward"),
         ]
-        assert [link.published_at for link in entry.source_links] == [None, _NOW]
+        # Without its own time the original takes its earliest forward's time,
+        # so time ordering cannot move it below the forwards.
+        assert [link.published_at for link in entry.source_links] == [_NOW, _NOW]
+        (part,) = render_topic_parts([entry], {"science": -100123})
+        assert part.html.index("https://t.me/c/100/3") < part.html.index(
+            "https://t.me/news_channel/9"
+        )
+        assert ">Telegram original: " in part.html
 
 
 def test_permission_change_preserves_settled_semantic_answer(tmp_path):
