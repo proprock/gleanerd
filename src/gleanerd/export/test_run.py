@@ -3,6 +3,7 @@
 import json
 from collections.abc import Sequence
 from sqlite3 import Connection
+from time import sleep
 from typing import Protocol
 
 from gleanerd.config import ConfigError
@@ -17,6 +18,10 @@ from gleanerd.export.telegram import (
 )
 from gleanerd.reactions import register_reaction_target, retire_test_reaction_targets
 from gleanerd.storage import write_transaction
+
+# A full test export can exceed Telegram's send rate. Wait for a requested
+# pause of up to this many seconds instead of abandoning the export.
+_MAX_PAUSE = 300
 
 
 class TestRunSender(Sender, Protocol):
@@ -53,7 +58,7 @@ def send_test_parts(
         media_error = None
         try:
             if album is None:
-                ids = (sender.send(destination, part.html),)
+                ids = (_send_text(sender, destination, part.html),)
             else:
                 ids, media_error = send_captioned_part(
                     db, sender, destination, part.html, album
@@ -85,6 +90,16 @@ def send_test_parts(
             else:
                 sent += 1
     return DispatchResult(sent=sent, uncertain=uncertain, rejected=rejected)
+
+
+def _send_text(sender: TestRunSender, destination: int, html: str) -> int:
+    try:
+        return sender.send(destination, html)
+    except RetryDelivery as error:
+        if not 0 < error.retry_after <= _MAX_PAUSE:
+            raise
+        sleep(error.retry_after)
+        return sender.send(destination, html)
 
 
 def undo_test_parts(db: Connection, sender: TestRunSender) -> int:

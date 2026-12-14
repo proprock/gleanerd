@@ -165,3 +165,39 @@ def test_undo_retires_test_target_and_keeps_reaction_history(tmp_path):
             ).fetchone()[0]
             == 1
         )
+
+
+def test_test_export_waits_for_a_requested_pause_and_resends_the_part(
+    tmp_path, monkeypatch
+):
+    from gleanerd.export import test_run
+
+    waits = []
+    monkeypatch.setattr(test_run, "sleep", waits.append)
+
+    class PausingSender(Sender):
+        calls = 0
+
+        def send(self, destination, html):
+            self.calls += 1
+            if self.calls == 2:
+                raise RetryDelivery("Wait.", retry_after=7)
+            return 40 + self.calls
+
+        def delete_messages(self, destination, ids):
+            pass
+
+    with closing(open_database(tmp_path / "test.sqlite3")) as db:
+        parts = [
+            DigestPart("tech", DESTINATION, name, 4, (story(db, name),))
+            for name in ("first", "second")
+        ]
+        sender = PausingSender()
+        assert test_run.send_test_parts(db, sender, DESTINATION, parts).sent == 2
+        assert waits == [7]
+        assert [
+            json.loads(row[0])
+            for row in db.execute(
+                "SELECT message_ids FROM telegram_test_parts ORDER BY part_number"
+            )
+        ] == [[41], [43]]
