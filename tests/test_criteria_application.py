@@ -279,37 +279,3 @@ def test_long_ignore_is_never_applied_to_an_incomplete_input(tmp_path):
         )
         process_batch(db, _CONFIG, client, now=_NOW, limit=1)
         assert len(list(eligible_story_updates(db))) == 1
-
-
-def test_reused_footer_alone_allows_confirmed_ignore(tmp_path):
-    from gleanerd.metrics import observe_cycle
-    from gleanerd.storage import Story, save_processing_result
-
-    footer = " https://footer.example.org/"
-    for mode in ("off", "observe", "apply"):
-        config = replace(_CONFIG, criteria_mode=mode, announcement_mode="summary")
-        endpoint = _Endpoint(3)
-        client = ModelClient(
-            ModelSettings("http://127.0.0.1:8080/v1", "fixture"), opener=endpoint
-        )
-        with closing(open_database(tmp_path / f"{mode}.sqlite3")) as db:
-            for source in config.sources:
-                save_source(
-                    db, Source(source, "rss", f"https://news.example.org/{source}")
-                )
-            for index, text in enumerate(("concert", "roadworks", "concert hall")):
-                save_publication(db, _publication("news", index, text + footer))
-                (item,) = pending_publications(db, limit=1)
-                save_processing_result(
-                    db, item, Story(str(index), text, "", 0, 1), contribution="original"
-                )
-            save_publication(db, _publication("filtered", 5, "telescope sale" + footer))
-            with observe_cycle(emit=False) as stages:
-                process_batch(db, config, client, now=_NOW, limit=1)
-                select_stories(db, config, client=client, limit=10)
-                entries = build_digest_entries(db, config, client=client)
-            assert len(entries) == int(mode != "apply")
-            assert ("model_excerpt" in stages) == (mode != "apply")
-            assert len(endpoint.comparisons) == int(mode != "apply")
-            if mode != "off":
-                assert stages["early_criteria"].details["ignore_weak"] == 1

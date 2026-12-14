@@ -76,27 +76,11 @@ uncertainty permits ordinary processing. A failed request produces no cached
 decision, and an evaluation racing a publication edit cannot apply to the
 new revision. The database keeps criterion names and the rules version
 rather than the prompts or replies. In apply mode a confirmed ignore can
-suppress a new group when no stored candidate is available. A single new
-non-forward may also qualify when adaptive ranking removes the entire
-candidate pool as reused URLs without other evidence. Inputs longer than
+suppress a new group when no stored candidate is available. Inputs longer than
 3,000 characters pass through without a partial criteria decision. The publication
 and its decision remain stored. Changing the model, bindings or criteria mode leaves settled suppressions intact. A processed,
 highlighted copy can make its story eligible for selection and raise its
 priority. The ordinary topic router still needs an enabled destination.
-
-The optional `processing.erid_criterion` names a configured advertising
-rule. Only sources binding that rule to ignore use the local matcher.
-The setting participates in the rule cache key. It checks the full text
-before the model length limit. A case-insensitive ERID label, colon and
-ASCII alphanumeric token qualify, with optional horizontal spacing.
-Common example or quotation prefixes, correction cues and model weight
-mentions defer to ordinary evaluation. Edits and forwards also defer.
-In apply mode a new unassigned group can skip comparison despite existing
-candidates only when every member independently qualifies and has a stored
-ignore decision. Exact history matches still retain attribution. Decisions
-use the usual criterion name and `criteria_ignore` reason. Aggregate
-`erid_matches` and `ignore_erid` counters record local matches and groups
-without logging identifiers.
 
 Pending batches are assigned to stories when inference is enabled. Exact
 repeats attach their source without opening another story update. Candidate
@@ -110,10 +94,6 @@ excerpt and previously shown facts. When the model proposes linking another
 publication to a story with several versions, a separate check compares
 only that publication and the authorized, nonblank first version. A negative
 decision starts a separate story.
-When a model labels a lower-ranked candidate as a repeat, the pipeline
-compares it once more on its own. An unrelated or uncertain confirmation
-keeps the incoming publication separate; a confirmed update or correction
-is retained as a new version. A timeout uses the ordinary retry policy.
 Identical bounded text for the same publication
 is sent once per candidate, with the current excerpt taking precedence.
 Different text from a prior revision and evidence from other publications
@@ -124,23 +104,6 @@ for a newer edit. After three such failures, a new input starts a separate
 story and a previously linked edit gets a new version in its original
 story. No additional inference runs within that attempt. Permission errors,
 invalid local inputs and connection failures do not count.
-
-A model repeat with one-sided denial wording, mismatched district or
-industrial park numbers, conflicting simple place names in opening
-announcements, divergent versions of a shared named product or a
-one-sided additional quantity follows the same separate-story or edited-version path.
-The same applies when one text explicitly announces a collection of all
-episodes and the other explicitly announces a single episode, provided neither
-text contains both cues. This rule does not infer a conflict from topic alone.
-The check compares the incoming text to the candidate support. It does
-not infer geography or translate place names. It can retain extra articles.
-Updates and corrections classified by the model are unaffected.
-One narrow exception preserves attribution for a model repeat that adds
-a quantity. A new, non-forwarded first revision must share a hyphenated
-notice ID unique to one story across the entire retrieval window and the
-same single numbered place. The supporting publication must be the shown
-first version of that story. The application adds a new update and counts
-`linked_expansions`. The shown text remains archived.
 
 Selection stores relevance, one primary topic, secondary tags and a short
 reason. The local rules match phrases in the story excerpt with case and

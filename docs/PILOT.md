@@ -373,8 +373,7 @@ Comparison reports `failed_candidates_N` and `invalid_story`,
 validation distinguishes shape, topic, tags, relevance and reason.
 Selection queue causes are retry, unselected and version.
 Unselected includes explicit invalidations after a late highlight.
-Criteria groups record `ignore_empty`, `ignore_weak` or
-`ignore_protected`. Only actual suppressions count as suppressed.
+Criteria groups record `ignore_empty` or `ignore_protected`. Only actual suppressions count as suppressed.
 
 ### Comparison recovery in schema 14
 
@@ -384,11 +383,9 @@ pending work. The queue's existing attempt count includes outages and
 continues to determine scheduling. Only comparison timeouts and invalid
 responses use the three-attempt allowance. `model_comparison.details.alias_requests`
 counts calls using request-local publication IDs, including retries.
-`grouping.details` counts committed `comparison_fallback`,
-`denial_conflict`, `location_conflict` and `series_conflict` contributions. Review them using
-the current decision view and the history command after selection.
-`grouping.details.lower_rank_confirmations` counts additional comparisons of
-lower-ranked repeat matches; `lower_rank_rejections` counts those left separate.
+`grouping.details` counts committed `comparison_fallback` contributions.
+Review them using the current decision view and the history command after
+selection.
 `grouping.details.late_highlights` counts previous ordinary selections
 invalidated by a new highlight on an unsent version. Further highlights
 on an already prioritized version retain attribution without another

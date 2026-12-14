@@ -47,28 +47,6 @@ def l68_history(l68_data, l68_replay):
     return context, cases, sources, publications
 
 
-def test_series_collection_guard_preserves_labeled_positive_links(l68_history):
-    from gleanerd.processing.repeats import repeat_conflict
-
-    _, cases, _, publications = l68_history
-    links = {link["link"]: link for link in cases[6]["links"]}
-    collection = publications[links[9]["publication_id"]]["text"]
-    for number in (1, 10, 11):
-        episode = publications[links[number]["publication_id"]]["text"]
-        assert repeat_conflict(episode, collection) == "series_conflict"
-    for case in cases.values():
-        primary = next(link for link in case["links"] if link["label"] == "primary")
-        for link in case["links"]:
-            if link["label"] in {"duplicate", "new_fact", "related"}:
-                assert (
-                    repeat_conflict(
-                        publications[primary["publication_id"]]["text"],
-                        publications[link["publication_id"]]["text"],
-                    )
-                    != "series_conflict"
-                )
-
-
 def _restore_processed_publications(db, restore, sources, publications):
     for source_id in sorted({row["source_id"] for row in publications}):
         save_source(db, sources[source_id])

@@ -92,22 +92,12 @@ Set `criteria_mode = "observe"` in `[processing]` to record proposed
 decisions alongside the ordinary output. The default `off` adds no criteria
 requests. Set `criteria_mode = "apply"` to apply the decisions. A highlight
 raises the story's delivery priority when it can be routed to an enabled
-topic. A confirmed ignore can suppress a standalone new item, including one
-whose only evidence is a common footer link shared by three or more stories.
+topic. A confirmed ignore can suppress a standalone new item that has no stored
+candidate story.
 Inputs over 3,000 characters bypass model-based criteria evaluation. Exact-copy
 links, edits and potential updates to retained stories still proceed.
 Suppressed publications stay stored. Changing rules or models does not reopen them. The processing log reports aggregate decision counts
 and timing.
-
-To recognize marked ads locally, set
-`erid_criterion = "commercial_promotion"` under `[processing]` and define
-that criterion in `[criteria]`. This option defaults to disabled. It only
-applies where the effective action is `ignore`. A standalone `erid:` token
-followed by an ASCII alphanumeric identifier can reject a new post even
-when a related story exists. Observation records the proposed match without
-suppressing it. Edits, forwards, examples, likely corrections and open-weight
-announcements retain ordinary checks. The detector is a heuristic.
-Previously accepted items remain eligible.
 
 Set `TELEGRAM_API_ID` and `TELEGRAM_API_HASH` in the environment. Place an
 existing signed-in user session at `.local/telegram.session` with permissions
@@ -392,9 +382,8 @@ After three invalid comparison replies or timeouts on one revision, the
 publication continues to normal topic selection as a separate story.
 An edit to an existing story adds a version there. Endpoint outages do
 not exhaust this allowance. The review command shows
-`comparison_fallback` in the contribution field. A disputed repeat may
-also show `denial_conflict` or `location_conflict`. All three still require
-a valid topic before delivery.
+`comparison_fallback` in the contribution field. It still requires a valid
+topic before delivery.
 
 A first-revision candidate whose current 1,200-character excerpt is
 already the start of its own model input sends that text once. The longer

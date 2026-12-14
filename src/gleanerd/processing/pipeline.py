@@ -8,7 +8,6 @@ from gleanerd.config import STORY_EXCERPT_LIMIT, Config, source_processing
 from gleanerd.metrics import count, detail, measure, observing_cycle, queue_details
 from gleanerd.model import (
     ModelClient,
-    ModelDecision,
     ModelError,
     ModelInputError,
     ModelResponseError,
@@ -24,14 +23,12 @@ from gleanerd.processing.comparison import (
     compare_publication,
     model_source,
 )
-from gleanerd.processing.criteria import erid_match, evaluate_criteria
+from gleanerd.processing.criteria import evaluate_criteria
 from gleanerd.processing.diagnostics import observing_grouping, record_grouping
 from gleanerd.processing.repeats import (
     comparison_key,
     group_exact_copies,
     labeled_announcement,
-    repeat_conflict,
-    same_numbered_place,
 )
 from gleanerd.storage import (
     CriterionEvaluation,
@@ -51,7 +48,6 @@ from gleanerd.storage import (
     recent_story_roots,
     record_comparison_failure,
     save_processing_result,
-    shown_story_updates,
     story_for_publication,
     suppress_ignored_publications,
 )
@@ -319,34 +315,12 @@ def _process_publication(
             member.revision == 1 and not member.publication.forward_reference
             for member in group
         )
-        marked = safe and all(erid_match(config, member) for member in group)
-        weak = False
-        if (
-            safe
-            and not marked
-            and candidates
-            and len(group) == 1
-            and len(permitted) == len(candidates)
-            and comparing
-            and not config.comparison.adaptive_candidates
-        ):
-            # Recheck the entire pool, including candidates outside the first page.
-            weak = not find_candidates(
-                db,
-                item.publication,
-                now=now,
-                settings=replace(config.comparison, adaptive_candidates=True),
-            )
-        kind = "weak" if weak else "protected" if candidates or not safe else "empty"
-        if marked:
-            kind = "erid"
-        detail(
-            "early_criteria", **{f"ignore_{kind}": 1}, safe_comparison_skips=int(weak)
-        )
+        kind = "protected" if candidates or not safe else "empty"
+        detail("early_criteria", **{f"ignore_{kind}": 1})
         if (
             config.criteria_mode == "apply"
             and safe
-            and (marked or not candidates or weak)
+            and not candidates
             and suppress_ignored_publications(db, group)
         ):
             count("early_criteria", suppressed=len(group))
@@ -369,30 +343,6 @@ def _process_publication(
                 decision = compare_publication(
                     db, config, client, item, now=now, candidates=permitted
                 )
-                if (
-                    decision.label == "repeat"
-                    and len(permitted) > 1
-                    and decision.story_id != permitted[0].story.id
-                ):
-                    chosen = next(
-                        candidate
-                        for candidate in permitted[1:]
-                        if candidate.story.id == decision.story_id
-                    )
-                    detail("grouping", lower_rank_confirmations=1)
-                    record_grouping(
-                        "lower_rank_confirmation",
-                        publication_id=item.id,
-                        story_id=chosen.story.id,
-                    )
-                    confirmation = compare_publication(
-                        db, config, client, item, now=now, candidates=[chosen]
-                    )
-                    if confirmation.story_id == chosen.story.id:
-                        decision = confirmation
-                    else:
-                        detail("grouping", lower_rank_rejections=1)
-                        decision = ModelDecision("uncertain", None, (item.id,))
         except ModelError as error:
             record_grouping(
                 "model_error", publication_id=item.id, error=type(error).__name__
@@ -430,29 +380,6 @@ def _process_publication(
                 supporting = match.supporting_publication
                 if prior_support is not None and prior_support.id == supporting.id:
                     supporting = prior_support
-                if contribution == "repeat":
-                    conflict = repeat_conflict(
-                        item.publication.text,
-                        match.supporting_publication.publication.text,
-                    )
-                    if (
-                        conflict == "additional_quantity"
-                        and prior_story is None
-                        and item.revision == 1
-                        and not item.publication.forward_reference
-                        and match.unique_notice
-                        and match.story.update_number == 1
-                        and same_numbered_place(
-                            item.publication.text, supporting.publication.text
-                        )
-                        and (shown := shown_story_updates(db, match.story.id, limit=1))
-                        and shown[0].publication_id == supporting.id
-                    ):
-                        contribution = "update"
-                        detail("grouping", linked_expansions=1)
-                    elif conflict:
-                        contribution = conflict
-                        existing_story = prior_story
     elif candidates and contribution == "original":
         contribution = "uncertain"
     if not comparing:
@@ -497,15 +424,8 @@ def _process_publication(
             story_id=story.id,
             contribution=contribution,
         )
-        if contribution in {
-            "comparison_fallback",
-            "denial_conflict",
-            "location_conflict",
-            "product_conflict",
-            "additional_quantity",
-            "series_conflict",
-        }:
-            detail("grouping", **{contribution: 1})
+        if contribution == "comparison_fallback":
+            detail("grouping", comparison_fallback=1)
         if (
             config.criteria_mode == "apply"
             and criterion_decision == "highlight"

@@ -94,7 +94,6 @@ class Config:
     keep_uncertain_sources: frozenset[str] = frozenset()
     criteria: dict[str, str] = field(default_factory=dict)
     criteria_mode: Literal["off", "observe", "apply"] = "off"
-    erid_criterion: str | None = None
     criterion_overrides: dict[str, dict[str, CriterionBinding]] = field(
         default_factory=dict
     )
@@ -113,6 +112,7 @@ _REMOVED_PROCESSING = (
     "direct_excerpts",
     "direct_excerpt_max_chars",
     "indexed_excerpts",
+    "erid_criterion",
 )
 _REMOVED_TELEGRAM = ("group_articles", "transport")
 
@@ -222,9 +222,6 @@ def load_config(path: Path) -> Config:
         raise ConfigError("Processing lookback and candidate limit must be integers.")
 
     criteria = _criteria(data)
-    erid = processing.get("erid_criterion")
-    if erid is not None and (not isinstance(erid, str) or erid not in criteria):
-        raise ConfigError("processing.erid_criterion must name a configured criterion.")
     sources = _table(data, "sources")
     overrides = {
         source: bindings
@@ -255,7 +252,6 @@ def load_config(path: Path) -> Config:
         telegram_folders=_telegram_folders(data, criteria),
         criteria=criteria,
         criteria_mode=mode,
-        erid_criterion=erid,
         announcement_mode=announcement_mode,
         announcement_max_chars=announcement_max_chars,
         criterion_overrides=overrides,
