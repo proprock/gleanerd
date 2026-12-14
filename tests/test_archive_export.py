@@ -30,7 +30,6 @@ _CONFIG = Config(
     criteria_mode="apply",
     criteria={"spotlight": "Discovery."},
     source_criteria={"featured": {"spotlight": "highlight"}},
-    direct_excerpts=True,
 )
 _ORIGINAL = Publication(
     "news", "1", "Telescope XR-457 found 12 stars.", _NOW, "https://example.org/1"

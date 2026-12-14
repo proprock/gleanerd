@@ -291,7 +291,6 @@ def test_replay_measures_alias_recovery_without_repeating_preview(tmp_path):
         sources={"synthetic": {"processing": "local"}},
         topics={"tech": {"terms": ["station"]}},
         destinations={"tech": -1001234567890},
-        direct_excerpts=True,
     )
     model = Client(ModelSettings("http://127.0.0.1:8080/v1", "fixture"))
     report = script["_replay"](

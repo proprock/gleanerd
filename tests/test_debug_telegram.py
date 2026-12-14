@@ -46,23 +46,23 @@ def test_telegram_debug_rejects_non_boolean(tmp_path):
         load_config(config)
 
 
-def test_debug_renders_each_version_separately_with_numbered_links_and_trailing_id():
+def test_debug_adds_numbered_links_and_trailing_id_per_version():
     entries = [_entry("story1"), _entry("story2")]
-    normal = render_topic_parts(entries, {"news": -100123}, group_articles=True)
+    normal = render_topic_parts(entries, {"news": -100123})
     parts = render_topic_parts(
         entries,
         {"news": -100123},
-        group_articles=True,
         debug=True,
     )
 
-    assert [parts[0], parts[2]] == normal
+    assert parts[:1] == normal
     assert parts[1].html == (
         '<a href="https://example.org/1?x=3&amp;y=4">1. wire</a> · ?\n'
         '<a href="https://example.org/2">2. wire-2 (copy)</a> · ?\n\n'
         "ID: story1 / v2"
     )
-    assert parts[3].html.endswith("ID: story2 / v2")
+    assert parts[2].html.endswith("ID: story2 / v2")
+    assert len(parts) == 3
 
 
 def test_debug_uses_compact_links_when_needed_without_losing_links():

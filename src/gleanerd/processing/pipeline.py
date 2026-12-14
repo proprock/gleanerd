@@ -1,4 +1,3 @@
-from collections import Counter
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from sqlite3 import Connection
@@ -29,7 +28,6 @@ from gleanerd.processing.criteria import erid_match, evaluate_criteria
 from gleanerd.processing.diagnostics import observing_grouping, record_grouping
 from gleanerd.processing.repeats import (
     comparison_key,
-    distinct_numbered_subjects,
     group_exact_copies,
     labeled_announcement,
     repeat_conflict,
@@ -216,7 +214,7 @@ def _process_publication(
     contribution = "original"
     settings = config.comparison
     limit = settings.candidate_limit
-    if (observing_cycle() or settings.skip_disjoint_comparisons) and limit < 5:
+    if observing_cycle() and limit < 5:
         settings = replace(settings, candidate_limit=5)
     with measure("candidate_retrieval"):
         ranked = find_candidates(db, item.publication, now=now, settings=settings)
@@ -353,17 +351,6 @@ def _process_publication(
         ):
             count("early_criteria", suppressed=len(group))
             return "suppressed"
-    if (
-        comparing
-        and settings.skip_disjoint_comparisons
-        and prior_story is None
-        and len(permitted) == len(candidates)
-        and all(m.revision == 1 and not m.publication.forward_reference for m in group)
-        and (conflict := _disjoint_reason(item, permitted, ranked))
-    ):
-        comparing = False
-        contribution = conflict
-        detail("grouping", disjoint_comparisons_skipped=1)
     fast_match = None
     if comparing:
         with measure("evidenced_repeat"):
@@ -494,7 +481,7 @@ def _process_publication(
             contribution,
             item.publication.source_id,
         )
-        announcement = prepare_announcement(config, client, update, item)
+        announcement = prepare_announcement(config, client, update)
     if save_processing_result(
         db,
         item,
@@ -534,38 +521,6 @@ def _process_publication(
             count("model_comparison", repeats_with_changed_text=1)
         return story
     return None
-
-
-def _disjoint_reason(
-    item: PendingPublication,
-    candidates: list[StoryCandidate],
-    ranked: list[StoryCandidate],
-) -> str | None:
-    """Skip a whole request only if every candidate conflicts for the same reason."""
-    links = Counter(url for c in ranked for url in c.evidence.links)
-    reason = None
-    for candidate in candidates:
-        evidence = candidate.evidence
-        support = candidate.supporting_publication
-        other = support.publication
-        if (
-            candidate.story.update_number != 1
-            or support.revision != 1
-            or other.forward_reference
-            or evidence.identifiers
-            or evidence.dates
-            or any(
-                links[url] < 3
-                or url in (item.publication.original_url, other.original_url)
-                for url in evidence.links
-            )
-        ):
-            return None
-        conflict = distinct_numbered_subjects(item.publication.text, other.text)
-        if not conflict or (reason and reason != conflict):
-            return None
-        reason = conflict
-    return reason
 
 
 def _evidenced_repeat(

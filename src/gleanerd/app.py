@@ -271,7 +271,6 @@ def _pending_parts(
     parts = render_topic_parts(
         entries,
         config.destinations,
-        group_articles=config.group_articles,
         album_versions=frozenset(media),
         caption_media=config.telegram_transport == "mtproto",
         code_blocks=code_blocks,
@@ -453,7 +452,6 @@ def export_test_digest(
             parts = render_topic_parts(
                 entries,
                 config.destinations,
-                group_articles=config.group_articles,
                 album_versions=frozenset(media),
                 caption_media=config.telegram_transport == "mtproto",
                 code_blocks=code_blocks,

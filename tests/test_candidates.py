@@ -384,18 +384,3 @@ def test_explicit_origin_then_matching_notice_outrank_footer(tmp_path):
             db, incoming, now=_NOW, settings=ComparisonSettings(candidate_limit=2)
         )
         assert [c.story.id for c in matches] == ["source-report", "notice"]
-
-
-def test_skip_disjoint_comparisons_requires_explicit_boolean(tmp_path):
-    import pytest
-
-    from gleanerd.config import ConfigError
-
-    path = tmp_path / "test.toml"
-    path.write_text("[processing]\n")
-    assert not load_config(path).comparison.skip_disjoint_comparisons
-    path.write_text("[processing]\nskip_disjoint_comparisons = true\n")
-    assert load_config(path).comparison.skip_disjoint_comparisons
-    path.write_text('[processing]\nskip_disjoint_comparisons = "true"\n')
-    with pytest.raises(ConfigError, match="skip_disjoint_comparisons"):
-        load_config(path)

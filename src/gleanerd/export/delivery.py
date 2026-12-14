@@ -153,11 +153,7 @@ def edition_deliveries(db: Connection, key: str) -> list[Delivery]:
 
 
 def _routes_match(row: Row, routes: Mapping[str, Destination]) -> bool:
-    # Commas are excluded from configured topic keys. Old rows hold one key.
-    return bool(row["topic"]) and all(
-        str(routes.get(topic)) == row["destination"]
-        for topic in row["topic"].split(",")
-    )
+    return bool(row["topic"]) and str(routes.get(row["topic"])) == row["destination"]
 
 
 def preview_pending_deliveries(

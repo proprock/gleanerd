@@ -374,8 +374,7 @@ Comparison reports `failed_candidates_N` and `invalid_story`,
 validation distinguishes shape, topic, tags, relevance and reason.
 Selection queue causes are retry, unselected and version.
 Unselected includes explicit invalidations after a late highlight.
-`direct_excerpts` counts direct
-rendering. Criteria groups record `ignore_empty`, `ignore_weak` or
+Criteria groups record `ignore_empty`, `ignore_weak` or
 `ignore_protected`. Only actual suppressions count as suppressed.
 
 ### Comparison recovery in schema 14

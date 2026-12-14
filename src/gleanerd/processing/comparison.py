@@ -71,10 +71,8 @@ def compare_publication(
         ]
         shown[key] = [entry for entry in history if client.allows(entry.permission)]
         # Only a first revision can safely supply the longer current text.
-        # Budget allocation may omit part of a prefix, so keep its separate slot.
         if (
             (excerpt := current.get(key)) is not None
-            and not client.settings.bounded_comparison
             and candidate.supporting_publication.revision == 1
             and excerpt.id == source.id
             and len(excerpt.text) == STORY_EXCERPT_LIMIT

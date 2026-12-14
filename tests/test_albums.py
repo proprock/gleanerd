@@ -25,7 +25,6 @@ CONFIG = Config(
     sources={"news": {}},
     topics={"space": {"terms": ["telescope"]}},
     destinations={"space": -1001234567890},
-    direct_excerpts=True,
 )
 
 
@@ -164,7 +163,7 @@ def test_protected_album_only_exports_text_and_link(tmp_path):
     seed(tmp_path / "gleanerd.sqlite3", protected=True)
     sender = Sender()
     export_digest(
-        replace(CONFIG, group_articles=True),
+        CONFIG,
         data_dir=tmp_path,
         clock=lambda: NOW,
         sender=sender,

@@ -532,11 +532,6 @@ def main() -> None:
         default=0,
         help="Simulate up to two later cycles for pending comparisons.",
     )
-    parser.add_argument(
-        "--skip-disjoint-comparisons",
-        action="store_true",
-        help="Test the numbered-subject comparison bypass.",
-    )
     samples = parser.add_mutually_exclusive_group()
     samples.add_argument(
         "--sample",
@@ -573,16 +568,9 @@ def main() -> None:
     args = parser.parse_args()
     if args.criteria_mode != "off" and args.mode != "pipeline":
         parser.error("Criteria evaluation requires --mode pipeline.")
-    if (
-        args.retry_rounds or args.skip_disjoint_comparisons
-    ) and args.mode != "pipeline":
+    if args.retry_rounds and args.mode != "pipeline":
         parser.error("Comparison experiments require --mode pipeline.")
     settings = load_config(args.config)
-    if args.skip_disjoint_comparisons:
-        settings = replace(
-            settings,
-            comparison=replace(settings.comparison, skip_disjoint_comparisons=True),
-        )
     fixture = _load_fixture("baseline" if args.dense else args.sample or "all")
     history = []
     if args.dense:
@@ -643,13 +631,10 @@ def main() -> None:
         "lookback_hours": config.comparison.lookback_hours,
         "candidate_limit": config.comparison.candidate_limit,
         "adaptive_candidates": config.comparison.adaptive_candidates,
-        "skip_disjoint_comparisons": config.comparison.skip_disjoint_comparisons,
         "retry_rounds": args.retry_rounds,
         "timeout_seconds": model.settings.timeout,
         "criteria_mode": config.criteria_mode,
-        "direct_excerpts": config.direct_excerpts,
-        "direct_excerpt_max_chars": config.direct_excerpt_max_chars,
-        "indexed_excerpts": config.indexed_excerpts,
+        "announcement_mode": config.announcement_mode,
         "input_order": [case.id for case in cases],
         "stream_expectations": expected_stream,
     }

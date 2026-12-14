@@ -164,8 +164,7 @@ announcement_max_chars = 256
 
 The character limit accepts integers from 1 to 1200 and includes any
 truncation ellipsis. Both model modes fall back to the first paragraph
-when the model cannot produce a usable result. Set `announcement_mode`
-explicitly to override older excerpt settings in an existing configuration.
+when the model cannot produce a usable result.
 
 Telegram links display the channel title saved by the listener. Restart the
 listener after upgrading to collect titles for existing enabled channels.
@@ -277,11 +276,6 @@ For incremental delivery, set `mode = "stream"` in `[export.telegram]`
 and remove `[export.schedule]`. This enables sending during every regular
 cycle, including pending eligible versions on the first run. Preview first.
 The default `scheduled` mode sends automatically only with a schedule.
-
-Optional `group_articles = true` in the same section groups articles
-within each destination in either mode. A shared pair of capitalized words
-such as “Unreal Engine” can form a list. Every article keeps its description
-and links. Other articles are sent individually. The default is false.
 
 For scheduled export, add this section to the local configuration. The
 default interval is one hour:
@@ -436,15 +430,8 @@ a valid topic before delivery.
 
 A first-revision candidate whose current 1,200-character excerpt is
 already the start of its own model input sends that text once. The longer
-input retains its original limit. The bounded comparison mode, revisions
-and other sources retain their separate evidence.
-
-For an isolated synthetic comparison experiment run
-`uv run --locked python scripts/evaluate-pilot.py --mode pipeline --dense held-out --skip-disjoint-comparisons --retry-rounds 2 --output .local/disjoint.json`.
-This requires a local model. Use a fresh output filename. The flag skips
-the entire comparison for conflicting numbered subjects and keeps the
-incoming article separate. A real update could lose its association with
-the original. Leave `processing.skip_disjoint_comparisons` off in the pilot.
+input retains its original limit. Revisions and other sources retain their
+separate evidence.
 
 To try the narrower shortlist, set `adaptive_candidates = true` under
 `[processing]`. Omit it or set it to false to restore the previous ranking.

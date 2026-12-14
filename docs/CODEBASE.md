@@ -191,45 +191,11 @@ Changing announcement settings affects subsequent processing, not existing
 versions. Old versions without a stored announcement use a fixed lead fallback
 without calling a model or modifying their records.
 
-Older settings remain available for existing configurations without the
-new announcement settings. `processing.direct_excerpts` bypasses generation
-for an entire unchanged source of at most 280 characters ending in sentence punctuation without
-a raw URL. An explicit `processing.direct_excerpt_max_chars` (0–1200)
-overrides that flag. Zero disables direct copying. A positive limit applies
-to the complete matching source after URL removal and whitespace folding,
-even without terminal punctuation. Truncated source prefixes do not qualify.
-Attribution and delivery eligibility use the usual path.
-
-The sentence-range mode, also enabled by legacy `processing.indexed_excerpts`,
-splits the stored excerpt at whitespace
-after sentence punctuation and excludes an incomplete tail. It keeps
-lowercase Russian or English continuations after periods and city names
-following `в г.` with their preceding text. This heuristic may join a
-lowercase sentence to its predecessor. If a sentence
-fits the sentence selection budget, the model is asked for a representative
-sentence or range. For a single sentence with a pronoun or demonstrative
-reference, the adapter may include up to two contiguous preceding sentences
-within that budget. Explicit correction and denial cues inhibit expansion.
-The adapter verifies the publication ID and range, then quotes the original
-sentences. See
-`tests/test_indexed_excerpts.py` and `scripts/evaluate-excerpts.py`.
-
 The local feedback commands read story IDs and store one judgment per story
 in the application database. Agreement on a phrase across at least two
 stories can suggest a profile edit. Grouping judgments and conflicting votes
 do not produce filter rules. Suggestions read the current TOML and leave
 applying the edit to the reader.
-
-Digest entries use a bounded description of the corresponding material
-update. The renderer resolves links from stored publication IDs. For
-corrections, the correction's text and link come
-first, while earlier coverage remains available through its stored links.
-For an unedited correction whose stored prefix still matches, the renderer
-can quote the closing correction directly when an explicit correction cue
-occurs beyond the prefix. The complete closing passage must fit 280
-characters, end in sentence punctuation and contain no raw URL. Other
-inputs keep the ordinary excerpt path. The digest metric
-`late_corrections` counts these local extracts.
 
 A failed comparison or semantic selection yields its turn to unattempted
 work in the next bounded batch. A Telegram forward can match the canonical
@@ -376,14 +342,6 @@ representative Telegram post URLs for the requested topic and preserves
 their order. An explicit-source MTProto run can also show a source code
 block separately from the announcement in the same article message.
 
-Optional article grouping runs after routing. A group shares one adjacent
-pair of capitalized words of at least three characters each. This heuristic
-can miss translations or join articles sharing generic title words. It
-only changes presentation. Telegram size limits still split lists. A part
-stores its distinct topic keys separated by commas (excluded by the key
-grammar). Preview and retry require every key to still route to the stored
-channel. Grouping is applied when preparing output.
-
 Each scheduled edition uses a UTC-aligned interval as its key, one hour by
 default. Schedule configuration is absent when automatic export is disabled. Preview
 and export share the formatter. Previews do not reserve versions or cache
@@ -519,17 +477,6 @@ When an unedited supporting publication and its current version have
 the same ID and the 1,200-character current excerpt exactly prefixes the
 submitted support, use the longer text in the current slot. The support
 retains its publication ID. The same shown excerpt was already deduplicated.
-Other history remains visible. This optimization is disabled when the
-evidence budget can create gaps. The model comparison metric
+Other history remains visible. The model comparison metric
 `shared_prefix_chars` counts omitted duplicate characters.
 
-The optional disjoint comparison check runs after authorization and criteria
-handling. It never suppresses input. Each top candidate must conflict on
-one numbered place of the same kind or one version of the same named
-product. Shared identifiers, dates, source links, rare links, known revision
-cues, forwards, edits, multi-version stories and texts over 600 characters
-keep the ordinary path. Link frequency uses at least five ranked slots
-when available. Three stories sharing a URL can establish a recurring
-footer. The shortlist sent to the model is never enlarged. Skips add to
-`grouping.details.disjoint_comparisons_skipped` and record the conflict
-as the contribution. The default is off.

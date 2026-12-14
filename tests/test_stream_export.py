@@ -117,12 +117,9 @@ def test_stream_routes_two_batches_once_across_retry_and_empty_cycle(tmp_path):
         ] == [channel]
 
 
-@pytest.mark.parametrize(
-    "setting", ["", "group_articles = false", "group_articles = true"]
-)
-def test_grouping_preserves_articles_and_retry(tmp_path, setting):
+def test_stream_export_routes_each_article_once_after_retry(tmp_path):
     path = tmp_path / "config.toml"
-    path.write_text(f"""
+    path.write_text("""
         [topics.tech]
         terms = ["engine"]
         [topics.games]
@@ -130,7 +127,6 @@ def test_grouping_preserves_articles_and_retry(tmp_path, setting):
         priority = 10
         [export.telegram]
         mode = "stream"
-        {setting}
         [export.telegram.channels]
         tech = -1001234567890
         games = -1001234567891
@@ -185,22 +181,4 @@ def test_grouping_preserves_articles_and_retry(tmp_path, setting):
             sum(html.count(f"https://news.example.org/{index}") for _, html in sent)
             == 1
         )
-    groups = [html for _, html in sent if "• " in html]
-    if setting.endswith("true"):
-        (pair,) = groups
-        assert (
-            pair.count("• ") == 2
-            and texts[0] in pair
-            and texts[2] in pair
-            and texts[1] not in pair
-        )
-    else:
-        assert not groups
-        assert len(sent) == 2
-
-
-def test_invalid_group_articles_is_rejected(tmp_path):
-    path = tmp_path / "config.toml"
-    path.write_text('[export.telegram]\ngroup_articles = "false"\n')
-    with pytest.raises(ConfigError):
-        load_config(path)
+    assert len(sent) == 2

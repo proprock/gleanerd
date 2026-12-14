@@ -88,31 +88,6 @@ def same_numbered_place(incoming: str, retained: str) -> bool:
     )
 
 
-def distinct_numbered_subjects(incoming: str, retained: str) -> str | None:
-    """Only unambiguous single-place or single-product announcements can bypass inference."""
-    for text in (incoming, retained):
-        if (
-            len(text) > 600
-            or _DENIAL.search(text)
-            or _REVISION_CUE.search(text)
-            or _ADDITIONAL.search(text)
-        ):
-            return None
-    left, right = _places(incoming), _places(retained)
-    new, old = _products(incoming), _products(retained)
-    if left or right:
-        if len(left) == len(right) == 1 and not (new or old):
-            ((kind, number),) = left
-            ((other_kind, other_number),) = right
-            if kind == other_kind and number != other_number:
-                return "location_conflict"
-    elif len(new) == 1 and new.keys() == old.keys():
-        key = next(iter(new))
-        if len(new[key]) == len(old[key]) == 1 and new[key] != old[key]:
-            return "product_conflict"
-    return None
-
-
 def repeat_conflict(incoming: str, retained: str) -> str | None:
     """Keep a disputed claim reviewable even if comparison labels it a repeat."""
     if bool(_DENIAL.search(incoming)) != bool(_DENIAL.search(retained)):
