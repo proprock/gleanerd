@@ -14,7 +14,7 @@ from gleanerd.publications import Publication
 
 # Bump when the schema changes. During development an older database is
 # recreated rather than migrated (see AGENTS.md).
-SCHEMA_VERSION = 23
+SCHEMA_VERSION = 24
 
 _TABLES = """
 CREATE TABLE IF NOT EXISTS sources (
