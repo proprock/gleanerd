@@ -22,7 +22,7 @@ from telethon.tl.types import (
     PeerChannel,
 )
 
-from gleanerd.config import Destination
+from gleanerd.config import Destination, TelegramHistory
 from gleanerd.publications import AlbumMember, Publication
 from gleanerd.storage import (
     Source,
@@ -49,7 +49,14 @@ class EntityClient(Protocol):
 
 class HistoryClient(Protocol):
     async def get_messages(
-        self, channel: Channel, /, *, limit: int, min_id: int, reverse: bool
+        self,
+        channel: Channel,
+        /,
+        *,
+        limit: int,
+        min_id: int,
+        reverse: bool,
+        offset_id: int = 0,
     ) -> object: ...
 
 
@@ -238,48 +245,130 @@ def register_updates(
     client.add_event_handler(receive, events.MessageEdited(chats=peers))
 
 
+async def _history_page(
+    client: HistoryClient,
+    source_id: str,
+    channel: Channel,
+    *,
+    limit: int,
+    min_id: int,
+    reverse: bool,
+    offset_id: int = 0,
+) -> Sequence[object]:
+    while True:
+        try:
+            page = await client.get_messages(
+                channel,
+                limit=limit,
+                min_id=min_id,
+                reverse=reverse,
+                offset_id=offset_id,
+            )
+        except FloodWaitError as error:
+            await sleep(error.seconds)
+            continue
+        if not isinstance(page, Sequence):
+            raise TelegramSourceError(
+                f"Telegram did not return a history page for '{source_id}'."
+            )
+        return page
+
+
+def _message_ids(page: Sequence[object]) -> list[int]:
+    return [
+        message.id
+        for message in page
+        if isinstance(message, (Message, MessageService, MessageEmpty))
+    ]
+
+
+async def _import_latest(
+    client: HistoryClient,
+    db: Connection,
+    source_id: str,
+    channel: Channel,
+    *,
+    page_size: int,
+    initial: int,
+) -> int:
+    """Save the first position, importing up to ``initial`` latest posts."""
+    collected: list[object] = []
+    remaining = max(initial, 1)
+    offset_id = 0
+    while remaining:
+        limit = min(page_size, remaining)
+        page = await _history_page(
+            client,
+            source_id,
+            channel,
+            limit=limit,
+            min_id=0,
+            reverse=False,
+            offset_id=offset_id,
+        )
+        collected.extend(page)
+        ids = _message_ids(page)
+        if len(page) < limit or not ids:
+            break
+        remaining -= len(page)
+        offset_id = min(ids)
+
+    retrieved_at = datetime.now(UTC)
+    publications = (
+        publication
+        for message in (collected if initial else ())
+        if isinstance(message, Message)
+        and (
+            publication := publication_from_message(
+                source_id, channel, message, retrieved_at
+            )
+        )
+        is not None
+    )
+    return store_history_page(
+        db,
+        source_id,
+        previous=None,
+        covered_through=max(_message_ids(collected), default=0),
+        publications=publications,
+    )
+
+
 async def reconcile_history(
     client: HistoryClient,
     db: Connection,
     source_id: str,
     channel: Channel,
     *,
-    page_size: int = 50,
+    page_size: int = TelegramHistory.page_size,
+    initial: int = TelegramHistory.initial,
 ) -> int:
+    """Store posts newer than the saved position, or start one."""
     if not 1 <= page_size <= 100:
         raise ValueError("Telegram history page size must be between 1 and 100.")
+    if initial < 0:
+        raise ValueError("Telegram initial history must be zero or more.")
 
     cursor = read_history_cursor(db, source_id)
+    if cursor is None:
+        return await _import_latest(
+            client, db, source_id, channel, page_size=page_size, initial=initial
+        )
+
     received = 0
     while True:
-        try:
-            page = await client.get_messages(
-                channel, limit=page_size, min_id=cursor or 0, reverse=cursor is not None
-            )
-        except FloodWaitError as error:
-            await sleep(error.seconds)
-            continue
-
-        if not isinstance(page, Sequence):
-            raise TelegramSourceError(
-                f"Telegram did not return a history page for '{source_id}'."
-            )
-        highest_id = max(
-            (
-                message.id
-                for message in page
-                if isinstance(message, (Message, MessageService, MessageEmpty))
-            ),
-            default=cursor or 0,
+        page = await _history_page(
+            client, source_id, channel, limit=page_size, min_id=cursor, reverse=True
         )
-        if cursor is not None and highest_id <= cursor:
+        highest_id = max(_message_ids(page), default=cursor)
+        if highest_id <= cursor:
             return received
         retrieved_at = datetime.now(UTC)
         publications = (
             publication
             for message in page
             if isinstance(message, Message)
-            and (cursor is None or message.id > cursor)
+            and message.id > cursor
             and (
                 publication := publication_from_message(
                     source_id, channel, message, retrieved_at
@@ -294,7 +383,7 @@ async def reconcile_history(
             covered_through=highest_id,
             publications=publications,
         )
-        if cursor is None or len(page) < page_size:
+        if len(page) < page_size:
             return received
         cursor = highest_id
 
@@ -307,6 +396,7 @@ async def watch_channel(
     outputs: AbstractSet[Destination],
     claimed_channels: set[int],
     retry_delay: timedelta,
+    history: TelegramHistory,
 ) -> None:
     channel = None
     while True:
@@ -349,7 +439,14 @@ async def watch_channel(
                     client, selected, lambda item: save_publication(db, item)
                 )
                 channel = resolved
-            await reconcile_history(client, db, source_id, channel)
+            await reconcile_history(
+                client,
+                db,
+                source_id,
+                channel,
+                page_size=history.page_size,
+                initial=history.initial,
+            )
         except FloodWaitError as error:
             record_fetch_failure(
                 db,

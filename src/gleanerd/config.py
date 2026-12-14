@@ -73,6 +73,31 @@ def _export_schedule(export: dict[str, object]) -> ExportSchedule | None:
 
 
 @dataclass(frozen=True)
+class TelegramHistory:
+    """How the listener reads a channel's history.
+
+    ``page_size`` posts are requested at a time. A channel without a saved
+    position imports its ``initial`` most recent posts; zero only saves the
+    position, so the channel starts with posts published after it.
+    """
+
+    page_size: int = 50
+    initial: int = 0
+
+
+def telegram_history_page_size(value: object, label: str) -> int:
+    if type(value) is not int or not 1 <= value <= 100:
+        raise ConfigError(f"{label} must be an integer from 1 to 100.")
+    return value
+
+
+def telegram_initial_history(value: object, label: str) -> int:
+    if type(value) is not int or value < 0:
+        raise ConfigError(f"{label} must be an integer of zero or more.")
+    return value
+
+
+@dataclass(frozen=True)
 class TelegramFolder:
     title: str
     processing: ProcessingPermission
@@ -91,6 +116,7 @@ class Config:
     comparison: ComparisonSettings = field(default_factory=ComparisonSettings)
     export_schedule: ExportSchedule | None = None
     telegram_folders: dict[str, TelegramFolder] = field(default_factory=dict)
+    telegram_history: TelegramHistory = field(default_factory=TelegramHistory)
     keep_uncertain_sources: frozenset[str] = frozenset()
     criteria: dict[str, str] = field(default_factory=dict)
     criteria_mode: Literal["off", "observe", "apply"] = "off"
@@ -250,6 +276,7 @@ def load_config(path: Path) -> Config:
         include_code=include_code,
         telegram_debug=telegram_debug,
         telegram_folders=_telegram_folders(data, criteria),
+        telegram_history=_telegram_history(data),
         criteria=criteria,
         criteria_mode=mode,
         announcement_mode=announcement_mode,
@@ -317,6 +344,20 @@ def resolve_source_criteria(
         if active:
             resolved[source] = active
     return resolved
+
+
+def _telegram_history(data: dict[str, object]) -> TelegramHistory:
+    telegram = _table(data, "telegram")
+    return TelegramHistory(
+        page_size=telegram_history_page_size(
+            telegram.get("history_page_size", TelegramHistory.page_size),
+            "telegram.history_page_size",
+        ),
+        initial=telegram_initial_history(
+            telegram.get("initial_history", TelegramHistory.initial),
+            "telegram.initial_history",
+        ),
+    )
 
 
 def _telegram_folders(

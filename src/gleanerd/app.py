@@ -17,6 +17,8 @@ from gleanerd.config import (
     Destination,
     load_config,
     rss_sources,
+    telegram_history_page_size,
+    telegram_initial_history,
     telegram_sources,
 )
 from gleanerd.decisions import print_decisions
@@ -681,6 +683,7 @@ async def listen_telegram(config: Config, *, data_dir: Path = Path(".local")) ->
                             outputs,
                             claimed_channels,
                             _RETRY_DELAY,
+                            config.telegram_history,
                         )
                     )
                     for source_id, reference in inputs.items()
@@ -706,6 +709,18 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--listen-telegram",
         action="store_true",
         help="Listen for Telegram posts and edits.",
+    )
+    parser.add_argument(
+        "--telegram-page-size",
+        type=int,
+        metavar="COUNT",
+        help="Read Telegram history COUNT posts at a time (1 to 100).",
+    )
+    parser.add_argument(
+        "--telegram-initial-history",
+        type=int,
+        metavar="COUNT",
+        help="Import COUNT latest posts of a channel without a saved position; 0 only saves it.",
     )
     mode.add_argument(
         "--status", action="store_true", help="Show source health and pending counts."
@@ -806,6 +821,20 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.error("--test-digest-file cannot be combined with other sample options.")
     if args.test_digest_source and args.test_digest_limit is not None:
         parser.error("--test-digest-source sets the sample size.")
+    history_options = (args.telegram_page_size, args.telegram_initial_history)
+    if not args.listen_telegram and history_options != (None, None):
+        parser.error(
+            "--telegram-page-size and --telegram-initial-history require --listen-telegram."
+        )
+    try:
+        if args.telegram_page_size is not None:
+            telegram_history_page_size(args.telegram_page_size, "--telegram-page-size")
+        if args.telegram_initial_history is not None:
+            telegram_initial_history(
+                args.telegram_initial_history, "--telegram-initial-history"
+            )
+    except ConfigError as error:
+        parser.error(str(error))
     if args.confirm_test_removed and not args.undo_test_digest:
         parser.error("--confirm-test-removed requires --undo-test-digest.")
     if args.decisions is None and (
@@ -877,6 +906,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             _print_status()
             return 0
         if args.listen_telegram:
+            history = config.telegram_history
+            if args.telegram_page_size is not None:
+                history = replace(history, page_size=args.telegram_page_size)
+            if args.telegram_initial_history is not None:
+                history = replace(history, initial=args.telegram_initial_history)
+            config = replace(config, telegram_history=history)
             asyncio.run(listen_telegram(config))
             return 0
         with observe_cycle():

@@ -17,6 +17,12 @@ processing = "local"
 # priority_open_weight_models = "The news concerns a language model with open weights."
 # commercial_promotion = "The publication is primarily a commercial promotion."
 
+# History reading by the Telegram listener. A channel without a saved
+# position imports initial_history latest posts; 0 only saves its position.
+# [telegram]
+# history_page_size = 50
+# initial_history = 0
+
 # Use the exact title of a Telegram folder in the signed-in user account.
 # [telegram.folders.news]
 # title = "News"

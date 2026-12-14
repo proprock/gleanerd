@@ -194,10 +194,10 @@ def test_cli_listener_registers_new_messages_and_edits(tmp_path, monkeypatch):
         def add_event_handler(self, handler, builder):
             handlers.append((handler, builder))
 
-        async def get_messages(self, channel, *, limit, min_id, reverse):
-            assert min_id == 0 and not reverse
+        async def get_messages(self, channel, *, limit, min_id, reverse, offset_id=0):
+            assert min_id == 0 and not reverse and offset_id == 0
             assert channel.id == 1234
-            assert limit == 50
+            assert limit == 1
             return []
 
         async def run_until_disconnected(self):
@@ -254,7 +254,9 @@ def test_recovery_reopens_between_pages_and_ignores_live_id_as_cursor(tmp_path):
         save_source(db, Source("other", "telegram", "9876", cursor="7"))
 
         class InterruptedClient:
-            async def get_messages(self, channel, *, limit, min_id, reverse):
+            async def get_messages(
+                self, channel, *, limit, min_id, reverse, offset_id=0
+            ):
                 assert channel is _CHANNEL
                 assert limit == 2 and reverse
                 if min_id == 10:
@@ -277,7 +279,9 @@ def test_recovery_reopens_between_pages_and_ignores_live_id_as_cursor(tmp_path):
         save_source(db, Source("news", "telegram", "1234"))
 
         class RecoveredClient:
-            async def get_messages(self, channel, *, limit, min_id, reverse):
+            async def get_messages(
+                self, channel, *, limit, min_id, reverse, offset_id=0
+            ):
                 assert limit == 2 and reverse
                 return [
                     _post(number) for number in range(min_id + 1, min(min_id + 3, 16))
@@ -301,27 +305,73 @@ def test_recovery_reopens_between_pages_and_ignores_live_id_as_cursor(tmp_path):
         ]
 
 
-def test_first_history_import_only_requests_latest_page(tmp_path):
+class _NewestFirstClient:
+    """Serves posts 1..newest newest first, as Telegram pages without a cursor."""
+
+    def __init__(self, newest):
+        self.newest = newest
+        self.requests = []
+
+    async def get_messages(self, channel, *, limit, min_id, reverse, offset_id=0):
+        assert channel is _CHANNEL and min_id == 0 and not reverse
+        self.requests.append((limit, offset_id))
+        top = (offset_id or self.newest + 1) - 1
+        return [_post(number) for number in range(top, max(top - limit, 0), -1)]
+
+
+def _first_import(tmp_path, client, **settings):
     from gleanerd.sources.telegram import reconcile_history
     from gleanerd.storage import read_history_cursor
 
-    class FixtureClient:
-        async def get_messages(self, channel, *, limit, min_id, reverse):
-            assert min_id == 0 and not reverse
-            assert channel is _CHANNEL
-            assert limit == 2
-            return [_post(20), _post(19)]
-
     with closing(open_database(tmp_path / "test.sqlite3")) as db:
         save_source(db, Source("news", "telegram", "1234"))
-        assert (
-            asyncio.run(
-                reconcile_history(FixtureClient(), db, "news", _CHANNEL, page_size=2)
-            )
-            == 2
+        received = asyncio.run(
+            reconcile_history(client, db, "news", _CHANNEL, **settings)
         )
-        assert read_history_cursor(db, "news") == 20
-        assert len(pending_publications(db, limit=10)) == 2
+        stored = sorted(
+            int(row.publication.native_id) for row in pending_publications(db, limit=50)
+        )
+        return received, read_history_cursor(db, "news"), stored
+
+
+def test_first_history_import_of_zero_only_saves_the_position(tmp_path):
+    client = _NewestFirstClient(20)
+
+    assert _first_import(tmp_path, client, page_size=5, initial=0) == (0, 20, [])
+    assert client.requests == [(1, 0)]
+
+
+def test_first_history_import_within_one_page_reads_latest_posts(tmp_path):
+    client = _NewestFirstClient(20)
+
+    assert _first_import(tmp_path, client, page_size=5, initial=3) == (
+        3,
+        20,
+        [18, 19, 20],
+    )
+    assert client.requests == [(3, 0)]
+
+
+def test_first_history_import_pages_back_until_the_initial_count(tmp_path):
+    client = _NewestFirstClient(20)
+
+    assert _first_import(tmp_path, client, page_size=5, initial=12) == (
+        12,
+        20,
+        list(range(9, 21)),
+    )
+    assert client.requests == [(5, 0), (5, 16), (2, 11)]
+
+
+def test_first_history_import_stops_at_the_start_of_the_channel(tmp_path):
+    client = _NewestFirstClient(7)
+
+    assert _first_import(tmp_path, client, page_size=5, initial=12) == (
+        7,
+        7,
+        list(range(1, 8)),
+    )
+    assert client.requests == [(5, 0), (5, 3)]
 
 
 def test_recovery_waits_before_retrying_same_page(tmp_path, monkeypatch):
@@ -333,7 +383,7 @@ def test_recovery_waits_before_retrying_same_page(tmp_path, monkeypatch):
         attempts.append(("wait", seconds))
 
     class FixtureClient:
-        async def get_messages(self, channel, *, limit, min_id, reverse):
+        async def get_messages(self, channel, *, limit, min_id, reverse, offset_id=0):
             attempts.append(("page", min_id))
             if len(attempts) == 1:
                 raise FloodWaitError(request=None, capture=17)
@@ -355,7 +405,7 @@ def test_history_does_not_replace_a_newer_live_edit(tmp_path):
     from gleanerd.sources.telegram import publication_from_message, reconcile_history
 
     class FixtureClient:
-        async def get_messages(self, channel, *, limit, min_id, reverse):
+        async def get_messages(self, channel, *, limit, min_id, reverse, offset_id=0):
             assert min_id == 0 and not reverse
             return [_post(11, "Earlier caption")]
 
@@ -367,7 +417,10 @@ def test_history_does_not_replace_a_newer_live_edit(tmp_path):
         save_publication(db, publication)
 
         assert (
-            asyncio.run(reconcile_history(FixtureClient(), db, "news", _CHANNEL)) == 0
+            asyncio.run(
+                reconcile_history(FixtureClient(), db, "news", _CHANNEL, initial=1)
+            )
+            == 0
         )
         (stored,) = pending_publications(db, limit=5)
         assert stored.publication.text == "Live edit"
@@ -380,7 +433,7 @@ def test_failed_history_page_leaves_saved_cursor_and_rows_unchanged(tmp_path):
     from gleanerd.storage import read_history_cursor
 
     class FixtureClient:
-        async def get_messages(self, channel, *, limit, min_id, reverse):
+        async def get_messages(self, channel, *, limit, min_id, reverse, offset_id=0):
             return [_post(11), _post(12)]
 
     with closing(open_database(tmp_path / "test.sqlite3")) as db:

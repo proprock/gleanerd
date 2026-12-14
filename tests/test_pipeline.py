@@ -1365,7 +1365,7 @@ class _Telegram:
     async def get_entity(self, reference):
         pytest.fail("The fixture channel is already resolved")
 
-    async def get_messages(self, channel, *, limit, min_id, reverse):
+    async def get_messages(self, channel, *, limit, min_id, reverse, offset_id=0):
         assert channel is _CHANNEL and reverse
         return [post for post in self.messages if post.id > min_id][:limit]
 
