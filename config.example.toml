@@ -4,6 +4,14 @@ url = "https://news.example.org/feed.xml"
 enabled = false
 processing = "local"
 
+# Feeds from a list file, one URL per line. The settings apply to every feed in it.
+# [rss.lists.it]
+# file = "gleanerd-rss-it.txt"
+# processing = "local"
+# keep_uncertain = true
+# highlight = ["priority_open_weight_models"]
+# ignore = ["commercial_promotion"]
+
 [sources.example_telegram]
 kind = "telegram"
 channel = "example_input"

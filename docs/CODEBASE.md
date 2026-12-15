@@ -28,7 +28,7 @@ model endpoint. Scheduled and operator-initiated runs use the same functions.
 | `export/bot.py` | Text-only Bot API client reserved for service messages |
 | `reactions.py` | Reader reactions on delivered posts |
 | `metrics.py` | Per-cycle counters and timings |
-| `config.py` | TOML configuration and validation |
+| `config.py` | TOML configuration and validation; expands `[rss.lists]` files into RSS sources |
 | `app.py` | CLI, cycle orchestration, preview, export and status |
 
 A new source adapter maps its platform IDs, links and cursor to `Publication`
