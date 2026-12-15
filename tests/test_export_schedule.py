@@ -35,12 +35,21 @@ def test_preview_does_not_consume_edition_and_export_includes_new_sources(
     config_file = tmp_path / "config.toml"
     config_file.write_text("""
         [sources.news]
+        folder = "news"
         processing = "local"
-        [topics.science]
+        [telegram.folders.news]
+        title = "News"
+        [sources.late]
+        kind = "rss"
+        url = "https://example.test/late"
+        enabled = false
+        processing = "disabled"
+        folder = "news"
+        [telegram.folders.news.topics.science]
         terms = ["telescope"]
         [processing]
         announcement_mode = "summary"
-        [topics.science.telegram]
+        [telegram.folders.news.topics.science.telegram]
         channel = -1001234567890
         [export.schedule]
         interval_hours = 1
@@ -157,8 +166,22 @@ def test_hourly_window_previews_a_ready_retry_from_a_prior_day(tmp_path):
 
     config_file = tmp_path / "config.toml"
     config_file.write_text("""
-        [topics.science]
-        [topics.science.telegram]
+        [telegram.folders.news]
+        title = "News"
+        [sources.news]
+        kind = "rss"
+        url = "https://example.test/news"
+        enabled = false
+        processing = "disabled"
+        folder = "news"
+        [sources.late]
+        kind = "rss"
+        url = "https://example.test/late"
+        enabled = false
+        processing = "disabled"
+        folder = "news"
+        [telegram.folders.news.topics.science]
+        [telegram.folders.news.topics.science.telegram]
         channel = -1001234567890
         [export.schedule]
         interval_hours = 1
@@ -204,8 +227,22 @@ def test_saved_part_is_not_sent_after_destination_changes(tmp_path):
 
     config_file = tmp_path / "config.toml"
     config_file.write_text("""
-        [topics.science]
-        [topics.science.telegram]
+        [telegram.folders.news]
+        title = "News"
+        [sources.news]
+        kind = "rss"
+        url = "https://example.test/news"
+        enabled = false
+        processing = "disabled"
+        folder = "news"
+        [sources.late]
+        kind = "rss"
+        url = "https://example.test/late"
+        enabled = false
+        processing = "disabled"
+        folder = "news"
+        [telegram.folders.news.topics.science]
+        [telegram.folders.news.topics.science.telegram]
         channel = -1001234567891
         [export.schedule]
         interval_hours = 1
@@ -235,10 +272,19 @@ NOW = datetime(2026, 12, 1, 12, 10, tzinfo=UTC)
 
 BASE_CONFIG = """
 [sources.news]
+folder = "news"
 processing = "local"
-[topics.science]
+[telegram.folders.news]
+title = "News"
+[sources.late]
+kind = "rss"
+url = "https://example.test/late"
+enabled = false
+processing = "disabled"
+folder = "news"
+[telegram.folders.news.topics.science]
 terms = ["telescope"]
-[topics.science.telegram]
+[telegram.folders.news.topics.science.telegram]
 channel = -1001234567890
 """
 
@@ -400,19 +446,33 @@ def test_stream_and_hourly_schedule_are_mutually_exclusive(tmp_path):
 def test_stream_routes_two_batches_once_across_retry_and_empty_cycle(tmp_path):
     path = tmp_path / "config.toml"
     path.write_text("""
-        [topics.science]
+        [telegram.folders.news]
+        title = "News"
+        [sources.news]
+        kind = "rss"
+        url = "https://example.test/news"
+        enabled = false
+        processing = "disabled"
+        folder = "news"
+        [sources.late]
+        kind = "rss"
+        url = "https://example.test/late"
+        enabled = false
+        processing = "disabled"
+        folder = "news"
+        [telegram.folders.news.topics.science]
         terms = ["telescope"]
-        [topics.travel]
+        [telegram.folders.news.topics.travel]
         terms = ["airline"]
-        [topics.sport]
+        [telegram.folders.news.topics.sport]
         terms = ["football"]
         [export.telegram]
         mode = "stream"
-        [topics.science.telegram]
+        [telegram.folders.news.topics.science.telegram]
         channel = -1001234567890
-        [topics.travel.telegram]
+        [telegram.folders.news.topics.travel.telegram]
         channel = -1001234567891
-        [topics.sport.telegram]
+        [telegram.folders.news.topics.sport.telegram]
         channel = -1001234567892
     """)
     config = load_config(path)
@@ -480,16 +540,30 @@ def test_stream_routes_two_batches_once_across_retry_and_empty_cycle(tmp_path):
 def test_stream_export_routes_each_article_once_after_retry(tmp_path):
     path = tmp_path / "config.toml"
     path.write_text("""
-        [topics.tech]
+        [telegram.folders.news]
+        title = "News"
+        [sources.news]
+        kind = "rss"
+        url = "https://example.test/news"
+        enabled = false
+        processing = "disabled"
+        folder = "news"
+        [sources.late]
+        kind = "rss"
+        url = "https://example.test/late"
+        enabled = false
+        processing = "disabled"
+        folder = "news"
+        [telegram.folders.news.topics.tech]
         terms = ["engine"]
-        [topics.games]
+        [telegram.folders.news.topics.games]
         terms = ["console"]
         priority = 10
         [export.telegram]
         mode = "stream"
-        [topics.tech.telegram]
+        [telegram.folders.news.topics.tech.telegram]
         channel = -1001234567890
-        [topics.games.telegram]
+        [telegram.folders.news.topics.games.telegram]
         channel = -1001234567891
     """)
     config = load_config(path)

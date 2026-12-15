@@ -112,11 +112,12 @@ def test_folder_discovery_keeps_cursors_and_filters_channels(tmp_path):
         title = "IT"
 
         [sources.explicit]
+        folder = "tech"
         kind = "telegram"
         channel = "explicit_channel"
 
-        [topics.tech]
-        [topics.tech.telegram]
+        [telegram.folders.tech.topics.tech]
+        [telegram.folders.tech.topics.tech.telegram]
         channel = "https://t.me/output_channel"
         """,
     )
@@ -361,3 +362,30 @@ def test_source_criterion_cannot_have_two_overrides(tmp_path):
             disable = ["known"]
             """,
         )
+
+
+def test_channel_in_two_folders_uses_the_first_folders_topics(tmp_path):
+    from gleanerd.config import source_folder
+    from gleanerd.sources.telegram_folders import (
+        apply_folder_sources,
+        save_folder_sources,
+    )
+
+    config = _config(
+        tmp_path,
+        """
+        [telegram.folders.it]
+        title = "IT"
+        processing = "external"
+        [telegram.folders.politics]
+        title = "Politics"
+        """,
+    )
+    save_folder_sources(
+        config,
+        tmp_path,
+        {"it": {"shared": -1000000001001}, "politics": {"shared": -1000000001001}},
+    )
+    merged = apply_folder_sources(config, tmp_path)
+    assert source_folder(merged, "shared") == "it"
+    assert source_processing(merged, "shared") == "local"

@@ -267,10 +267,18 @@ def test_mtproto_exact_test_sample_uses_original_media_and_code(
 ):
     path = tmp_path / "config.toml"
     path.write_text("""
-        [topics.tech]
+        [telegram.folders.news]
+        title = "News"
+        [sources.news]
+        kind = "rss"
+        url = "https://example.test/news"
+        enabled = false
+        processing = "disabled"
+        folder = "news"
+        [telegram.folders.news.topics.tech]
         terms = ["python"]
         [export.telegram]
-        [topics.tech.telegram]
+        [telegram.folders.news.topics.tech.telegram]
         channel = -1001234567890
     """)
     config = replace(load_config(path), telegram_debug=debug)
@@ -362,11 +370,19 @@ def test_normal_export_code_matches_preview_and_is_opt_in(tmp_path, monkeypatch)
 
     config_path = tmp_path / "config.toml"
     config_path.write_text("""
-        [topics.tech]
+        [telegram.folders.news]
+        title = "News"
+        [sources.news]
+        kind = "rss"
+        url = "https://example.test/news"
+        enabled = false
+        processing = "disabled"
+        folder = "news"
+        [telegram.folders.news.topics.tech]
         terms = ["python"]
         [export.telegram]
         include_code = true
-        [topics.tech.telegram]
+        [telegram.folders.news.topics.tech.telegram]
         channel = -1001234567890
     """)
     config = load_config(config_path)
@@ -429,10 +445,18 @@ def test_cli_exports_story_file_in_exact_order_with_debug_labels(tmp_path, monke
     monkeypatch.chdir(tmp_path)
     config = tmp_path / "config.toml"
     config.write_text("""
-        [topics.tech]
+        [telegram.folders.news]
+        title = "News"
+        [sources.news]
+        kind = "rss"
+        url = "https://example.test/news"
+        enabled = false
+        processing = "disabled"
+        folder = "news"
+        [telegram.folders.news.topics.tech]
         [export.telegram]
         debug = true
-        [topics.tech.telegram]
+        [telegram.folders.news.topics.tech.telegram]
         channel = -1001234567890
     """)
     local = tmp_path / ".local"
@@ -569,9 +593,17 @@ def test_test_export_sends_every_selected_story_in_its_own_message(
 ):
     path = tmp_path / "config.toml"
     path.write_text("""
-        [topics.tech]
+        [telegram.folders.news]
+        title = "News"
+        [sources.news]
+        kind = "rss"
+        url = "https://example.test/news"
+        enabled = false
+        processing = "disabled"
+        folder = "news"
+        [telegram.folders.news.topics.tech]
         terms = ["python"]
-        [topics.tech.telegram]
+        [telegram.folders.news.topics.tech.telegram]
         channel = -1001234567890
     """)
     config = load_config(path)

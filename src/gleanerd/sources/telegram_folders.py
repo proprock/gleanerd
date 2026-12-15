@@ -211,6 +211,8 @@ def apply_folder_sources(config: Config, data_dir: Path) -> Config:
                     "kind": "telegram",
                     "channel": channel,
                     "processing": folder.processing,
+                    # The first folder in configuration order chooses the topics.
+                    "folder": previous["folder"] if previous else key,
                 }
     return replace(
         config,

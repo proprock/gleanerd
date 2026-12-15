@@ -33,16 +33,20 @@ def cycle(tmp_path, monkeypatch, capsys):
     config = tmp_path / "config.toml"
     config.write_text("""
         [sources.news]
+        folder = "news"
         kind = "telegram"
         channel = "fixture_news"
         processing = "local"
         [sources.copies]
+        folder = "news"
         kind = "telegram"
         channel = "fixture_copies"
         processing = "local"
-        [topics.science]
+        [telegram.folders.news]
+        title = "News"
+        [telegram.folders.news.topics.science]
         terms = ["telescope"]
-        [topics.science.telegram]
+        [telegram.folders.news.topics.science.telegram]
         channel = -1001234567890
         [export.schedule]
         interval_hours = 1

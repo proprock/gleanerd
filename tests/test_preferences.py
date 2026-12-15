@@ -19,19 +19,26 @@ def test_profile_exception_and_topic_priority_apply_to_future_articles(tmp_path)
 
     profile_path = tmp_path / "profile.toml"
     rules = """
-        [topics.tech]
+        [sources.news]
+        kind = "rss"
+        url = "https://news.example.org/feed.xml"
+        processing = "disabled"
+        folder = "news"
+        [telegram.folders.news]
+        title = "News"
+        [telegram.folders.news.topics.tech]
         priority = 2
         terms = ["operating system", "pricing change"]
-        [topics.business]
+        [telegram.folders.news.topics.business]
         priority = 1
         terms = ["operating system", "pricing change"]
         [interests]
         include = ["operating system"]
         exclude = ["advertising"]
         exceptions = ["pricing change"]
-        [topics.tech.telegram]
+        [telegram.folders.news.topics.tech.telegram]
         channel = -1001234567890
-        [topics.business.telegram]
+        [telegram.folders.news.topics.business.telegram]
         channel = -1001234567891
     """
     profile_path.write_text(rules)
@@ -465,10 +472,10 @@ def test_one_enabled_topic_uses_boolean_on_first_attempt(tmp_path):
 @pytest.mark.parametrize(
     ("length", "media", "decision", "expected"),
     [
-        (41, True, None, "uncertain"),
-        (256, False, None, "uncertain"),
-        (260, False, None, "uncertain"),
-        (830, None, None, "uncertain"),
+        (41, True, None, "misc"),
+        (256, False, None, "misc"),
+        (260, False, None, "misc"),
+        (830, None, None, "misc"),
         (260, True, False, None),
         (400, True, True, "it"),
     ],
@@ -486,9 +493,10 @@ def test_folder_keeps_uncertain_topic_only_for_new_decisions(
     path = tmp_path / "folder.toml"
     path.write_text(
         '[telegram.folders.tech]\ntitle = "IT"\nkeep_uncertain = true\n'
-        '[topics.it]\nterms = ["telescope"]\n'
-        "[topics.uncertain.telegram]\nchannel = -1000000001003\n"
-        "[topics.it.telegram]\nchannel = -1000000001002\n"
+        '[telegram.folders.tech.topics.it]\nterms = ["telescope"]\n'
+        "[telegram.folders.tech.topics.it.telegram]\nchannel = -1000000001002\n"
+        "[telegram.folders.tech.topics.misc]\nuncertain = true\n"
+        "[telegram.folders.tech.topics.misc.telegram]\nchannel = -1000000001003\n"
     )
     base = load_config(path)
     save_folder_sources(base, tmp_path, {"tech": {"news": -1000000001001}})
@@ -595,7 +603,7 @@ def test_folder_keeps_only_the_uncertain_survivor_after_criteria(tmp_path):
     config = Config(
         sources={"news": {"processing": "local"}},
         keep_uncertain_sources=frozenset({"news"}),
-        topics={"tech": {"terms": ["software"]}, "uncertain": {}},
+        topics={"tech": {"terms": ["software"]}, "misc": {"uncertain": True}},
         criteria_mode="apply",
         criteria={"ad": "A sales pitch."},
         source_criteria={"news": {"ad": "ignore"}},
@@ -610,10 +618,10 @@ def test_folder_keeps_only_the_uncertain_survivor_after_criteria(tmp_path):
         assert select_stories(db, config, client=client, limit=3) == 1
         assert client.selections == 1
         (selection,) = story_selections(db)
-        assert selection.primary_topic == "uncertain"
+        assert selection.primary_topic == "misc"
 
 
-@pytest.mark.parametrize(("verdict", "expected"), [(None, "uncertain"), (False, None)])
+@pytest.mark.parametrize(("verdict", "expected"), [(None, "misc"), (False, None)])
 def test_folder_post_without_a_topic_among_several_goes_to_uncertain(
     tmp_path, verdict, expected
 ):
@@ -648,7 +656,7 @@ def test_folder_post_without_a_topic_among_several_goes_to_uncertain(
         topics={
             "tech": {"terms": ["software"]},
             "politics": {"terms": ["elections"]},
-            "uncertain": {"title": "Misc"},
+            "misc": {"title": "Misc", "uncertain": True},
         },
     )
     with closing(open_database(tmp_path / "folder.db")) as db:
@@ -686,4 +694,55 @@ def test_without_an_uncertain_topic_an_undecided_folder_post_is_rejected(tmp_pat
         save_publication(db, Publication("news", "1", "Вот это поворот!", _NOW))
         process_batch(db, config, client, now=_NOW, limit=1)
         assert select_stories(db, config, client=client, limit=1) == 1
+        assert story_selections(db)[0].primary_topic is None
+
+
+def test_each_story_is_routed_among_its_first_posts_folder_topics(tmp_path):
+    from gleanerd.config import Config
+    from gleanerd.preferences import select_stories
+    from gleanerd.storage import story_selections
+
+    config = Config(
+        sources={
+            "it_feed": {"processing": "disabled", "folder": "it"},
+            "pol_feed": {"processing": "disabled", "folder": "politics"},
+        },
+        topics={
+            "it_space": {"terms": ["telescope"]},
+            "pol_space": {"terms": ["telescope"]},
+        },
+        topic_folders={"it_space": "it", "pol_space": "politics"},
+    )
+    with closing(open_database(tmp_path / "folders.db")) as db:
+        for source, text in (
+            ("it_feed", "A new telescope sees far."),
+            ("pol_feed", "Parliament funds a telescope."),
+        ):
+            save_source(db, Source(source, "rss", f"https://{source}.test/"))
+            save_publication(db, Publication(source, "1", text, _NOW))
+        client = ModelClient(ModelSettings("http://127.0.0.1:8080/v1", "fixture"))
+        process_batch(db, config, client, now=_NOW, limit=2)
+        assert select_stories(db, config, client=None, limit=2) == 2
+        assert {s.primary_topic for s in story_selections(db)} == {
+            "it_space",
+            "pol_space",
+        }
+
+
+def test_source_without_topics_in_its_folder_is_rejected(tmp_path):
+    from gleanerd.config import Config
+    from gleanerd.preferences import select_stories
+    from gleanerd.storage import story_selections
+
+    config = Config(
+        sources={"pol_feed": {"processing": "disabled", "folder": "politics"}},
+        topics={"it_space": {"terms": ["telescope"]}},
+        topic_folders={"it_space": "it"},
+    )
+    with closing(open_database(tmp_path / "folders.db")) as db:
+        save_source(db, Source("pol_feed", "rss", "https://pol.test/"))
+        save_publication(db, Publication("pol_feed", "1", "A telescope.", _NOW))
+        client = ModelClient(ModelSettings("http://127.0.0.1:8080/v1", "fixture"))
+        process_batch(db, config, client, now=_NOW, limit=1)
+        assert select_stories(db, config, client=None, limit=1) == 1
         assert story_selections(db)[0].primary_topic is None

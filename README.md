@@ -53,6 +53,7 @@ configuration file's directory):
 ```toml
 [rss.lists.it]
 file = "gleanerd-rss-it.txt"
+folder = "tech"
 processing = "local"
 keep_uncertain = true
 highlight = ["priority_open_weight_models"]
@@ -60,7 +61,9 @@ ignore = ["commercial_promotion"]
 ```
 
 A list takes the same `processing`, `keep_uncertain`, `highlight` and `ignore`
-settings as a Telegram folder, and `enabled = false` skips it. A criterion that
+settings as a Telegram folder, and `enabled = false` skips it. `folder` names
+the input folder whose topics its feeds use; a `[sources]` entry sets it too.
+Once any topic is configured, every enabled source needs it. A criterion that
 is not bound is not applied. Each URL becomes an RSS source named from its address without
 the scheme, the words `data`, `index`, `rss` and `atom`, and the extension:
 `https://techcrunch.com/feed/` is `rss-techcrunch-com-feed`,
@@ -79,17 +82,34 @@ signed-in account:
 title = "IT"
 processing = "local"
 keep_uncertain = true
+
+[telegram.folders.tech.topics.opensource]
+title = "IT.OpenSource"
+terms = ["open source", "license"]
+[telegram.folders.tech.topics.opensource.telegram]
+channel = "https://t.me/c/1234567890/42"
+
+[telegram.folders.tech.topics.it_misc]
+title = "IT.misc"
+uncertain = true
+[telegram.folders.tech.topics.it_misc.telegram]
+channel = "https://t.me/c/1234567890/43"
 ```
 
 The listener resolves folders at startup; restart it after changing folder
 membership. Export destinations are never used as input. A channel in several
-folders is ingested once with the most restrictive processing permission.
-`keep_uncertain = true` sends items whose topic the model cannot decide to
-the reserved topic `uncertain` (`[topics.uncertain]` with a channel, no terms
-or priority); without that topic they are rejected. With several topics, a folder
-post for which the topic selection finds none gets a second, curated-folder
-check. An explicit rejection still rejects, and the option needs an empty
-`interests.include`.
+folders is ingested once with the most restrictive processing permission and
+uses the topics of the first of them in the configuration.
+
+Topics belong to an input folder. A story is routed among the topics of the
+folder of its first post; `[interests]` applies to every folder. Topic keys
+are unique across folders, and `title` names the topic, for example after its
+channel. `keep_uncertain = true` sends items whose topic the model cannot
+decide to the folder's topic marked `uncertain = true` (at most one, without
+terms or priority); without it they are rejected. With several topics, a
+folder post for which the topic selection finds none gets a second,
+curated-folder check. An explicit rejection still rejects, and the option
+needs an empty `interests.include`.
 
 ### Criteria
 
@@ -137,20 +157,11 @@ changes apply to new versions only.
 
 ### Telegram output
 
-Each enabled topic names its destination in `[topics.<key>.telegram]`: a
-numeric channel ID, a private `https://t.me/c/<channel>/<post>` link or a
-public `https://t.me/<username>` link. Invite links are rejected. Several
-topics may share one channel; an export then covers them in one summary. An
-optional `title` names the topic for people.
-
-```toml
-[topics.tech]
-title = "IT"
-terms = ["software", "hardware"]
-
-[topics.tech.telegram]
-channel = "https://t.me/c/1234567890/42"
-```
+Each enabled topic names its destination in
+`[telegram.folders.<folder>.topics.<key>.telegram]` (see above): a numeric
+channel ID, a private `https://t.me/c/<channel>/<post>` link or a public
+`https://t.me/<username>` link. Invite links are rejected. Several topics may
+share one channel; an export then covers them in one summary.
 
 News is published as the Telegram reader account through MTProto, using an
 owner-only temporary copy of its session. The account needs permission to post

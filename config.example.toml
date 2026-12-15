@@ -1,12 +1,16 @@
+# Every source belongs to an input folder whose topics it uses: a channel of
+# a Telegram folder joins it, other sources name it with folder.
 [sources.example_rss]
 kind = "rss"
 url = "https://news.example.org/feed.xml"
 enabled = false
 processing = "local"
+folder = "news"
 
 # Feeds from a list file, one URL per line. The settings apply to every feed in it.
 # [rss.lists.it]
 # file = "gleanerd-rss-it.txt"
+# folder = "news"
 # processing = "local"
 # keep_uncertain = true
 # highlight = ["priority_open_weight_models"]
@@ -17,6 +21,7 @@ kind = "telegram"
 channel = "example_input"
 enabled = false
 processing = "local"
+folder = "news"
 # Remove an inherited binding for this channel.
 # disable = ["commercial_promotion"]
 
@@ -35,39 +40,43 @@ processing = "local"
 # initial_history_hours = 24
 # initial_history = 0
 
-# Use the exact title of a Telegram folder in the signed-in user account.
-# [telegram.folders.news]
-# title = "News"
-# processing = "local"
-# Send posts of an undecided topic to topics.uncertain (needs no interests.include).
+# An input folder: use the exact title of a Telegram folder in the signed-in
+# user account. A post is routed among the topics of its story's first post's
+# folder; a channel in several folders uses the first one listed here.
+[telegram.folders.news]
+title = "News"
+processing = "local"
+# Send posts of an undecided topic to this folder's uncertain topic (needs no
+# interests.include).
 # keep_uncertain = true
 # highlight = ["priority_open_weight_models"]
 # ignore = ["commercial_promotion"]
 
-# Each enabled topic names its Telegram channel. Several topics may share one.
-[topics.technology]
-title = "Technology"
-enabled = true
+# Each enabled topic names its Telegram channel; topic keys are unique across
+# folders, and several topics may share a channel.
+[telegram.folders.news.topics.technology]
+title = "News.Technology"
 priority = 2
 terms = ["operating system", "pricing change", "software"]
 
-[topics.technology.telegram]
+[telegram.folders.news.topics.technology.telegram]
 channel = "https://t.me/c/1234567890/42"
 
-[topics.science]
-title = "Science"
-enabled = true
+[telegram.folders.news.topics.science]
+title = "News.Science"
 priority = 1
 terms = ["astronomy", "telescope"]
 
-[topics.science.telegram]
+[telegram.folders.news.topics.science.telegram]
 channel = "https://t.me/example_science"
 
-# Folder and list posts with keep_uncertain whose topic the model cannot
-# decide; an explicit rejection still drops them. Takes no terms or priority.
-# [topics.uncertain]
-# title = "Miscellaneous"
-# [topics.uncertain.telegram]
+# Folder posts with keep_uncertain whose topic the model cannot decide; an
+# explicit rejection still drops them. At most one per folder, without terms
+# or priority.
+# [telegram.folders.news.topics.news_misc]
+# title = "News.misc"
+# uncertain = true
+# [telegram.folders.news.topics.news_misc.telegram]
 # channel = "https://t.me/c/1234567890/43"
 
 [interests]

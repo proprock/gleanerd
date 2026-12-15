@@ -35,8 +35,8 @@ def test_configuration_resolves_channel_destinations(tmp_path, destination, expe
 
     path = tmp_path / "config.toml"
     path.write_text(
-        f"[topics.science]\nenabled = true\n"
-        f"[topics.science.telegram]\nchannel = {destination}\n"
+        f'[telegram.folders.news]\ntitle = "News"\n[telegram.folders.news.topics.science]\nenabled = true\n'
+        f"[telegram.folders.news.topics.science.telegram]\nchannel = {destination}\n"
     )
 
     assert load_config(path).destinations == {"science": expected}
@@ -57,7 +57,7 @@ def test_cli_rejects_invalid_channel_without_exposing_link(
 
     path = tmp_path / "config.toml"
     path.write_text(
-        f"[topics.science]\n[topics.science.telegram]\nchannel = {destination}\n"
+        f'[telegram.folders.news]\ntitle = "News"\n[telegram.folders.news.topics.science]\n[telegram.folders.news.topics.science.telegram]\nchannel = {destination}\n'
     )
 
     with pytest.raises(SystemExit) as exc_info:
@@ -73,9 +73,13 @@ def test_enabled_topic_requires_a_destination(tmp_path):
     from gleanerd.config import ConfigError, load_config
 
     path = tmp_path / "config.toml"
-    path.write_text("[topics.science]\nenabled = true\n")
+    path.write_text(
+        '[telegram.folders.news]\ntitle = "News"\n[telegram.folders.news.topics.science]\nenabled = true\n'
+    )
 
-    with pytest.raises(ConfigError, match=r"topics\.science\.telegram\.channel"):
+    with pytest.raises(
+        ConfigError, match=r"topics\.science is missing telegram\.channel"
+    ):
         load_config(path)
 
 
@@ -84,7 +88,7 @@ def test_removed_channel_table_names_the_new_place(tmp_path):
 
     path = tmp_path / "config.toml"
     path.write_text(
-        "[topics.science]\n[export.telegram.channels]\nscience = -1001234567890\n"
+        '[telegram.folders.news]\ntitle = "News"\n[telegram.folders.news.topics.science]\n[export.telegram.channels]\nscience = -1001234567890\n'
     )
 
     with pytest.raises(ConfigError, match=r"topics\.<key>\.telegram\.channel"):
@@ -96,9 +100,12 @@ def test_topics_may_share_a_channel_and_disabled_ones_stay_outputs(tmp_path):
 
     path = tmp_path / "config.toml"
     path.write_text(
-        '[topics.tech]\ntitle = "IT"\n[topics.tech.telegram]\nchannel = -1001234567890\n'
-        "[topics.games.telegram]\nchannel = -1001234567890\n"
-        "[topics.old]\nenabled = false\n[topics.old.telegram]\nchannel = -1001234567891\n"
+        '[telegram.folders.news]\ntitle = "News"\n'
+        '[telegram.folders.news.topics.tech]\ntitle = "IT"\n'
+        "[telegram.folders.news.topics.tech.telegram]\nchannel = -1001234567890\n"
+        "[telegram.folders.news.topics.games.telegram]\nchannel = -1001234567890\n"
+        "[telegram.folders.news.topics.old]\nenabled = false\n"
+        "[telegram.folders.news.topics.old.telegram]\nchannel = -1001234567891\n"
     )
 
     config = load_config(path)
@@ -109,8 +116,43 @@ def test_topics_may_share_a_channel_and_disabled_ones_stay_outputs(tmp_path):
 @pytest.mark.parametrize(
     ("toml", "message"),
     [
-        ("[topics.uncertain]\nterms = ['misc']\n", "Remove terms"),
-        ("[topics.science]\ntitle = ' '\n", "nonempty title"),
+        (
+            (
+                "[telegram.folders.news]\ntitle = 'News'\n"
+                "[telegram.folders.news.topics.misc]\nuncertain = true\nterms = ['misc']\n"
+            ),
+            "Remove terms",
+        ),
+        (
+            (
+                "[telegram.folders.news]\ntitle = 'News'\n"
+                "[telegram.folders.news.topics.a]\nuncertain = true\n"
+                "[telegram.folders.news.topics.a.telegram]\nchannel = -1001234567890\n"
+                "[telegram.folders.news.topics.b]\nuncertain = true\n"
+            ),
+            "keep one",
+        ),
+        (
+            (
+                "[telegram.folders.a]\ntitle = 'A'\n[telegram.folders.a.topics.x.telegram]\n"
+                "channel = -1001234567890\n[telegram.folders.b]\ntitle = 'B'\n"
+                "[telegram.folders.b.topics.x.telegram]\nchannel = -1001234567891\n"
+            ),
+            "keys must be unique",
+        ),
+        ("[topics.science]\n", r"telegram\.folders\.<folder>\.topics"),
+        (
+            (
+                "[sources.feed]\nkind = 'rss'\nurl = 'https://a.test/rss'\n"
+                "[telegram.folders.news]\ntitle = 'News'\n"
+                "[telegram.folders.news.topics.x.telegram]\nchannel = -1001234567890\n"
+            ),
+            "requires folder",
+        ),
+        (
+            "[telegram.folders.news]\ntitle = \"News\"\n[telegram.folders.news.topics.science]\ntitle = ' '\n",
+            "nonempty title",
+        ),
     ],
 )
 def test_topic_settings_are_validated(tmp_path, toml, message):
@@ -127,7 +169,9 @@ def test_disabled_topic_can_omit_destination(tmp_path):
     from gleanerd.config import load_config
 
     path = tmp_path / "config.toml"
-    path.write_text("[topics.science]\nenabled = false\n")
+    path.write_text(
+        '[telegram.folders.news]\ntitle = "News"\n[telegram.folders.news.topics.science]\nenabled = false\n'
+    )
 
     assert load_config(path).destinations == {}
 

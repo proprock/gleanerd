@@ -1,6 +1,6 @@
 import re
 import tomllib
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -121,6 +121,8 @@ class TelegramFolder:
 class Config:
     sources: dict[str, object] = field(default_factory=dict)
     topics: dict[str, object] = field(default_factory=dict)
+    # The input folder of each topic; a topic without one serves sources without one.
+    topic_folders: dict[str, str] = field(default_factory=dict)
     interests: dict[str, object] = field(default_factory=dict)
     model: dict[str, object] = field(default_factory=dict)
     destinations: dict[str, Destination] = field(default_factory=dict)
@@ -155,8 +157,6 @@ _REMOVED_PROCESSING = (
     "erid_criterion",
 )
 _REMOVED_TELEGRAM = ("group_articles", "transport")
-UNCERTAIN_TOPIC = "uncertain"
-"""Topic of folder posts whose topic the model cannot decide."""
 
 
 def _reject_removed(table: dict[str, object], name: str, keys: tuple[str, ...]) -> None:
@@ -175,7 +175,11 @@ def load_config(path: Path) -> Config:
     except UnicodeError, tomllib.TOMLDecodeError:
         raise ConfigError("Configuration must be a valid UTF-8 TOML file.") from None
 
-    topics = _table(data, "topics")
+    if "topics" in data:
+        raise ConfigError(
+            "The topics table was removed: define each topic under its input "
+            "folder as telegram.folders.<folder>.topics.<key>."
+        )
     export = _table(data, "export")
     telegram = _table(export, "telegram")
     _reject_removed(telegram, "export.telegram", _REMOVED_TELEGRAM)
@@ -211,40 +215,6 @@ def load_config(path: Path) -> Config:
             "export.telegram.channels was removed: set each topic's channel "
             "in topics.<key>.telegram.channel."
         )
-    destinations = {}
-    export_channels = set()
-
-    for topic in topics:
-        if not _CONFIG_KEY.fullmatch(topic):
-            raise ConfigError(
-                "Topic keys must use letters, digits, underscores or hyphens."
-            )
-        settings = _table(topics, topic)
-        enabled = settings.get("enabled", True)
-        if not isinstance(enabled, bool):
-            raise ConfigError(f"Topic '{topic}' requires a boolean enabled setting.")
-        title = settings.get("title")
-        if title is not None and (not isinstance(title, str) or not title.strip()):
-            raise ConfigError(f"Topic '{topic}' requires a nonempty title.")
-        if topic == UNCERTAIN_TOPIC and (
-            rules := [key for key in ("terms", "priority") if key in settings]
-        ):
-            raise ConfigError(
-                f"Remove {', '.join(rules)} from topics.{UNCERTAIN_TOPIC}: it only "
-                "receives folder posts whose topic the model cannot decide."
-            )
-        channel = _table(settings, "telegram").get("channel")
-        if channel is None:
-            if enabled:
-                raise ConfigError(
-                    f"Topic '{topic}' is missing topics.{topic}.telegram.channel."
-                )
-            continue
-        destination = _normalize_destination(topic, channel)
-        export_channels.add(destination)
-        if enabled:
-            destinations[topic] = destination
-
     processing = _table(data, "processing")
     _reject_removed(processing, "processing", _REMOVED_PROCESSING)
     criteria_mode = processing.get("criteria_mode", "off")
@@ -292,8 +262,10 @@ def load_config(path: Path) -> Config:
 
     criteria = _criteria(data)
     sources = _table(data, "sources")
+    folders = _telegram_folders(data, criteria)
+    topics, topic_folders, destinations, export_channels = _folder_topics(data)
     list_sources, list_keep, list_bindings = _rss_lists(
-        data, criteria, path.parent, set(sources)
+        data, criteria, path.parent, set(sources), folders, bool(topics)
     )
     overrides = {
         source: bindings
@@ -309,11 +281,17 @@ def load_config(path: Path) -> Config:
     }
 
     overrides |= list_bindings
-    folders = _telegram_folders(data, criteria)
+    for source in sources:
+        settings = _table(sources, source)
+        if settings.get("enabled", True) is not False:
+            _source_folder(
+                settings, f"Source '{source}'", folders, required=bool(topics)
+            )
     return Config(
         sources={**list_sources, **sources},
         keep_uncertain_sources=frozenset(list_keep),
         topics=topics,
+        topic_folders=topic_folders,
         interests=_table(data, "interests"),
         model=_table(data, "model"),
         destinations=destinations,
@@ -420,10 +398,13 @@ def _rss_lists(
     criteria: dict[str, str],
     base: Path,
     reserved: set[str],
+    folders: Mapping[str, TelegramFolder],
+    folder_required: bool,
 ) -> tuple[dict[str, object], set[str], dict[str, dict[str, CriterionBinding]]]:
     """Expand named RSS list files into ordinary RSS sources."""
     lists = _table(_table(data, "rss"), "lists")
     permissions: dict[str, ProcessingPermission] = {}
+    url_folders: dict[str, str | None] = {}
     keep_urls: set[str] = set()
     url_bindings: dict[str, dict[str, CriterionBinding]] = {}
     for key in lists:
@@ -446,7 +427,9 @@ def _rss_lists(
             raise ConfigError(f"{label} requires a boolean keep_uncertain setting.")
         if not enabled:
             continue
+        folder = _source_folder(settings, label, folders, required=folder_required)
         for url in _feed_urls(base / name, label, name):
+            url_folders.setdefault(url, folder)
             previous = permissions.get(url)
             if (
                 previous is None
@@ -472,7 +455,14 @@ def _rss_lists(
             number += 1
             source_id = f"{base_id}-{number}"
         taken.add(source_id)
-        sources[source_id] = {"kind": "rss", "url": url, "processing": permission}
+        source: dict[str, object] = {
+            "kind": "rss",
+            "url": url,
+            "processing": permission,
+        }
+        if folder := url_folders[url]:
+            source["folder"] = folder
+        sources[source_id] = source
         if url in keep_urls:
             keep_uncertain.add(source_id)
         if url in url_bindings:
@@ -522,6 +512,99 @@ def _feed_urls(path: Path, label: str, name: str) -> list[str]:
             )
         urls.append(line)
     return urls
+
+
+def _source_folder(
+    settings: dict[str, object],
+    label: str,
+    folders: Mapping[str, TelegramFolder],
+    *,
+    required: bool,
+) -> str | None:
+    """The input folder whose topics a source uses; required once topics exist."""
+    folder = settings.get("folder")
+    if folder is None and not required:
+        return None
+    if not isinstance(folder, str) or folder not in folders:
+        raise ConfigError(
+            f"{label} requires folder: the key of an enabled telegram.folders "
+            "table whose topics it uses."
+        )
+    return folder
+
+
+def _folder_topics(
+    data: dict[str, object],
+) -> tuple[dict[str, object], dict[str, str], dict[str, Destination], set[Destination]]:
+    """Collect the topics of enabled input folders with their channels."""
+    topics: dict[str, object] = {}
+    topic_folders: dict[str, str] = {}
+    destinations: dict[str, Destination] = {}
+    export_channels: set[Destination] = set()
+    folders = _table(_table(data, "telegram"), "folders")
+    for folder in folders:
+        settings = _table(folders, folder)
+        if settings.get("enabled", True) is False:
+            continue
+        uncertain = None
+        folder_topics = _table(settings, "topics")
+        for topic in folder_topics:
+            label = f"telegram.folders.{folder}.topics.{topic}"
+            if not _CONFIG_KEY.fullmatch(topic):
+                raise ConfigError(
+                    "Topic keys must use letters, digits, underscores or hyphens."
+                )
+            if topic in topics:
+                raise ConfigError(
+                    f"Topic key '{topic}' is used in folders "
+                    f"'{topic_folders[topic]}' and '{folder}'; keys must be unique."
+                )
+            values = _table(folder_topics, topic)
+            enabled = values.get("enabled", True)
+            if not isinstance(enabled, bool):
+                raise ConfigError(f"{label} requires a boolean enabled setting.")
+            title = values.get("title")
+            if title is not None and (not isinstance(title, str) or not title.strip()):
+                raise ConfigError(f"{label} requires a nonempty title.")
+            marks_uncertain = values.get("uncertain", False)
+            if type(marks_uncertain) is not bool:
+                raise ConfigError(f"{label} requires a boolean uncertain setting.")
+            if marks_uncertain:
+                if rules := [key for key in ("terms", "priority") if key in values]:
+                    raise ConfigError(
+                        f"Remove {', '.join(rules)} from {label}: it only receives "
+                        "folder posts whose topic the model cannot decide."
+                    )
+                if enabled and uncertain:
+                    raise ConfigError(
+                        f"Telegram folder '{folder}' marks both '{uncertain}' and "
+                        f"'{topic}' as uncertain; keep one."
+                    )
+                if enabled:
+                    uncertain = topic
+            channel = _table(values, "telegram").get("channel")
+            if channel is not None:
+                destination = _normalize_destination(topic, channel)
+                export_channels.add(destination)
+                if enabled:
+                    destinations[topic] = destination
+            elif enabled:
+                raise ConfigError(f"{label} is missing telegram.channel.")
+            if enabled:
+                topics[topic] = values
+                topic_folders[topic] = folder
+    return topics, topic_folders, destinations, export_channels
+
+
+def topic_is_uncertain(config: Config, topic: str) -> bool:
+    values = config.topics.get(topic)
+    return isinstance(values, dict) and values.get("uncertain") is True
+
+
+def source_folder(config: Config, source_id: str) -> str | None:
+    settings = config.sources.get(source_id)
+    folder = settings.get("folder") if isinstance(settings, dict) else None
+    return folder if isinstance(folder, str) else None
 
 
 def _telegram_folders(
