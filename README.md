@@ -157,7 +157,8 @@ a topic is chosen; the local model may recognize a paraphrased exception.
 Exceptions win over exclusions, and source highlights can override both.
 
 Lines a source repeats in at least three of its last 200 posts, such as
-subscription footers, are left out of the text a topic is chosen by.
+subscription footers, are left out of the text a topic is chosen by and of
+the text source criteria (`highlight`, `ignore`) are evaluated on.
 With `model.embedding` (for example `embeddinggemma:300m` on the same
 endpoint), each story is compared with the descriptions of its folder's
 topics; a keyword adds `processing.keyword_weight` (default 0.03). A lead of

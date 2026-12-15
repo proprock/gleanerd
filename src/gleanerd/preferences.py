@@ -1,6 +1,5 @@
 import json
 import re
-from collections import Counter
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
@@ -19,6 +18,7 @@ from gleanerd.config import (
 from gleanerd.metrics import count, observing_cycle, queue
 from gleanerd.model import ModelClient, ModelError, ModelSource, observe_model
 from gleanerd.processing.criteria import active_criteria_keys, story_has_highlight
+from gleanerd.signatures import Signatures
 from gleanerd.storage import (
     StorySelection,
     StoryUpdate,
@@ -161,46 +161,6 @@ def _cosine(first: list[float], second: list[float]) -> float:
 
 # The classification prompt of EmbeddingGemma; the L90 check measured with it.
 _EMBEDDING_PREFIX = "task: classification | query: "
-
-
-# A line a source repeats in this many of its recent posts is its signature.
-_SIGNATURE_REPEATS = 3
-_SIGNATURE_WINDOW = 200
-_LINK = re.compile(r"https?://\S+|t\.me/\S+|www\.\S+|(?<!\w)[@#][\w.]+")
-
-
-def _signature_key(line: str) -> str:
-    return " ".join(_LINK.sub(" ", line).casefold().split())
-
-
-class _Signatures:
-    """Lines each source repeats across its recent posts, such as footers."""
-
-    def __init__(self, db: Connection) -> None:
-        self.db = db
-        self.lines: dict[str, Counter[str]] = {}
-
-    def strip(self, source_id: str, text: str) -> str:
-        common = self.lines.get(source_id)
-        if common is None:
-            common = Counter()
-            for (body,) in self.db.execute(
-                """SELECT text FROM publications WHERE source_id = ?
-                ORDER BY id DESC LIMIT ?""",
-                (source_id, _SIGNATURE_WINDOW),
-            ):
-                common.update(
-                    {key for line in body.splitlines() if (key := _signature_key(line))}
-                )
-            self.lines[source_id] = common
-        kept = [
-            line
-            for line in text.splitlines()
-            if common[_signature_key(line)] < _SIGNATURE_REPEATS
-            or not _signature_key(line)
-        ]
-        stripped = "\n".join(kept).strip()
-        return stripped or text
 
 
 class _TopicRanker:
@@ -395,7 +355,7 @@ def select_stories(
             return 0
         ranker = _TopicRanker(client, config.topic_choice, examples)
     saved = 0
-    signatures = _Signatures(db)
+    signatures = Signatures(db)
     batch = stories_for_selection(db, profile_key, limit=limit)
     now = now or datetime.now(UTC)
     for story_id, number, excerpt, _ in batch:
@@ -461,7 +421,7 @@ def _choose_topic(
     text: str,
     profile: InterestProfile,
     folder: str | None,
-    signatures: _Signatures | None = None,
+    signatures: Signatures | None = None,
 ) -> StorySelection | None:
     """Choose among the folder's topics; None defers after a model failure.
 

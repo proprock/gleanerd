@@ -741,18 +741,18 @@ def test_a_sources_repeated_footer_is_left_out_of_topic_choice(tmp_path):
 
 
 def test_a_line_seen_twice_is_not_a_signature(tmp_path):
-    from gleanerd.preferences import _Signatures
+    from gleanerd.signatures import Signatures
 
     with closing(open_database(tmp_path / "lines.db")) as db:
         save_source(db, Source("news", "rss", "https://news.example.org/feed"))
         save_publication(db, Publication("news", "1", "Shared line\nOne", _NOW))
         save_publication(db, Publication("news", "2", "Shared line\nTwo", _NOW))
-        signatures = _Signatures(db)
+        signatures = Signatures(db)
         assert signatures.strip("news", "Shared line\nTwo") == "Shared line\nTwo"
         save_publication(db, Publication("news", "3", "Shared line\nThree", _NOW))
-        assert _Signatures(db).strip("news", "Shared line\nThree") == "Three"
+        assert Signatures(db).strip("news", "Shared line\nThree") == "Three"
         # A post made only of signature lines keeps its text.
-        assert _Signatures(db).strip("news", "Shared line") == "Shared line"
+        assert Signatures(db).strip("news", "Shared line") == "Shared line"
 
 
 def test_a_topic_example_decides_a_story_its_description_left_close():

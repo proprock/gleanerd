@@ -187,3 +187,34 @@ def test_edit_during_criteria_request_discards_the_old_result(database_path):
     assert result is not None
     assert result.decision == "ignore"
     assert len(revised_endpoint.requests) == 1
+
+
+def test_a_channel_footer_is_left_out_of_the_criteria_request(tmp_path):
+    from gleanerd.processing.criteria import evaluate_criteria
+
+    footer = "💥 Subscribe to my channel — https://max.ru/example"
+    endpoint = _Endpoint([])
+    with closing(open_database(tmp_path / "footer.sqlite3")) as db:
+        save_source(db, Source("news", "rss", "https://news.example.org/feed.xml"))
+        for number in (1, 2):
+            save_publication(
+                db,
+                replace(
+                    _PUBLICATION, native_id=str(number), text=f"Old {number}\n{footer}"
+                ),
+            )
+        save_publication(
+            db,
+            replace(
+                _PUBLICATION, native_id="3", text=f"Traffic limits ahead.\n{footer}"
+            ),
+        )
+        item = next(
+            p
+            for p in pending_publications(db, limit=5)
+            if p.publication.native_id == "3"
+        )
+        assert evaluate_criteria(db, _CONFIG, _client(endpoint), item) is not None
+
+    (payload,) = endpoint.requests
+    assert payload["publication"]["text"] == "Traffic limits ahead."
