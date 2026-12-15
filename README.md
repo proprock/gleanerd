@@ -334,6 +334,16 @@ initial_history = 0
 initial_history_unread = false
 ```
 
+While the listener runs it owns the Telegram session: it holds
+`.local/listener.lock`, and `--send-digest`, `--sync-reactions`,
+`--test-send-digest` and `--undo-test-digest` hand their work to it through
+the database and print its outcome, so the reader's session is never open in
+two processes (Telegram may revoke a session used twice at once). Details of
+a handed-over run go to the listener's log. With `[export.schedule]` the
+listener also exports on schedule, and a regular cycle leaves the scheduled
+export to it. Requests use the configuration the listener started with;
+restart it after changing channels or topics. A second listener is refused.
+
 `--telegram-page-size N` and `--telegram-initial-history N` override these
 keys for one `--listen-telegram` run. The initial count applies only to
 channels without a saved position.

@@ -14,7 +14,7 @@ from gleanerd.publications import Publication
 
 # Bump when the schema changes. During development an older database is
 # recreated rather than migrated (see AGENTS.md).
-SCHEMA_VERSION = 29
+SCHEMA_VERSION = 30
 
 _TABLES = """
 CREATE TABLE IF NOT EXISTS sources (
@@ -148,6 +148,19 @@ CREATE TABLE IF NOT EXISTS telegram_read_marks (
     source_id TEXT PRIMARY KEY NOT NULL REFERENCES sources(id),
     message_id INTEGER NOT NULL CHECK (message_id > 0),
     marked_at TEXT NOT NULL
+);
+
+-- Telegram commands handed to the running listener, which owns the session.
+CREATE TABLE IF NOT EXISTS telegram_requests (
+    id INTEGER PRIMARY KEY,
+    command TEXT NOT NULL,
+    arguments TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending'
+        CHECK (status IN ('pending', 'running', 'done', 'failed')),
+    exit_code INTEGER,
+    output TEXT,
+    created_at TEXT NOT NULL,
+    finished_at TEXT
 );
 
 -- Rejected publications sent to the trash channel, at most once per revision.
