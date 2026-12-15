@@ -1626,6 +1626,36 @@ guard. These are isolated comparison probes, not a measured live error rate.
 Only one of the 40 reached the proposed unrelated-result fallback, so this
 sample cannot validate that fallback's false-merge rate.
 
+### Same-event audit for every match
+
+The private review of the 55 multi-source stories of a full replay marked 15
+as wrong. A probe of seven absurd merges showed correct model inputs: the
+local model answered repeat for an unrelated first-version candidate that
+shared only common words. The existing same-event audit of two reports
+separated 43 of 44 such false pairs and kept 13 of 14 true pairs; it cut a
+weekly roundup from one of its items. The audit now runs for every candidate
+match, which adds one model call per match.
+
+The full L68 replay with the audit, compared with the previous replay:
+
+| Measure | Before | After |
+| --- | ---: | ---: |
+| Stories | 240 | 306 |
+| Repeat contributions | 118 | 52 |
+| Owner-labeled unrelated links assigned | 5 | 3 |
+| Owner-labeled positive links assigned | 5 | 4 |
+| Follow-up pairs passed | 2 of 4 | 2 of 4 |
+| Release controls passed | 2 of 2 | 2 of 2 |
+| Multi-source stories | 55 | 35 |
+| Elapsed time | 67 min | 73 min |
+
+Of 66 split repeats, most were the reviewed absurd merges and same-author
+series. A few split pairs report the same event (a MiniMax M4 release and its
+technical report, a Starship flight, a Microsoft harness article). The Nano
+Banana new-fact source is now its own story rather than a hidden repeat, so
+follow-up pair 338/920 still fails for a different reason. The KasperskyOS
+episodes and pair 1195/1197 remain grouped.
+
 ### Follow-up owner review
 
 The original L68 export and its 335-link score remain frozen. An optional
