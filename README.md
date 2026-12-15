@@ -202,7 +202,7 @@ All commands take `--config .local/config.toml`.
 | *(no flag)* | Run one cycle: poll RSS, process pending work, export if due |
 | `--listen-telegram` | Run the Telegram listener |
 | `--telegram-page-size N` | With `--listen-telegram`: posts per history request |
-| `--telegram-initial-history N` | With `--listen-telegram`: latest posts a new channel imports |
+| `--telegram-initial-history N` | With `--listen-telegram`: overrides `initial_history` for one run |
 | `--status` | Source health, pending counts, rejected and uncertain deliveries |
 | `--preview-digest` | Show destinations and HTML of the next edition without reserving |
 | `--send-digest` | Publish selected entries now |
@@ -220,8 +220,11 @@ signed-in user session at `.local/telegram.session` with mode `0600`:
 uv run --locked gleanerd --config .local/config.toml --listen-telegram
 ```
 
-A new channel, one without a saved position, only saves the position of its
-latest post by default, so it starts with posts published after the first
+A new channel, one without a saved position, imports its posts of the last
+24 hours by default (`initial_history_hours`); `initial_history` caps their
+number when it is positive. With `initial_history_hours = 0` the channel imports
+its `initial_history` latest posts instead, and with both zero it only saves the
+position of its latest post, so it starts with posts published after the first
 start. Later starts recover newer history from the saved cursor in pages of
 `history_page_size` posts. Live posts, captions and edits are stored as they arrive. Albums
 settle for five seconds before processing.
@@ -230,8 +233,11 @@ settle for five seconds before processing.
 [telegram]
 # Posts per history request, 1 to 100.
 history_page_size = 50
-# Latest posts a new channel imports; 0 only saves its position. A larger
-# count than history_page_size is read in several pages.
+# Hours of recent posts a new channel imports, 0 to 8760; 0 turns the window off.
+initial_history_hours = 24
+# Without the window: latest posts a new channel imports; 0 only saves its
+# position. With the window: the most posts it imports; 0 means no limit.
+# A count larger than history_page_size is read in several pages.
 initial_history = 0
 ```
 

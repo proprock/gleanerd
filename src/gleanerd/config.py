@@ -80,12 +80,15 @@ class TelegramHistory:
     """How the listener reads a channel's history.
 
     ``page_size`` posts are requested at a time. A channel without a saved
-    position imports its ``initial`` most recent posts; zero only saves the
-    position, so the channel starts with posts published after it.
+    position imports the posts of its last ``initial_hours`` hours, at most
+    ``initial`` of them when ``initial`` is positive. With ``initial_hours``
+    zero it imports its ``initial`` most recent posts; with both zero it only
+    saves the position, so the channel starts with posts published after it.
     """
 
     page_size: int = 50
     initial: int = 0
+    initial_hours: int = 24
 
 
 def telegram_history_page_size(value: object, label: str) -> int:
@@ -97,6 +100,12 @@ def telegram_history_page_size(value: object, label: str) -> int:
 def telegram_initial_history(value: object, label: str) -> int:
     if type(value) is not int or value < 0:
         raise ConfigError(f"{label} must be an integer of zero or more.")
+    return value
+
+
+def telegram_initial_history_hours(value: object, label: str) -> int:
+    if type(value) is not int or not 0 <= value <= 8760:
+        raise ConfigError(f"{label} must be an integer from 0 to 8760.")
     return value
 
 
@@ -380,6 +389,10 @@ def _telegram_history(data: dict[str, object]) -> TelegramHistory:
         initial=telegram_initial_history(
             telegram.get("initial_history", TelegramHistory.initial),
             "telegram.initial_history",
+        ),
+        initial_hours=telegram_initial_history_hours(
+            telegram.get("initial_history_hours", TelegramHistory.initial_hours),
+            "telegram.initial_history_hours",
         ),
     )
 

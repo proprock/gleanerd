@@ -26,9 +26,13 @@ processing = "local"
 # commercial_promotion = "The publication is primarily a commercial promotion."
 
 # History reading by the Telegram listener. A channel without a saved
-# position imports initial_history latest posts; 0 only saves its position.
+# position imports its posts of the last initial_history_hours hours (0 turns
+# the window off), at most initial_history of them when that is positive.
+# Without the window it imports initial_history latest posts; both 0 only
+# save its position.
 # [telegram]
 # history_page_size = 50
+# initial_history_hours = 24
 # initial_history = 0
 
 # Use the exact title of a Telegram folder in the signed-in user account.

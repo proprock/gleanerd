@@ -197,7 +197,8 @@ def test_cli_listener_registers_new_messages_and_edits(tmp_path, monkeypatch):
         async def get_messages(self, channel, *, limit, min_id, reverse, offset_id=0):
             assert min_id == 0 and not reverse and offset_id == 0
             assert channel.id == 1234
-            assert limit == 1
+            # The default first import reads back a day, a page at a time.
+            assert limit == 50
             return []
 
         async def run_until_disconnected(self):
@@ -337,14 +338,18 @@ def _first_import(tmp_path, client, **settings):
 def test_first_history_import_of_zero_only_saves_the_position(tmp_path):
     client = _NewestFirstClient(20)
 
-    assert _first_import(tmp_path, client, page_size=5, initial=0) == (0, 20, [])
+    assert _first_import(tmp_path, client, page_size=5, initial_hours=0, initial=0) == (
+        0,
+        20,
+        [],
+    )
     assert client.requests == [(1, 0)]
 
 
 def test_first_history_import_within_one_page_reads_latest_posts(tmp_path):
     client = _NewestFirstClient(20)
 
-    assert _first_import(tmp_path, client, page_size=5, initial=3) == (
+    assert _first_import(tmp_path, client, page_size=5, initial_hours=0, initial=3) == (
         3,
         20,
         [18, 19, 20],
@@ -355,7 +360,9 @@ def test_first_history_import_within_one_page_reads_latest_posts(tmp_path):
 def test_first_history_import_pages_back_until_the_initial_count(tmp_path):
     client = _NewestFirstClient(20)
 
-    assert _first_import(tmp_path, client, page_size=5, initial=12) == (
+    assert _first_import(
+        tmp_path, client, page_size=5, initial_hours=0, initial=12
+    ) == (
         12,
         20,
         list(range(9, 21)),
@@ -366,12 +373,62 @@ def test_first_history_import_pages_back_until_the_initial_count(tmp_path):
 def test_first_history_import_stops_at_the_start_of_the_channel(tmp_path):
     client = _NewestFirstClient(7)
 
-    assert _first_import(tmp_path, client, page_size=5, initial=12) == (
+    assert _first_import(
+        tmp_path, client, page_size=5, initial_hours=0, initial=12
+    ) == (
         7,
         7,
         list(range(1, 8)),
     )
     assert client.requests == [(5, 0), (5, 3)]
+
+
+class _HourlyClient(_NewestFirstClient):
+    """Post n is published n hours after the fixture date."""
+
+    async def get_messages(self, channel, *, limit, min_id, reverse, offset_id=0):
+        page = await super().get_messages(
+            channel, limit=limit, min_id=min_id, reverse=reverse, offset_id=offset_id
+        )
+        for message in page:
+            message.date = _DATE + timedelta(hours=message.id)
+        return page
+
+
+_AFTER_POST_20 = _DATE + timedelta(hours=20, minutes=30)
+
+
+def test_first_history_import_reads_back_the_configured_hours(tmp_path):
+    client = _HourlyClient(20)
+
+    assert _first_import(
+        tmp_path, client, page_size=5, initial=0, initial_hours=6, now=_AFTER_POST_20
+    ) == (6, 20, list(range(15, 21)))
+    assert client.requests == [(5, 0), (5, 16)]
+
+
+def test_initial_count_caps_the_hours_window(tmp_path):
+    client = _HourlyClient(20)
+
+    assert _first_import(
+        tmp_path, client, page_size=5, initial=3, initial_hours=6, now=_AFTER_POST_20
+    ) == (3, 20, [18, 19, 20])
+
+
+def test_quiet_channel_saves_its_position_without_old_posts(tmp_path):
+    client = _HourlyClient(20)
+    later = _AFTER_POST_20 + timedelta(days=2)
+
+    assert _first_import(
+        tmp_path, client, page_size=5, initial=0, initial_hours=6, now=later
+    ) == (0, 20, [])
+
+
+def test_negative_initial_hours_are_rejected():
+    from gleanerd.config import ConfigError, telegram_initial_history_hours
+
+    with pytest.raises(ConfigError, match="from 0 to 8760"):
+        telegram_initial_history_hours(-1, "telegram.initial_history_hours")
 
 
 def test_recovery_waits_before_retrying_same_page(tmp_path, monkeypatch):

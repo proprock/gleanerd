@@ -875,7 +875,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--telegram-initial-history",
         type=int,
         metavar="COUNT",
-        help="Import COUNT latest posts of a channel without a saved position; 0 only saves it.",
+        help="Override telegram.initial_history (post count or cap) for this run.",
     )
     mode.add_argument(
         "--status", action="store_true", help="Show source health and pending counts."

@@ -290,13 +290,18 @@ async def _import_latest(
     *,
     page_size: int,
     initial: int,
+    initial_hours: int,
+    now: datetime,
 ) -> int:
-    """Save the first position, importing up to ``initial`` latest posts."""
+    """Save the first position, importing the configured recent posts."""
+    cutoff = now - timedelta(hours=initial_hours) if initial_hours else None
+    importing = bool(initial or cutoff)
     collected: list[object] = []
-    remaining = max(initial, 1)
+    newest = 0
+    remaining = initial or (None if cutoff else 1)
     offset_id = 0
-    while remaining:
-        limit = min(page_size, remaining)
+    while True:
+        limit = page_size if remaining is None else min(page_size, remaining)
         page = await _history_page(
             client,
             source_id,
@@ -306,17 +311,31 @@ async def _import_latest(
             reverse=False,
             offset_id=offset_id,
         )
-        collected.extend(page)
         ids = _message_ids(page)
-        if len(page) < limit or not ids:
+        newest = max(newest, *ids, 0)
+        recent = [
+            message
+            for message in page
+            if cutoff is None
+            or (
+                isinstance(message, Message)
+                and message.date is not None
+                and message.date >= cutoff
+            )
+        ]
+        collected.extend(recent)
+        if len(page) < limit or not ids or len(recent) < len(page):
             break
-        remaining -= len(page)
+        if remaining is not None:
+            remaining -= len(page)
+            if not remaining:
+                break
         offset_id = min(ids)
 
     retrieved_at = datetime.now(UTC)
     publications = (
         publication
-        for message in (collected if initial else ())
+        for message in (collected if importing else ())
         if isinstance(message, Message)
         and (
             publication := publication_from_message(
@@ -329,7 +348,7 @@ async def _import_latest(
         db,
         source_id,
         previous=None,
-        covered_through=max(_message_ids(collected), default=0),
+        covered_through=newest,
         publications=publications,
     )
 
@@ -342,6 +361,8 @@ async def reconcile_history(
     *,
     page_size: int = TelegramHistory.page_size,
     initial: int = TelegramHistory.initial,
+    initial_hours: int = TelegramHistory.initial_hours,
+    now: datetime | None = None,
 ) -> int:
     """Store posts newer than the saved position, or start one."""
     if not 1 <= page_size <= 100:
@@ -352,7 +373,14 @@ async def reconcile_history(
     cursor = read_history_cursor(db, source_id)
     if cursor is None:
         return await _import_latest(
-            client, db, source_id, channel, page_size=page_size, initial=initial
+            client,
+            db,
+            source_id,
+            channel,
+            page_size=page_size,
+            initial=initial,
+            initial_hours=initial_hours,
+            now=now or datetime.now(UTC),
         )
 
     received = 0
@@ -446,6 +474,7 @@ async def watch_channel(
                 channel,
                 page_size=history.page_size,
                 initial=history.initial,
+                initial_hours=history.initial_hours,
             )
         except FloodWaitError as error:
             record_fetch_failure(
