@@ -1679,6 +1679,35 @@ of 26 accepted stories lost a source: a same-channel Nano Banana post, an
 Alice roundup and repeated course posts. The three lost positive links all
 belong to the Nano Banana case. Identical reposts still join in both orders.
 
+### Literal repeats, forwards and same-channel series
+
+Literal reposts now join by words (links, mentions, hashtags, emoji,
+punctuation and case may differ), a forward joins the story holding its
+original, and a story whose first report is another post of the same Telegram
+channel is not compared unless the posts share eight opening words. On the
+same copied database:
+
+| Measure | Both orders | With these rules |
+|---|---|---|
+| Stories | 314 | 324 |
+| Model comparisons | not traced | 219 |
+| Same-channel stories dropped before comparison | — | 315 |
+| Owner-labeled unrelated links assigned | 2 | 0 |
+| Owner-labeled positive links assigned | 1 | 1 |
+| Follow-up pairs passed | 3 of 4 | 3 of 4 |
+| Release controls passed | 2 of 2 | 2 of 2 |
+| Elapsed time | 76 min | 44 min |
+
+All nine stories the owner rejected in the private review are split. Of 26
+accepted stories, six lost a source: four same-channel retellings with
+different openings (expected from the rule) and two hesitations where the
+comparison proposed the right story but the same-event check disagreed (Nano
+Banana 922, a repeated course). The candidate limit caused none of these
+losses, although 326 of 345 publications had more than two qualifying stories.
+A rule requiring only 80 % of opening words was rejected: on the pilot copy it
+joined giveaway posts for different software versions and, in tests, hid
+changed numbers and added negations.
+
 ### Follow-up owner review
 
 The original L68 export and its 335-link score remain frozen. An optional
