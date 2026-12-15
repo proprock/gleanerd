@@ -85,8 +85,8 @@ The listener resolves folders at startup; restart it after changing folder
 membership. Export destinations are never used as input. A channel in several
 folders is ingested once with the most restrictive processing permission.
 `keep_uncertain = true` sends items whose topic the model cannot decide to
-the reserved topic `uncertain`, which then must be enabled with a channel
-(`[topics.uncertain]`, no terms or priority). With several topics, a folder
+the reserved topic `uncertain` (`[topics.uncertain]` with a channel, no terms
+or priority); without that topic they are rejected. With several topics, a folder
 post for which the topic selection finds none gets a second, curated-folder
 check. An explicit rejection still rejects, and the option needs an empty
 `interests.include`.

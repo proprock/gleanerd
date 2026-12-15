@@ -132,6 +132,30 @@ def test_export_posts_one_summary_below_news_and_marks_channel_unread(tmp_path):
     assert reader.marked == [DESTINATION]
 
 
+def test_topics_sharing_a_channel_get_one_summary(tmp_path):
+    path = tmp_path / "config.toml"
+    path.write_text(
+        f"[topics.tech.telegram]\nchannel = {DESTINATION}\n"
+        f"[topics.games.telegram]\nchannel = {DESTINATION}\n"
+    )
+    config = load_config(path)
+    with closing(open_database(tmp_path / "gleanerd.sqlite3")) as db:
+        parts = [
+            DigestPart(topic, DESTINATION, topic, 4, (_story(db, topic, topic=topic),))
+            for topic in ("tech", "games")
+        ]
+        assert stage_edition(db, "shared", parts, now=NOW)
+    reader, bot = Reader(), Bot()
+
+    assert _export(tmp_path, config, reader, bot).sent == 2
+    ((destination, html),) = bot.sent
+    assert destination == DESTINATION
+    assert "Input: 2" in html
+    assert "Exported: 2" in html
+    assert html.count("First news") == 1
+    assert reader.marked == [DESTINATION]
+
+
 def test_next_summary_counts_only_since_the_previous_export(tmp_path):
     config = _config(tmp_path)
     reader, bot = Reader(), Bot()

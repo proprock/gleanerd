@@ -111,10 +111,6 @@ def test_topics_may_share_a_channel_and_disabled_ones_stay_outputs(tmp_path):
     [
         ("[topics.uncertain]\nterms = ['misc']\n", "Remove terms"),
         ("[topics.science]\ntitle = ' '\n", "nonempty title"),
-        (
-            "[telegram.folders.it]\ntitle = 'IT'\nkeep_uncertain = true\n",
-            r"keep_uncertain needs an enabled topics\.uncertain",
-        ),
     ],
 )
 def test_topic_settings_are_validated(tmp_path, toml, message):

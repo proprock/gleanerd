@@ -658,3 +658,32 @@ def test_folder_post_without_a_topic_among_several_goes_to_uncertain(
         assert select_stories(db, config, client=client, limit=1) == 1
         assert stages == ["topics", "folder"]
         assert story_selections(db)[0].primary_topic == expected
+
+
+def test_without_an_uncertain_topic_an_undecided_folder_post_is_rejected(tmp_path):
+    from gleanerd.config import Config
+    from gleanerd.preferences import select_stories
+    from gleanerd.storage import story_selections
+
+    class Client(ModelClient):
+        def _complete(self, stage, instructions, data):
+            assert "has_media" not in data["publication"], "no folder check"
+            return {
+                "primary_topic": None,
+                "secondary_tags": [],
+                "relevance": 0,
+                "reason": "No topic fits.",
+            }
+
+    client = Client(ModelSettings("http://127.0.0.1:8080/v1", "fixture"))
+    config = Config(
+        sources={"news": {"processing": "local"}},
+        keep_uncertain_sources=frozenset({"news"}),
+        topics={"tech": {"terms": ["software"]}, "politics": {"terms": ["elections"]}},
+    )
+    with closing(open_database(tmp_path / "folder.db")) as db:
+        save_source(db, Source("news", "telegram", "fixture"))
+        save_publication(db, Publication("news", "1", "Вот это поворот!", _NOW))
+        process_batch(db, config, client, now=_NOW, limit=1)
+        assert select_stories(db, config, client=client, limit=1) == 1
+        assert story_selections(db)[0].primary_topic is None

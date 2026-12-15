@@ -310,13 +310,6 @@ def load_config(path: Path) -> Config:
 
     overrides |= list_bindings
     folders = _telegram_folders(data, criteria)
-    if (list_keep or any(f.keep_uncertain for f in folders.values())) and (
-        UNCERTAIN_TOPIC not in destinations
-    ):
-        raise ConfigError(
-            f"keep_uncertain needs an enabled topics.{UNCERTAIN_TOPIC} with a "
-            "Telegram channel to receive those posts."
-        )
     return Config(
         sources={**list_sources, **sources},
         keep_uncertain_sources=frozenset(list_keep),

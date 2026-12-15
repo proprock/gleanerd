@@ -9,9 +9,6 @@ _CRITERIA = """
 [criteria]
 keep = "A software release."
 drop = "An advertisement."
-
-[topics.uncertain.telegram]
-channel = -1001234567890
 """
 
 
