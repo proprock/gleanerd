@@ -397,23 +397,14 @@ class ModelClient:
         if decision.story_id is not None:
             key = decision.story_id
             if (first := first_reports.get(key)) and first.id != incoming_id:
-                result = self._complete(
-                    "model_comparison",
-                    _FIRST_REPORT_INSTRUCTIONS,
-                    {
-                        "first": first.text[:STORY_EXCERPT_LIMIT],
-                        "second": incoming.text[:STORY_EXCERPT_LIMIT],
-                    },
+                # The local model's answer depends on report order, so the
+                # event must match both ways; the second call runs only when
+                # the first one agrees.
+                pair = (
+                    first.text[:STORY_EXCERPT_LIMIT],
+                    incoming.text[:STORY_EXCERPT_LIMIT],
                 )
-                if (
-                    not isinstance(result, dict)
-                    or type(result.get("same_event")) is not bool
-                ):
-                    raise ModelResponseError(
-                        "The model returned an invalid event identity decision.",
-                        reason="invalid_decision",
-                    )
-                if not result["same_event"]:
+                if not all(self._same_event(*order) for order in (pair, pair[::-1])):
                     decision = ModelDecision("uncertain", None, (incoming_id,))
         record_grouping(
             "model_decision",
@@ -423,6 +414,19 @@ class ModelClient:
             story_id=decision.story_id,
         )
         return decision
+
+    def _same_event(self, first: str, second: str) -> bool:
+        result = self._complete(
+            "model_comparison",
+            _FIRST_REPORT_INSTRUCTIONS,
+            {"first": first, "second": second},
+        )
+        if not isinstance(result, dict) or type(result.get("same_event")) is not bool:
+            raise ModelResponseError(
+                "The model returned an invalid event identity decision.",
+                reason="invalid_decision",
+            )
+        return result["same_event"]
 
     def match_criteria(
         self, source: ModelSource, criteria: Mapping[str, str]
