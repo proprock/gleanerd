@@ -61,8 +61,10 @@ ignore = ["commercial_promotion"]
 
 A list takes the same `processing`, `keep_uncertain`, `highlight` and `ignore`
 settings as a Telegram folder, and `enabled = false` skips it. A criterion that
-is not bound is not applied. Each URL becomes an RSS source named
-`rss-<hash of the URL>`. A URL in several lists is one source with the most
+is not bound is not applied. Each URL becomes an RSS source named from its address without
+the scheme, the words `data`, `index`, `rss` and `atom`, and the extension:
+`https://techcrunch.com/feed/` is `rss-techcrunch-com-feed`,
+`https://xkcd.com/rss.xml` is `rss-xkcd-com`. A repeated name gets `-2`, `-3`. A URL in several lists is one source with the most
 restrictive processing permission, and a highlight wins over an ignore. A
 source in `[sources]` can still set its own bindings. Restart after editing a
 list file.

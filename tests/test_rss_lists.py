@@ -166,3 +166,52 @@ def test_list_key_must_be_a_plain_name(tmp_path):
             '[rss.lists."a b"]\nfile = "feeds.txt"\n',
             **{"feeds.txt": ""},
         )
+
+
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        (
+            "https://exampleusername.livejournal.com/data/atom",
+            "rss-exampleusername-livejournal-com",
+        ),
+        (
+            "https://otherusername.livejournal.com/data/rss",
+            "rss-otherusername-livejournal-com",
+        ),
+        ("https://techcrunch.com/feed/", "rss-techcrunch-com-feed"),
+        ("https://feeds.bbci.co.uk/news/rss.xml", "rss-feeds-bbci-co-uk-news"),
+        ("https://www.theverge.com/rss/index.xml", "rss-www-theverge-com"),
+        ("https://www.wired.com/feed/rss", "rss-www-wired-com-feed"),
+        ("https://xkcd.com/rss.xml", "rss-xkcd-com"),
+        (
+            "http://Example.com:8080/Blog/feed.php?cat=3",
+            "rss-example-com-blog-feed-cat-3",
+        ),
+    ],
+)
+def test_source_names_are_read_from_the_feed_address(url, expected):
+    from gleanerd.config import rss_source_id
+
+    assert rss_source_id(url) == expected
+
+
+def test_feeds_with_the_same_name_get_a_number_and_never_replace_a_source(tmp_path):
+    config = _load(
+        tmp_path,
+        """
+        [sources.rss-xkcd-com]
+        kind = "rss"
+        url = "https://other.example/feed"
+
+        [rss.lists.it]
+        file = "feeds.txt"
+        """,
+        **{"feeds.txt": "https://xkcd.com/rss.xml\nhttps://xkcd.com/atom.xml\n"},
+    )
+
+    assert rss_sources(config) == {
+        "rss-xkcd-com": "https://other.example/feed",
+        "rss-xkcd-com-2": "https://xkcd.com/rss.xml",
+        "rss-xkcd-com-3": "https://xkcd.com/atom.xml",
+    }
