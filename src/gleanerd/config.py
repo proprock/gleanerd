@@ -119,11 +119,14 @@ class TelegramHistory:
     ``initial`` of them when ``initial`` is positive. With ``initial_hours``
     zero it imports its ``initial`` most recent posts; with both zero it only
     saves the position, so the channel starts with posts published after it.
+    With ``unread``, the first import also skips posts the reader has already
+    read in Telegram; the other limits still apply.
     """
 
     page_size: int = 50
     initial: int = 0
     initial_hours: int = 24
+    unread: bool = False
 
 
 def telegram_history_page_size(value: object, label: str) -> int:
@@ -441,7 +444,14 @@ def _telegram_history(data: dict[str, object]) -> TelegramHistory:
             telegram.get("initial_history_hours", TelegramHistory.initial_hours),
             "telegram.initial_history_hours",
         ),
+        unread=_initial_history_unread(telegram.get("initial_history_unread", False)),
     )
+
+
+def _initial_history_unread(value: object) -> bool:
+    if type(value) is not bool:
+        raise ConfigError("telegram.initial_history_unread must be true or false.")
+    return value
 
 
 def _rss_lists(

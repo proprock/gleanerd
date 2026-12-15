@@ -188,6 +188,10 @@ def test_topics_may_share_a_channel_and_disabled_ones_stay_outputs(tmp_path):
             ),
             "requires require as nonempty strings",
         ),
+        (
+            "[telegram]\ninitial_history_unread = 1\n",
+            "initial_history_unread must be true or false",
+        ),
         ("[processing]\nkeyword_weight = 2\n", "keyword_weight must be a number"),
         ("[processing]\ntopic_margin = true\n", "topic_margin must be a number"),
         (

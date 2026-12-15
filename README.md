@@ -308,7 +308,10 @@ A new channel, one without a saved position, imports its posts of the last
 number when it is positive. With `initial_history_hours = 0` the channel imports
 its `initial_history` latest posts instead, and with both zero it only saves the
 position of its latest post, so it starts with posts published after the first
-start. Later starts recover newer history from the saved cursor in pages of
+start. With `initial_history_unread = true` the first import also skips
+posts the reader has already read in Telegram (the channel's read mark at that
+moment); the hours and count limits still apply. Later starts recover newer
+history from the saved cursor, not from the read mark, in pages of
 `history_page_size` posts. Live posts, captions and edits are stored as they arrive. Albums
 settle for five seconds before processing.
 
@@ -322,6 +325,8 @@ initial_history_hours = 24
 # position. With the window: the most posts it imports; 0 means no limit.
 # A count larger than history_page_size is read in several pages.
 initial_history = 0
+# A new channel imports only posts unread in Telegram, within the limits above.
+initial_history_unread = false
 ```
 
 `--telegram-page-size N` and `--telegram-initial-history N` override these
