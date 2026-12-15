@@ -1,3 +1,4 @@
+import hashlib
 import re
 import tomllib
 from collections.abc import Iterator
@@ -15,6 +16,9 @@ DEFAULT_ANNOUNCEMENT_MAX_CHARS = 256
 
 type CriterionAction = Literal["highlight", "ignore"]
 type CriterionBinding = CriterionAction | Literal["disable"]
+
+# A lower rank is more restrictive.
+PERMISSION_RANK = {"disabled": 0, "local": 1, "external": 2}
 
 _CONFIG_KEY = re.compile(r"[A-Za-z0-9_-]+")
 _CHANNEL_ID_OFFSET = 1_000_000_000_000
@@ -263,6 +267,7 @@ def load_config(path: Path) -> Config:
 
     criteria = _criteria(data)
     sources = _table(data, "sources")
+    list_sources, list_keep, list_bindings = _rss_lists(data, criteria, path.parent)
     overrides = {
         source: bindings
         for source in sources
@@ -276,8 +281,10 @@ def load_config(path: Path) -> Config:
         )
     }
 
+    overrides |= list_bindings
     return Config(
-        sources=sources,
+        sources={**list_sources, **sources},
+        keep_uncertain_sources=frozenset(list_keep),
         topics=topics,
         interests=_table(data, "interests"),
         model=_table(data, "model"),
@@ -374,6 +381,76 @@ def _telegram_history(data: dict[str, object]) -> TelegramHistory:
             "telegram.initial_history",
         ),
     )
+
+
+def _rss_lists(
+    data: dict[str, object], criteria: dict[str, str], base: Path
+) -> tuple[dict[str, object], set[str], dict[str, dict[str, CriterionBinding]]]:
+    """Expand named RSS list files into ordinary RSS sources."""
+    lists = _table(_table(data, "rss"), "lists")
+    sources: dict[str, dict[str, str]] = {}
+    keep_uncertain: set[str] = set()
+    bindings: dict[str, dict[str, CriterionBinding]] = {}
+    for key in lists:
+        if not _CONFIG_KEY.fullmatch(key):
+            raise ConfigError(
+                "RSS list keys must use letters, digits, underscores or hyphens."
+            )
+        settings = _table(lists, key)
+        label = f"RSS list '{key}'"
+        enabled = settings.get("enabled", True)
+        if not isinstance(enabled, bool):
+            raise ConfigError(f"{label} requires a boolean enabled setting.")
+        name = settings.get("file")
+        if not isinstance(name, str) or not name.strip():
+            raise ConfigError(f"{label} requires a nonempty file path.")
+        permission = _processing_permission(settings.get("processing", "local"), label)
+        list_bindings = _criterion_bindings(settings, criteria, label)
+        keep = settings.get("keep_uncertain", False)
+        if type(keep) is not bool:
+            raise ConfigError(f"{label} requires a boolean keep_uncertain setting.")
+        if not enabled:
+            continue
+        for url in _feed_urls(base / name, label, name):
+            source_id = "rss-" + hashlib.sha256(url.encode()).hexdigest()[:10]
+            previous = sources.get(source_id)
+            if previous is None or (
+                PERMISSION_RANK[permission] < PERMISSION_RANK[previous["processing"]]
+            ):
+                sources[source_id] = {
+                    "kind": "rss",
+                    "url": url,
+                    "processing": permission,
+                }
+            if keep:
+                keep_uncertain.add(source_id)
+            if list_bindings:
+                merged = bindings.setdefault(source_id, {})
+                for criterion, action in list_bindings.items():
+                    if criterion not in merged or action == "highlight":
+                        merged[criterion] = action
+    return {**sources}, keep_uncertain, bindings
+
+
+def _feed_urls(path: Path, label: str, name: str) -> list[str]:
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError, UnicodeError:
+        raise ConfigError(
+            f"{label} cannot read its file '{name}'. Check the path and encoding."
+        ) from None
+    urls = []
+    for number, line in enumerate(text.splitlines(), 1):
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if not _is_http_url(line) or any(ch.isspace() for ch in line):
+            raise ConfigError(
+                f"{label} file '{name}' line {number} must be an HTTP or HTTPS "
+                "feed URL, a blank line or a # comment."
+            )
+        urls.append(line)
+    return urls
 
 
 def _telegram_folders(

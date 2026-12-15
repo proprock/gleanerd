@@ -17,6 +17,7 @@ from telethon.tl.types import (
 )
 
 from gleanerd.config import (
+    PERMISSION_RANK,
     Config,
     ConfigError,
     CriterionBinding,
@@ -28,7 +29,6 @@ from gleanerd.sources.telegram import TelegramSourceError, channel_destinations
 from gleanerd.storage import telegram_channel_ids
 
 _SNAPSHOT = "telegram-folders.json"
-_PERMISSION_RANK = {"disabled": 0, "local": 1, "external": 2}
 
 
 def _in_broadcast_filter(dialog: Dialog, folder: DialogFilter) -> bool:
@@ -204,8 +204,8 @@ def apply_folder_sources(config: Config, data_dir: Path) -> Config:
                         bindings[name] = action
             if (
                 previous is None
-                or _PERMISSION_RANK[folder.processing]
-                < _PERMISSION_RANK[previous["processing"]]
+                or PERMISSION_RANK[folder.processing]
+                < PERMISSION_RANK[previous["processing"]]
             ):
                 sources[source_id] = {
                     "kind": "telegram",
@@ -215,6 +215,6 @@ def apply_folder_sources(config: Config, data_dir: Path) -> Config:
     return replace(
         config,
         sources={**sources, **config.sources},
-        keep_uncertain_sources=frozenset(keep_uncertain),
+        keep_uncertain_sources=config.keep_uncertain_sources | keep_uncertain,
         source_criteria=resolve_source_criteria(inherited, config.criterion_overrides),
     )
