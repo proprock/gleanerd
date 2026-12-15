@@ -46,6 +46,29 @@ An RSS or Atom source has `kind = "rss"` and a feed URL. If a publisher is
 unavailable, the cycle imports cached items and reports the source on
 standard error; it retries at least five minutes later.
 
+Feeds can also come from named list files, one feed URL per line (blank
+lines and `#` comments are skipped; a relative path is read from the
+configuration file's directory):
+
+```toml
+[rss.lists.it]
+file = "gleanerd-rss-it.txt"
+processing = "local"
+keep_uncertain = true
+highlight = ["priority_open_weight_models"]
+ignore = ["commercial_promotion"]
+```
+
+A list takes the same `processing`, `keep_uncertain`, `highlight` and `ignore`
+settings as a Telegram folder, and `enabled = false` skips it. A criterion that
+is not bound is not applied. Each URL becomes an RSS source named from its address without
+the scheme, the words `data`, `index`, `rss` and `atom`, and the extension:
+`https://techcrunch.com/feed/` is `rss-techcrunch-com-feed`,
+`https://xkcd.com/rss.xml` is `rss-xkcd-com`. A repeated name gets `-2`, `-3`. A URL in several lists is one source with the most
+restrictive processing permission, and a highlight wins over an ignore. A
+source in `[sources]` can still set its own bindings. Restart after editing a
+list file.
+
 A Telegram source has `kind = "telegram"` and a public username, numeric
 channel ID or private post link. The reader account must have joined the
 channel. Input channels can also come from a Telegram folder of the
