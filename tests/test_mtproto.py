@@ -341,7 +341,7 @@ def test_mtproto_exact_test_sample_uses_original_media_and_code(
 
     monkeypatch.setattr("gleanerd.app.open_mtproto_sender", open_sender)
     result = export_test_digest(
-        config, "tech", sources=urls, with_code=True, data_dir=tmp_path
+        config, "news.tech", sources=urls, with_code=True, data_dir=tmp_path
     )
     assert result.sent == (4 if debug else 2)
     assert "Python test 3" in sender.parts[0]
@@ -359,7 +359,7 @@ def test_mtproto_exact_test_sample_uses_original_media_and_code(
             == 0
         )
     assert undo_test_digest(data_dir=tmp_path) == (4 if debug else 2)
-    assert opened == [(tmp_path, (config.destinations["tech"],))] * 2
+    assert opened == [(tmp_path, (config.destinations["news.tech"],))] * 2
     assert sender.deleted == ([4, 3, 2, 1] if debug else [2, 1])
 
 
@@ -507,7 +507,7 @@ def test_cli_exports_story_file_in_exact_order_with_debug_labels(tmp_path, monke
                 "--config",
                 str(config),
                 "--test-send-digest",
-                "tech",
+                "news.tech",
                 "--test-digest-file",
                 str(file),
             ]
@@ -640,7 +640,7 @@ def test_test_export_sends_every_selected_story_in_its_own_message(
         yield Sender()
 
     monkeypatch.setattr("gleanerd.app.open_mtproto_sender", open_sender)
-    assert export_test_digest(config, "tech", data_dir=tmp_path).sent == 12
+    assert export_test_digest(config, "news.tech", data_dir=tmp_path).sent == 12
     shown = [[name for name in names if name in html] for html in sent]
     assert all(len(found) == 1 for found in shown)
     assert sorted(found for (found,) in shown) == names

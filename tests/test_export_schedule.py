@@ -114,7 +114,7 @@ def test_preview_does_not_consume_edition_and_export_includes_new_sources(
         assert save_processing_result(
             db,
             item,
-            Story("first", "The telescope detected a comet.", "science", 1, 1),
+            Story("first", "The telescope detected a comet.", "news.science", 1, 1),
             contribution="repeat",
         )
 
@@ -188,7 +188,7 @@ def test_hourly_window_previews_a_ready_retry_from_a_prior_day(tmp_path):
     """)
     config = load_config(config_file)
     prior = _DUE - timedelta(days=1)
-    part = DigestPart("science", _CHANNEL, "Persisted <b>HTML</b>", 14, ())
+    part = DigestPart("news.science", _CHANNEL, "Persisted <b>HTML</b>", 14, ())
     sent = []
 
     class Sender:
@@ -255,7 +255,7 @@ def test_saved_part_is_not_sent_after_destination_changes(tmp_path):
             pytest.fail("An obsolete destination must never be contacted.")
 
     with closing(open_database(path)) as db:
-        part = DigestPart("science", _CHANNEL, "Persisted part", 14, ())
+        part = DigestPart("news.science", _CHANNEL, "Persisted part", 14, ())
         assert stage_edition(db, "daily/2026-12-10", [part], now=_DUE)
 
     report = export_due_digest(

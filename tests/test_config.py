@@ -9,8 +9,8 @@ def test_example_configuration_loads():
     config = load_config(Path("config.example.toml"))
 
     assert config.destinations == {
-        "technology": -1001234567890,
-        "science": "@example_science",
+        "news.technology": -1001234567890,
+        "news.science": "@example_science",
     }
     source = config.sources["example_rss"]
     assert isinstance(source, dict)
@@ -39,7 +39,7 @@ def test_configuration_resolves_channel_destinations(tmp_path, destination, expe
         f"[telegram.folders.news.topics.science.telegram]\nchannel = {destination}\n"
     )
 
-    assert load_config(path).destinations == {"science": expected}
+    assert load_config(path).destinations == {"news.science": expected}
 
 
 @pytest.mark.parametrize(
@@ -94,8 +94,8 @@ def test_topics_without_channels_are_managed_by_title(tmp_path):
         "[telegram.folders.news.topics.tech.telegram]\nchannel = -1001234567890\n"
     )
     config = load_config(path)
-    assert config.managed_topics == {"science": "News.Science"}
-    assert config.destinations == {"tech": -1001234567890}
+    assert config.managed_topics == {"news.science": "News.Science"}
+    assert config.destinations == {"news.tech": -1001234567890}
     assert config.output_folder == "Out"
 
     path.write_text(
@@ -136,7 +136,10 @@ def test_topics_may_share_a_channel_and_disabled_ones_stay_outputs(tmp_path):
     )
 
     config = load_config(path)
-    assert config.destinations == {"tech": -1001234567890, "games": -1001234567890}
+    assert config.destinations == {
+        "news.tech": -1001234567890,
+        "news.games": -1001234567890,
+    }
     assert config.export_channels == {-1001234567890, -1001234567891}
 
 
@@ -158,14 +161,6 @@ def test_topics_may_share_a_channel_and_disabled_ones_stay_outputs(tmp_path):
                 "[telegram.folders.news.topics.b]\nuncertain = true\n"
             ),
             "keep one",
-        ),
-        (
-            (
-                "[telegram.folders.a]\ntitle = 'A'\n[telegram.folders.a.topics.x.telegram]\n"
-                "channel = -1001234567890\n[telegram.folders.b]\ntitle = 'B'\n"
-                "[telegram.folders.b.topics.x.telegram]\nchannel = -1001234567891\n"
-            ),
-            "keys must be unique",
         ),
         ("[topics.science]\n", r"telegram\.folders\.<folder>\.topics"),
         (
@@ -245,3 +240,23 @@ def test_invalid_link_title_length_is_rejected(tmp_path, value):
     path.write_text(f"[export.telegram]\nlink_title_length = {value}\n")
     with pytest.raises(ConfigError, match="link_title_length.*at least 20"):
         load_config(path)
+
+
+def test_folders_may_reuse_topic_keys(tmp_path):
+    from gleanerd.config import load_config
+
+    path = tmp_path / "config.toml"
+    path.write_text(
+        "[telegram.folders.it]\ntitle = 'IT'\n"
+        "[telegram.folders.it.topics.misc]\ntitle = 'IT.misc'\nuncertain = true\n"
+        "[telegram.folders.politics]\ntitle = 'Politics'\n"
+        "[telegram.folders.politics.topics.misc]\ntitle = 'Politics.misc'\n"
+        "uncertain = true\n"
+    )
+
+    config = load_config(path)
+    assert config.managed_topics == {
+        "it.misc": "IT.misc",
+        "politics.misc": "Politics.misc",
+    }
+    assert config.topic_folders == {"it.misc": "it", "politics.misc": "politics"}

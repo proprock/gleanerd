@@ -89,10 +89,10 @@ terms = ["open source", "license"]
 [telegram.folders.tech.topics.opensource.telegram]
 channel = "https://t.me/c/1234567890/42"
 
-[telegram.folders.tech.topics.it_misc]
+[telegram.folders.tech.topics.misc]
 title = "IT.misc"
 uncertain = true
-[telegram.folders.tech.topics.it_misc.telegram]
+[telegram.folders.tech.topics.misc.telegram]
 channel = "https://t.me/c/1234567890/43"
 ```
 
@@ -102,9 +102,9 @@ folders is ingested once with the most restrictive processing permission and
 uses the topics of the first of them in the configuration.
 
 Topics belong to an input folder. A story is routed among the topics of the
-folder of its first post; `[interests]` applies to every folder. Topic keys
-are unique across folders, and `title` names the topic, for example after its
-channel. `keep_uncertain = true` sends items whose topic the model cannot
+folder of its first post; `[interests]` applies to every folder. A topic is
+known as `<folder>.<topic>` (here `tech.opensource`), so each folder may have
+its own `misc`, and `title` names the topic, for example after its channel. `keep_uncertain = true` sends items whose topic the model cannot
 decide to the folder's topic marked `uncertain = true` (at most one, without
 terms or priority); without it they are rejected. With several topics, a
 folder post for which the topic selection finds none gets a second,

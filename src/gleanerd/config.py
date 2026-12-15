@@ -577,11 +577,8 @@ def _folder_topics(
                 raise ConfigError(
                     "Topic keys must use letters, digits, underscores or hyphens."
                 )
-            if topic in topics:
-                raise ConfigError(
-                    f"Topic key '{topic}' is used in folders "
-                    f"'{topic_folders[topic]}' and '{folder}'; keys must be unique."
-                )
+            # A topic is known as <folder>.<topic>, so folders may reuse keys.
+            key = f"{folder}.{topic}"
             values = _table(folder_topics, topic)
             enabled = values.get("enabled", True)
             if not isinstance(enabled, bool):
@@ -607,10 +604,10 @@ def _folder_topics(
                     uncertain = topic
             channel = _table(values, "telegram").get("channel")
             if channel is not None:
-                destination = _normalize_destination(topic, channel)
+                destination = _normalize_destination(key, channel)
                 export_channels.add(destination)
                 if enabled:
-                    destinations[topic] = destination
+                    destinations[key] = destination
             elif enabled:
                 if not isinstance(title, str):
                     raise ConfigError(
@@ -622,10 +619,10 @@ def _folder_topics(
                         f"Two topics would create a channel titled '{title}'; "
                         "give them different titles or one telegram.channel."
                     )
-                managed[topic] = title
+                managed[key] = title
             if enabled:
-                topics[topic] = values
-                topic_folders[topic] = folder
+                topics[key] = values
+                topic_folders[key] = folder
     return topics, topic_folders, destinations, export_channels, managed
 
 

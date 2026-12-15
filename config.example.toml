@@ -54,7 +54,7 @@ processing = "local"
 # highlight = ["priority_open_weight_models"]
 # ignore = ["commercial_promotion"]
 
-# Topic keys are unique across folders. A topic names its Telegram channel, or
+# A topic is known as <folder>.<topic>. It names its Telegram channel, or
 # the listener creates a channel named by its title. Several topics may share
 # a channel.
 [telegram.folders.news.topics.technology]
@@ -76,10 +76,10 @@ channel = "https://t.me/example_science"
 # Folder posts with keep_uncertain whose topic the model cannot decide; an
 # explicit rejection still drops them. At most one per folder, without terms
 # or priority.
-# [telegram.folders.news.topics.news_misc]
+# [telegram.folders.news.topics.misc]
 # title = "News.misc"
 # uncertain = true
-# [telegram.folders.news.topics.news_misc.telegram]
+# [telegram.folders.news.topics.misc.telegram]
 # channel = "https://t.me/c/1234567890/43"
 
 [interests]

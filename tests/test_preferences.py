@@ -60,10 +60,10 @@ def test_profile_exception_and_topic_priority_apply_to_future_articles(tmp_path)
 
         assert select_stories(db, config, client=None, limit=10) == 3
         first, ad, exception = story_selections(db)
-        assert first.primary_topic == "tech"
-        assert first.secondary_tags == ("business",)
+        assert first.primary_topic == "news.tech"
+        assert first.secondary_tags == ("news.business",)
         assert ad.primary_topic is None and ad.relevance == 0
-        assert exception.primary_topic == "tech"
+        assert exception.primary_topic == "news.tech"
         assert "pricing change" in exception.reason
 
         profile_path.write_text(
@@ -472,12 +472,12 @@ def test_one_enabled_topic_uses_boolean_on_first_attempt(tmp_path):
 @pytest.mark.parametrize(
     ("length", "media", "decision", "expected"),
     [
-        (41, True, None, "misc"),
-        (256, False, None, "misc"),
-        (260, False, None, "misc"),
-        (830, None, None, "misc"),
+        (41, True, None, "tech.misc"),
+        (256, False, None, "tech.misc"),
+        (260, False, None, "tech.misc"),
+        (830, None, None, "tech.misc"),
         (260, True, False, None),
-        (400, True, True, "it"),
+        (400, True, True, "tech.it"),
     ],
 )
 def test_folder_keeps_uncertain_topic_only_for_new_decisions(
