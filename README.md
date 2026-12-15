@@ -240,6 +240,12 @@ uv run --locked gleanerd --config .local/config.toml --undo-test-digest
 - `--test-digest-file PATH`: exact story versions, one `story-id version` per
   line, `#` for comments. Archived versions are allowed. It cannot be combined
   with the other options.
+- `--test-reaction-memory PATH` (development aid, also with
+  `--sync-reactions`): a private JSON file that records each test message's
+  source links and the reader's latest reactions on it. A later test export
+  puts the remembered reactions on a story whose source links are exactly the
+  same, in any order, so a replay needs labels only for changed stories. The
+  latest label for a link set wins.
 
 Undo deletes every confirmed message recorded in the test journal. If a
 confirmation was lost, remove leftover messages by hand and run

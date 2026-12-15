@@ -23,7 +23,12 @@ from gleanerd.config import (
     telegram_sources,
 )
 from gleanerd.decisions import print_decisions
-from gleanerd.digest import DigestEntry, build_digest_entries, describe_digest_entries
+from gleanerd.digest import (
+    DigestEntry,
+    build_digest_entries,
+    describe_digest_entries,
+    is_source_url,
+)
 from gleanerd.export.bot import BotSender
 from gleanerd.export.delivery import (
     DispatchResult,
@@ -40,6 +45,13 @@ from gleanerd.export.delivery import (
     with_attachments,
 )
 from gleanerd.export.mtproto import open_mtproto_sender
+from gleanerd.export.reaction_memory import (
+    ReactionSetter,
+    record_reactions,
+    record_sent,
+    remembered_reactions,
+    restore_reactions,
+)
 from gleanerd.export.summary import (
     UnreadMarker,
     close_exports,
@@ -363,6 +375,7 @@ def export_test_digest(
     with_code: bool = False,
     data_dir: Path = Path(".local"),
     sender: TestRunSender | None = None,
+    reaction_memory: Path | None = None,
 ) -> DispatchResult:
     destination = config.destinations.get(topic)
     if not isinstance(destination, int):
@@ -415,6 +428,10 @@ def export_test_digest(
             limit = len(sources)
         if sender is None:
             sender = stack.enter_context(open_mtproto_sender(data_dir, (destination,)))
+        if reaction_memory is not None:
+            if not isinstance(sender, ReactionSetter):
+                raise ConfigError("This Telegram sender cannot restore reactions.")
+            remembered_reactions(reaction_memory)  # Reject a broken file first.
         updates = []
         media = {}
         for routed_topic, update in candidates:
@@ -451,8 +468,42 @@ def export_test_digest(
         result = send_test_parts(
             db, sender, destination, with_attachments(media, parts)
         )
+        if reaction_memory is not None:
+            _remember_test_links(db, sender, destination, entries, reaction_memory)
         _close_test_export(db, config, sender, destination, now=_utc_now())
         return result
+
+
+def _remember_test_links(
+    db: Connection,
+    sender: Sender,
+    destination: int,
+    entries: Sequence[DigestEntry],
+    path: Path,
+) -> None:
+    """Journal each test message's links and restore matching owner labels."""
+    links = {
+        (entry.story_id, entry.number): [
+            link.url for link in entry.source_links if is_source_url(link.url)
+        ]
+        for entry in entries
+    }
+    # The first message of a version carries the label, also for an album.
+    sent = {
+        row["message_id"]: links[(row["story_id"], row["number"])]
+        for row in db.execute(
+            """SELECT min(message_id) AS message_id, story_id, number
+            FROM telegram_reaction_targets
+            WHERE destination = ? AND is_test = 1 AND active = 1
+            GROUP BY story_id, number""",
+            (str(destination),),
+        )
+        if (row["story_id"], row["number"]) in links
+    }
+    assert isinstance(sender, ReactionSetter)
+    restored = restore_reactions(path, sender, destination, sent)
+    record_sent(path, destination, sent.items())
+    print(f"Remembered reactions restored: {restored} of {len(sent)}.")
 
 
 def _close_test_export(
@@ -556,16 +607,20 @@ def collect_telegram_reactions(
     *,
     data_dir: Path = Path(".local"),
     clock: Callable[[], datetime] = _utc_now,
+    reaction_memory: Path | None = None,
 ) -> ReactionSync:
     database = data_dir / "gleanerd.sqlite3"
     if not database.exists():
         return ReactionSync()
     destinations = tuple(config.destinations.values())
+    result = ReactionSync()
     with export_lock(data_dir), closing(open_database(database)) as db:
-        if not has_reaction_targets(db, destinations):
-            return ReactionSync()
-        with open_mtproto_sender(data_dir, destinations) as reader:
-            return sync_reactions(db, destinations, reader, now=clock())
+        if has_reaction_targets(db, destinations):
+            with open_mtproto_sender(data_dir, destinations) as reader:
+                result = sync_reactions(db, destinations, reader, now=clock())
+        if reaction_memory is not None:
+            record_reactions(db, reaction_memory)
+        return result
 
 
 def _run_export(
@@ -876,6 +931,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="Select exact story versions from a local file in its listed order.",
     )
     parser.add_argument(
+        "--test-reaction-memory",
+        type=Path,
+        metavar="PATH",
+        help=(
+            "Development aid: a private JSON file of test labels. Test export "
+            "restores the owner's reactions on stories with the same source "
+            "links; --sync-reactions records new ones."
+        ),
+    )
+    parser.add_argument(
         "--test-digest-with-code",
         action="store_true",
         help="Include original code in a test selected by URL using MTProto.",
@@ -894,6 +959,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         or args.test_digest_with_code
     ):
         parser.error("Test sample options require --test-send-digest.")
+    if args.test_reaction_memory is not None and not (
+        args.test_send_digest is not None or args.sync_reactions
+    ):
+        parser.error(
+            "--test-reaction-memory requires --test-send-digest or --sync-reactions."
+        )
     if args.test_digest_file is not None and (
         args.test_digest_source
         or args.test_digest_limit is not None
@@ -949,7 +1020,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                     )
             return 0
         if args.sync_reactions:
-            reactions = collect_telegram_reactions(config)
+            reactions = collect_telegram_reactions(
+                config, reaction_memory=args.test_reaction_memory
+            )
             print(
                 f"Telegram reactions checked: {reactions.checked}. Changes: {reactions.changed}. Failed channels: {reactions.failed_channels}."
             )
@@ -977,6 +1050,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 sources=args.test_digest_source or (),
                 source_file=args.test_digest_file,
                 with_code=args.test_digest_with_code,
+                reaction_memory=args.test_reaction_memory,
             )
             _print_dispatch(delivery)
             return int(bool(delivery.rejected or delivery.uncertain))
