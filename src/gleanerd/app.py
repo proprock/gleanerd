@@ -3,6 +3,7 @@ import asyncio
 import json
 import os
 import sys
+from collections import Counter
 from collections.abc import Callable, Sequence
 from contextlib import ExitStack, closing
 from dataclasses import dataclass, replace
@@ -88,9 +89,11 @@ from gleanerd.preferences import select_stories
 from gleanerd.processing.pipeline import process_batch
 from gleanerd.processing.repeats import group_exact_copies
 from gleanerd.reactions import (
+    REACTION_MEANINGS,
     ReactionReader,
     ReactionSync,
     has_reaction_targets,
+    rejection_reactions,
     retire_test_reaction_targets,
     sync_reactions,
 )
@@ -802,6 +805,16 @@ def _print_status() -> None:
     if database.exists():
         with closing(open_database(database)) as db:
             counts, issues = delivery_status(db)
+            labels = Counter(rejection_reactions(db).values())
+        if labels:
+            print(
+                "Trash reactions: "
+                + ", ".join(
+                    f"{REACTION_MEANINGS.get(symbol, symbol)} {labels[symbol]}"
+                    for symbol in sorted(labels)
+                )
+                + " (no = false rejection)"
+            )
         if counts:
             print(
                 "Telegram deliveries "

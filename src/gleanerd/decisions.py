@@ -169,7 +169,15 @@ def print_decisions(
     """,
         (outcome, outcome, publication_id, publication_id, limit),
     )
+    # Storage imports this module, so the reaction helpers load here.
+    from gleanerd.reactions import REACTION_MEANINGS, rejection_reactions
+
+    reactions = rejection_reactions(db)
     for row in rows:
         record = dict(row)
         record["matched"] = json.loads(record["matched"])
+        reaction = reactions.get((record["publication_id"], record["revision"]))
+        if reaction is not None:
+            record["owner_reaction"] = reaction
+            record["owner_meaning"] = REACTION_MEANINGS.get(reaction, "unknown")
         print(json.dumps(record, ensure_ascii=False))

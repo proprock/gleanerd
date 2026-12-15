@@ -60,6 +60,44 @@ def register_reaction_target(
     )
 
 
+def register_rejected_target(
+    db: Connection,
+    destination: Destination,
+    ids: Sequence[int],
+    rejected: Sequence[tuple[int, int]],
+) -> None:
+    """Follow the owner's reaction on a trash message of one rejected publication."""
+    if len(rejected) != 1:
+        return
+    ((publication, revision),) = rejected
+    db.executemany(
+        """
+        INSERT INTO telegram_reaction_targets
+            (destination, message_id, publication_id, revision, is_test)
+        VALUES (?, ?, ?, ?, 0) ON CONFLICT (destination, message_id) DO NOTHING
+        """,
+        ((str(destination), mid, publication, revision) for mid in ids),
+    )
+
+
+def rejection_reactions(db: Connection) -> dict[tuple[int, int], str]:
+    """The owner's latest reaction on each rejected publication revision."""
+    rows = db.execute(
+        """
+        SELECT t.publication_id, t.revision, o.reaction
+        FROM telegram_reaction_targets t
+        JOIN telegram_reaction_observations o ON o.id = (
+            SELECT max(id) FROM telegram_reaction_observations
+            WHERE destination = t.destination AND message_id = t.message_id
+        )
+        WHERE t.publication_id IS NOT NULL AND o.reaction IS NOT NULL
+        """
+    )
+    return {
+        (publication, revision): reaction for publication, revision, reaction in rows
+    }
+
+
 def retire_test_reaction_targets(
     db: Connection, destination: int, ids: Sequence[int]
 ) -> None:

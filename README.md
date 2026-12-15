@@ -234,6 +234,10 @@ for an existing one. Each rejected publication of the comparison window is
 sent once per revision with its text, source link and reason: `#ignore` with
 the matched criteria, or `#rejected` with the selection reason. Repeats,
 skipped posts and posts kept in an uncertain topic are not rejections.
+The owner's reaction on a trash post answers "rightly rejected?": 👎 marks a
+false rejection, 👍 a right one. `--sync-reactions` (or an export) reads them,
+`--decisions --outcome rejected` shows them as `owner_reaction` and
+`owner_meaning`, and `--status` counts them, to tune the rules.
 
 `summary` (true by default) makes the bot post a short summary below each
 nonempty export in every channel: publications decided, duplicates and

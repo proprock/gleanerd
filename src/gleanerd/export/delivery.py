@@ -17,7 +17,7 @@ from gleanerd.export.telegram import (
     TelegramAuthenticationError,
     UncertainDelivery,
 )
-from gleanerd.reactions import register_reaction_target
+from gleanerd.reactions import register_reaction_target, register_rejected_target
 from gleanerd.storage import write_transaction
 
 
@@ -388,6 +388,17 @@ def _finish(
                 )
             )
             register_reaction_target(db, part.destination, message_ids, versions)
+            rejected = tuple(
+                (row[0], row[1])
+                for row in db.execute(
+                    """
+                    SELECT publication_id, revision FROM delivery_trash
+                    WHERE destination = ? AND delivery_key = ?
+                    """,
+                    (str(part.destination), part.key),
+                )
+            )
+            register_rejected_target(db, part.destination, message_ids, rejected)
             db.execute(
                 """
                 UPDATE story_updates SET shown_at = ? WHERE shown_at IS NULL AND (story_id, number) IN (
