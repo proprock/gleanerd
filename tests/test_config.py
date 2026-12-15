@@ -115,7 +115,10 @@ def test_removed_channel_table_names_the_new_place(tmp_path):
         '[telegram.folders.news]\ntitle = "News"\n[telegram.folders.news.topics.science]\n[export.telegram.channels]\nscience = -1001234567890\n'
     )
 
-    with pytest.raises(ConfigError, match=r"topics\.<key>\.telegram\.channel"):
+    with pytest.raises(
+        ConfigError,
+        match=r"telegram\.folders\.<folder>\.topics\.<key>\.telegram\.channel",
+    ):
         load_config(path)
 
 

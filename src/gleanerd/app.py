@@ -11,6 +11,8 @@ from hashlib import sha256
 from pathlib import Path
 from sqlite3 import Connection
 
+from telethon.errors import RPCError
+
 from gleanerd.albums import attachments
 from gleanerd.config import (
     Config,
@@ -825,10 +827,16 @@ async def listen_telegram(config: Config, *, data_dir: Path = Path(".local")) ->
     if not inputs and not config.telegram_folders:
         return
     async with open_user_client(data_dir / "telegram.session") as client:
-        for note in await ensure_topic_channels(
-            client, config, data_dir, bot=_bot_username()
-        ):
-            print(note, flush=True)
+        try:
+            notes = await ensure_topic_channels(
+                client, config, data_dir, bot=_bot_username()
+            )
+        except (ConfigError, ValueError, RPCError, OSError) as error:
+            # Reading news goes on; channels are created on a later start.
+            print(f"Output channels were not set up: {error}", file=sys.stderr)
+        else:
+            for note in notes:
+                print(note, flush=True)
         config = apply_topic_channels(config, data_dir)
         outputs = config.export_channels.union(config.destinations.values())
         with closing(open_database(data_dir / "gleanerd.sqlite3")) as db:

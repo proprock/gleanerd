@@ -19,7 +19,11 @@ from telethon.errors import (
     ChannelPrivateError,
     ChatNotModifiedError,
 )
-from telethon.tl.functions.channels import CreateChannelRequest, EditAdminRequest
+from telethon.tl.functions.channels import (
+    CreateChannelRequest,
+    EditAdminRequest,
+    GetChannelsRequest,
+)
 from telethon.tl.functions.messages import (
     GetDialogFiltersRequest,
     SetChatAvailableReactionsRequest,
@@ -27,11 +31,12 @@ from telethon.tl.functions.messages import (
 )
 from telethon.tl.types import (
     Channel,
+    ChannelForbidden,
     ChatAdminRights,
     ChatReactionsSome,
     DialogFilter,
+    InputChannel,
     InputPeerChannel,
-    PeerChannel,
     ReactionEmoji,
     TextWithEntities,
 )
@@ -98,17 +103,33 @@ def apply_topic_channels(config: Config, data_dir: Path) -> Config:
     )
 
 
-async def _existing_channel(client: TelegramClient, peer_id: object) -> Channel | None:
-    if type(peer_id) is not int:
+async def _existing_channel(
+    client: TelegramClient, entry: dict[str, object]
+) -> Channel | None:
+    """The recorded channel, or None only when Telegram says it is gone.
+
+    Other failures propagate, so an unreachable Telegram never causes a
+    duplicate channel.
+    """
+    peer_id, access_hash = entry.get("channel"), entry.get("access_hash")
+    if type(peer_id) is not int or type(access_hash) is not int:
         return None
     channel_id, _ = utils.resolve_id(peer_id)
     try:
-        channel = await client.get_entity(PeerChannel(channel_id))
-    except ValueError, ChannelInvalidError, ChannelPrivateError:
+        result = await client(
+            GetChannelsRequest([InputChannel(channel_id, access_hash)])
+        )
+    except ChannelInvalidError, ChannelPrivateError:
         return None
-    if isinstance(channel, Channel) and channel.broadcast and not channel.left:
-        return channel
-    return None
+    chats = getattr(result, "chats", ())
+    channel = next(
+        (chat for chat in chats if getattr(chat, "id", None) == channel_id), None
+    )
+    if isinstance(channel, ChannelForbidden):
+        return None
+    if isinstance(channel, Channel):
+        return channel if channel.broadcast and not channel.left else None
+    raise ConfigError("Telegram did not confirm a recorded output channel.")
 
 
 async def _create_channel(client: TelegramClient, title: str) -> Channel:
@@ -212,10 +233,14 @@ async def ensure_topic_channels(
     channels = []
     for topic, title in config.managed_topics.items():
         entry = state.get(topic)
-        channel = await _existing_channel(client, entry["channel"]) if entry else None
+        channel = await _existing_channel(client, entry) if entry else None
         if entry is None or channel is None:
             channel = await _create_channel(client, title)
-            entry = {"channel": utils.get_peer_id(channel), "ready": False}
+            entry = {
+                "channel": utils.get_peer_id(channel),
+                "access_hash": channel.access_hash,
+                "ready": False,
+            }
             state[topic] = entry
             _save_state(data_dir, state)
             notes.append(f"Created Telegram channel '{title}' for topic '{topic}'.")

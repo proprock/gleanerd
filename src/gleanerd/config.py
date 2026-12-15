@@ -215,8 +215,8 @@ def load_config(path: Path) -> Config:
         raise ConfigError("Remove export.schedule to enable stream delivery.")
     if "channels" in telegram:
         raise ConfigError(
-            "export.telegram.channels was removed: set each topic's channel "
-            "in topics.<key>.telegram.channel."
+            "export.telegram.channels was removed: set each topic's channel in "
+            "telegram.folders.<folder>.topics.<key>.telegram.channel."
         )
     processing = _table(data, "processing")
     _reject_removed(processing, "processing", _REMOVED_PROCESSING)

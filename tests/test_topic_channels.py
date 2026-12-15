@@ -5,7 +5,12 @@ from typing import cast
 
 import pytest
 from telethon import TelegramClient
-from telethon.tl.functions.channels import CreateChannelRequest, EditAdminRequest
+from telethon.errors import ChannelInvalidError, FloodWaitError
+from telethon.tl.functions.channels import (
+    CreateChannelRequest,
+    EditAdminRequest,
+    GetChannelsRequest,
+)
 from telethon.tl.functions.messages import (
     GetDialogFiltersRequest,
     UpdateDialogFilterRequest,
@@ -44,10 +49,7 @@ class FakeTelegram:
         self.fail_admin = fail_admin
 
     async def get_entity(self, peer):
-        try:
-            return self.channels[peer.channel_id]
-        except KeyError:
-            raise ValueError("unknown channel") from None
+        raise ValueError("A user session cannot find an uncached channel.")
 
     async def get_input_entity(self, name):
         assert name == "gleaner_bot"
@@ -59,6 +61,11 @@ class FakeTelegram:
             channel = _channel(500 + len(self.channels), request.title)
             self.channels[channel.id] = channel
             return SimpleNamespace(chats=[channel])
+        if isinstance(request, GetChannelsRequest):
+            (wanted,) = request.id
+            if wanted.channel_id not in self.channels:
+                raise ChannelInvalidError(request)
+            return SimpleNamespace(chats=[self.channels[wanted.channel_id]])
         if isinstance(request, EditAdminRequest) and self.fail_admin:
             raise ConnectionError("interrupted")
         if isinstance(request, GetDialogFiltersRequest):
@@ -115,7 +122,7 @@ def test_a_second_start_creates_nothing(tmp_path):
     client.requests.clear()
 
     assert _ensure(client, tmp_path) == []
-    assert client.kinds() == ["GetDialogFiltersRequest"]
+    assert client.kinds() == ["GetChannelsRequest", "GetDialogFiltersRequest"]
 
 
 def test_an_interrupted_start_finishes_without_a_duplicate(tmp_path):
@@ -155,7 +162,8 @@ def test_without_the_bot_a_channel_waits_for_a_later_start(tmp_path):
     assert any("waits for the service bot" in note for note in notes)
     client.requests.clear()
     _ensure(client, tmp_path)
-    assert client.kinds()[:2] == [
+    assert client.kinds()[:3] == [
+        "GetChannelsRequest",
         "SetChatAvailableReactionsRequest",
         "EditAdminRequest",
     ]
@@ -173,3 +181,19 @@ def test_a_deleted_channel_of_a_configured_topic_is_created_again(tmp_path):
         "opensource": -1000000000500
     }
     assert client.kinds().count("CreateChannelRequest") == 2
+
+
+def test_an_unreachable_telegram_never_creates_a_duplicate(tmp_path):
+    client = FakeTelegram()
+    _ensure(client, tmp_path)
+
+    class Down(FakeTelegram):
+        async def __call__(self, request):
+            self.requests.append(request)
+            raise FloodWaitError(request, capture=30)
+
+    down = Down()
+    down.channels = client.channels
+    with pytest.raises(FloodWaitError):
+        _ensure(down, tmp_path)
+    assert down.kinds() == ["GetChannelsRequest"]
