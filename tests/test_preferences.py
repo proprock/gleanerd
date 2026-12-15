@@ -753,3 +753,86 @@ def test_a_line_seen_twice_is_not_a_signature(tmp_path):
         assert _Signatures(db).strip("news", "Shared line\nThree") == "Three"
         # A post made only of signature lines keeps its text.
         assert _Signatures(db).strip("news", "Shared line") == "Shared line"
+
+
+def test_a_topic_example_decides_a_story_its_description_left_close():
+    from gleanerd.config import TopicChoice
+    from gleanerd.preferences import TopicRule, _TopicRanker
+
+    text = "Snow leopards climbed into a sheep pen."
+    client = _EmbeddingModel({text: [0.0, 0.7, 0.7]})
+    topics = (
+        TopicRule("news.science", "Science: research and space", ()),
+        TopicRule("news.nature", "Nature: animals and weather", ()),
+    )
+    plain = _TopicRanker(client, TopicChoice(0.03, 0.03))
+    assert abs(plain.rank(text, topics)[0][0] - plain.rank(text, topics)[1][0]) < 1e-9
+
+    examples = {"news.nature": [[0.0, 0.6, 0.8]]}
+    ranked = _TopicRanker(client, TopicChoice(0.03, 0.03), examples).rank(text, topics)
+    assert ranked[0][1].key == "news.nature"
+    assert ranked[0][0] - ranked[1][0] > 0.03
+
+
+def _liked_story(db, destination, reaction, *, topic="news.nature", name="s1"):
+    from gleanerd.storage import Story, pending_publications, save_processing_result
+
+    save_publication(db, Publication("news", name, f"Text of {name}", _NOW))
+    item = next(
+        p for p in pending_publications(db, limit=10) if p.publication.native_id == name
+    )
+    save_processing_result(
+        db,
+        item,
+        Story(name, f"Text of {name}", topic, 1, 1),
+        contribution="original",
+        record_update=True,
+    )
+    db.execute("UPDATE stories SET topic = ? WHERE id = ?", (topic, name))
+    message = abs(hash(name)) % 10_000 + 1
+    db.execute(
+        """INSERT INTO telegram_reaction_targets
+        (destination, message_id, story_id, number, is_test) VALUES (?, ?, ?, 1, 0)""",
+        (str(destination), message, name),
+    )
+    db.execute(
+        """INSERT INTO telegram_reaction_observations
+        (destination, message_id, observed_at, reaction) VALUES (?, ?, 'now', ?)""",
+        (str(destination), message, reaction),
+    )
+    return message
+
+
+def test_a_thumbs_up_in_the_topic_channel_becomes_its_example(tmp_path):
+    from gleanerd.storage import refresh_reaction_examples, topic_example_vectors
+
+    channels = {"news.nature": -100, "news.science": -200}
+    with closing(open_database(tmp_path / "examples.db")) as db:
+        save_source(db, Source("news", "rss", "https://news.example.org/feed"))
+        liked = _liked_story(db, -100, "👍", name="liked")
+        _liked_story(db, -100, "👎", name="disliked")
+        _liked_story(db, -200, "👍", name="elsewhere")
+        refresh_reaction_examples(db, channels)
+        calls = []
+
+        def embed(texts):
+            calls.append(list(texts))
+            return [[1.0, 0.0] for _ in texts]
+
+        assert topic_example_vectors(db, channels, "embed", embed) == {
+            "news.nature": [[1.0, 0.0]]
+        }
+        assert calls == [["Text of liked"]]
+        assert topic_example_vectors(db, channels, "embed", embed) == {
+            "news.nature": [[1.0, 0.0]]
+        }
+        assert len(calls) == 1
+
+        db.execute(
+            """INSERT INTO telegram_reaction_observations
+            (destination, message_id, observed_at, reaction)
+            VALUES ('-100', ?, 'later', NULL)""",
+            (liked,),
+        )
+        refresh_reaction_examples(db, channels)
+        assert topic_example_vectors(db, channels, "embed", embed) == {}

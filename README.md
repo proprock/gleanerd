@@ -162,6 +162,10 @@ With `model.embedding` (for example `embeddinggemma:300m` on the same
 endpoint), each story is compared with the descriptions of its folder's
 topics; a keyword adds `processing.keyword_weight` (default 0.03). A lead of
 at least `processing.topic_margin` (default 0.03) over the next topic decides.
+A topic with examples also counts its closest example, half and half with its
+description: a story the owner marked 👍 in the topic's channel becomes an
+example (and stops being one when the 👍 is removed), and labeled texts can be
+imported into the `topic_examples` table. Example embeddings are cached there.
 Otherwise the chat model picks one of the three closest topics or none, from
 a closed list. Without `model.embedding` the chat model picks among all of
 the folder's topics. A source the local model may not read falls back to the
