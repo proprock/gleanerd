@@ -387,7 +387,7 @@ _NOW_archive_export = datetime(2026, 12, 12, tzinfo=UTC)
 
 _CONFIG = Config(
     sources={"news": {"processing": "local"}, "featured": {"processing": "local"}},
-    topics={"science": {"terms": ["telescope"]}},
+    topics={"science": {"keywords": ["telescope"]}},
     telegram_mode="stream",
     destinations={"science": -1001234567890},
     criteria_mode="apply",
@@ -406,7 +406,10 @@ _ORIGINAL = Publication(
 
 
 class _Model(ModelClient):
-    def _complete(self, stage, instructions, data):
+    def choose_topic(self, source, topics):
+        return next(iter(topics)), "Fixture topic."
+
+    def _complete(self, stage, instructions, data, **kwargs):
         raise AssertionError(f"Unexpected inference during {stage}")
 
     def match_criteria(self, source, criteria):
@@ -667,7 +670,7 @@ _NOW_prospective = datetime(2026, 12, 12, tzinfo=UTC)
 
 _FIRST = Config(
     sources={"news": {"processing": "local"}},
-    topics={"science": {"terms": ["telescope"]}},
+    topics={"science": {"keywords": ["telescope"]}},
     telegram_mode="stream",
     destinations={"science": -1001234567890},
 )
@@ -675,7 +678,7 @@ _FIRST = Config(
 
 _CHANGED = replace(
     _FIRST,
-    topics={"science": {"terms": ["galaxy"]}},
+    topics={"science": {"keywords": ["galaxy"]}},
     interests={"exclude": ["telescope"]},
     criteria_mode="apply",
     criteria={"spotlight": "Discovery."},
@@ -693,6 +696,11 @@ class _NoRequests:
         raise AssertionError("Unexpected inference")
 
 
+class _TopicModel(ModelClient):
+    def choose_topic(self, source, topics):
+        return next(iter(topics)), "Fixture topic."
+
+
 def _seed_prospective(db, client):
     save_source(db, Source("news", "rss", "https://example.org/feed"))
     save_publication(db, _POST)
@@ -703,7 +711,7 @@ def _seed_prospective(db, client):
 
 
 def test_restart_preserves_audit_and_delivers_existing_selection_once(tmp_path):
-    client = ModelClient(
+    client = _TopicModel(
         ModelSettings("http://127.0.0.1:8080/v1", "fixture"), opener=_NoRequests()
     )
     path = tmp_path / "gleanerd.sqlite3"
@@ -745,6 +753,9 @@ def test_edited_story_uses_the_new_criteria_and_topic_terms(tmp_path):
     evaluated = []
 
     class Model(ModelClient):
+        def choose_topic(self, source, topics):
+            return next(iter(topics)), "Fixture topic."
+
         def match_criteria(self, source, criteria):
             evaluated.append((source.text, criteria))
             return ("spotlight",), False
@@ -774,7 +785,7 @@ def test_edited_story_uses_the_new_criteria_and_topic_terms(tmp_path):
 
 
 def test_removed_route_holds_unsent_story_until_destination_returns(tmp_path):
-    client = ModelClient(
+    client = _TopicModel(
         ModelSettings("http://127.0.0.1:8080/v1", "fixture"), opener=_NoRequests()
     )
     with closing(open_database(tmp_path / "gleanerd.sqlite3")) as db:
@@ -796,7 +807,7 @@ NOW = datetime(2026, 12, 1, 12, tzinfo=UTC)
 
 CONFIG = Config(
     sources={"news": {"processing": "local"}},
-    topics={"science": {"terms": ["telescope"]}},
+    topics={"science": {"keywords": ["telescope"]}},
     destinations={"science": -100123},
     announcement_mode="lead",
     announcement_max_chars=120,

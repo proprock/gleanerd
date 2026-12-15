@@ -491,7 +491,7 @@ def _load_fixture(sample: str = "all") -> dict:
         fixture["source_criteria"] = {}
     fixture["publications"].extend(releases)
     for term in ("Unreal Engine", "Astra"):
-        fixture["topics"]["technology"]["terms"].append(term)
+        fixture["topics"]["technology"]["keywords"].append(term)
         fixture["interests"]["include"].append(term)
     for row in releases:
         if row["role"] == "original":

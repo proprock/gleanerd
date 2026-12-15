@@ -133,3 +133,32 @@ def test_trash_config_creates_a_channel_or_uses_one(tmp_path):
     )
     with pytest.raises(ConfigError, match="also a topic title"):
         load_config(path)
+
+
+def test_a_fixed_folder_post_without_its_marker_goes_to_trash(db):
+    from gleanerd.config import TelegramFolder
+    from gleanerd.preferences import select_stories
+
+    config = replace(
+        _CONFIG,
+        sources={"inbox": {"processing": "local", "folder": "mirror"}},
+        topics={"mirror.all": {"title": "Mirror", "fixed": True}},
+        topic_folders={"mirror.all": "mirror"},
+        telegram_folders={
+            "mirror": TelegramFolder("Mirror", "local", fixed=True, require=("Digest",))
+        },
+    )
+    item = _pending(db, 3, "An ordinary channel post")
+    save_processing_result(
+        db,
+        item,
+        Story("plain", "An ordinary channel post", "", 0, 1),
+        contribution="original",
+        record_update=True,
+    )
+    assert select_stories(db, config, client=None, limit=1) == 1
+
+    (part,) = trash_parts(db, config, now=_NOW, limit=10)
+
+    assert part.rejected == ((item.id, 1),)
+    assert "No required marker" in part.html

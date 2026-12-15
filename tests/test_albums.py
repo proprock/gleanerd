@@ -23,7 +23,7 @@ from gleanerd.storage import Source, open_database, save_publication, save_sourc
 NOW = datetime(2026, 12, 12, tzinfo=UTC)
 CONFIG = Config(
     sources={"news": {}},
-    topics={"space": {"terms": ["telescope"]}},
+    topics={"space": {"keywords": ["telescope"]}},
     destinations={"space": -1001234567890},
 )
 
@@ -50,11 +50,14 @@ def member(n, text="", channel=12, protected=False, at=NOW):
 
 
 class Client(ModelClient):
+    def choose_topic(self, source, topics):
+        return next(iter(topics)), "Fixture topic."
+
     def compare(self, incoming, candidates, **kwargs):
         assert incoming.text == "A correction.\n\nTelescope."
         return ModelDecision("correction", next(iter(candidates)), (incoming.id,))
 
-    def _complete(self, stage, instructions, data):
+    def _complete(self, stage, instructions, data, **kwargs):
         raise AssertionError("Unexpected inference")
 
 

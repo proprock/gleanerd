@@ -276,7 +276,7 @@ def test_mtproto_exact_test_sample_uses_original_media_and_code(
         processing = "disabled"
         folder = "news"
         [telegram.folders.news.topics.tech]
-        terms = ["python"]
+        keywords = ["python"]
         [export.telegram]
         [telegram.folders.news.topics.tech.telegram]
         channel = -1001234567890
@@ -379,7 +379,7 @@ def test_normal_export_code_matches_preview_and_is_opt_in(tmp_path, monkeypatch)
         processing = "disabled"
         folder = "news"
         [telegram.folders.news.topics.tech]
-        terms = ["python"]
+        keywords = ["python"]
         [export.telegram]
         include_code = true
         [telegram.folders.news.topics.tech.telegram]
@@ -602,7 +602,7 @@ def test_test_export_sends_every_selected_story_in_its_own_message(
         processing = "disabled"
         folder = "news"
         [telegram.folders.news.topics.tech]
-        terms = ["python"]
+        keywords = ["python"]
         [telegram.folders.news.topics.tech.telegram]
         channel = -1001234567890
     """)

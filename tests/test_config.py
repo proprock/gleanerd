@@ -149,10 +149,30 @@ def test_topics_may_share_a_channel_and_disabled_ones_stay_outputs(tmp_path):
         (
             (
                 "[telegram.folders.news]\ntitle = 'News'\n"
-                "[telegram.folders.news.topics.misc]\nuncertain = true\nterms = ['misc']\n"
+                "[telegram.folders.news.topics.misc]\nuncertain = true\nkeywords = ['misc']\n"
             ),
-            "Remove terms",
+            "Remove keywords",
         ),
+        (
+            (
+                "[telegram.folders.news]\ntitle = 'News'\n"
+                "[telegram.folders.news.topics.science]\nterms = ['telescope']\n"
+            ),
+            "terms was removed",
+        ),
+        (
+            (
+                "[telegram.folders.news]\ntitle = 'News'\nfixed = true\n"
+                "[telegram.folders.news.topics.science]\ntitle = 'Science'\n"
+            ),
+            "is fixed: remove its topics",
+        ),
+        (
+            "[telegram.folders.news]\ntitle = 'News'\nrequire = ['Digest']\n",
+            "require applies only to a fixed folder",
+        ),
+        ("[processing]\nkeyword_weight = 2\n", "keyword_weight must be a number"),
+        ("[processing]\ntopic_margin = true\n", "topic_margin must be a number"),
         (
             (
                 "[telegram.folders.news]\ntitle = 'News'\n"
@@ -260,3 +280,19 @@ def test_folders_may_reuse_topic_keys(tmp_path):
         "politics.misc": "Politics.misc",
     }
     assert config.topic_folders == {"it.misc": "it", "politics.misc": "politics"}
+
+
+def test_fixed_folder_gets_one_topic_named_by_its_channel_title(tmp_path):
+    from gleanerd.config import load_config
+
+    path = tmp_path / "config.toml"
+    path.write_text(
+        "[telegram.folders.humor]\ntitle = 'Юмор'\nfixed = true\n"
+        "[telegram.folders.mirror]\ntitle = 'Mirror'\nfixed = true\n"
+        "channel_title = 'Сводка'\nrequire = ['Итоги дня']\n"
+    )
+    config = load_config(path)
+
+    assert config.managed_topics == {"humor.all": "Юмор", "mirror.all": "Сводка"}
+    assert config.topic_folders == {"humor.all": "humor", "mirror.all": "mirror"}
+    assert config.telegram_folders["mirror"].require == ("Итоги дня",)

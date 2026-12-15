@@ -44,43 +44,52 @@ folder = "news"
 
 # An input folder: use the exact title of a Telegram folder in the signed-in
 # user account. A post is routed among the topics of its story's first post's
-# folder; a channel in several folders uses the first one listed here.
+# folder. A channel may belong to one enabled folder only.
 [telegram.folders.news]
 title = "News"
 processing = "local"
-# Send posts of an undecided topic to this folder's uncertain topic (needs no
-# interests.include).
+# When no topic fits a post: true sends it to this folder's uncertain topic;
+# false rejects it, and with [export.trash] enabled it goes to the trash channel.
 # keep_uncertain = true
 # highlight = ["priority_open_weight_models"]
 # ignore = ["commercial_promotion"]
 
 # A topic is known as <folder>.<topic>. It names its Telegram channel, or
 # the listener creates a channel named by its title. Several topics may share
-# a channel.
+# a channel. The description (default: the title) is compared with each post;
+# keywords raise a topic's score by processing.keyword_weight.
 [telegram.folders.news.topics.technology]
 title = "News.Technology"
-priority = 2
-terms = ["operating system", "pricing change", "software"]
+description = "software, operating systems and pricing changes of technology products"
+keywords = ["operating system", "software"]
 
 [telegram.folders.news.topics.technology.telegram]
 channel = "https://t.me/c/1234567890/42"
 
 [telegram.folders.news.topics.science]
 title = "News.Science"
-priority = 1
-terms = ["astronomy", "telescope"]
+description = "astronomy and space research"
+keywords = ["telescope"]
 
 [telegram.folders.news.topics.science.telegram]
 channel = "https://t.me/example_science"
 
-# Folder posts with keep_uncertain whose topic the model cannot decide; an
-# explicit rejection still drops them. At most one per folder, without terms
-# or priority.
+# Folder posts with keep_uncertain whose topic the model cannot decide. At most
+# one per folder, without description or keywords.
 # [telegram.folders.news.topics.misc]
 # title = "News.misc"
 # uncertain = true
 # [telegram.folders.news.topics.misc.telegram]
 # channel = "https://t.me/c/1234567890/43"
+
+# A fixed folder sends every post to one channel without topic choice; the
+# channel is named by channel_title or title. A post must contain one of the
+# require markers (case-insensitive), else it is rejected.
+# [telegram.folders.mirror]
+# title = "Mirror"
+# fixed = true
+# channel_title = "Mirror digests"
+# require = ["Digest of the hour"]
 
 [interests]
 include = ["operating system", "astronomy research"]
@@ -95,6 +104,11 @@ lookback_hours = 168
 candidate_limit = 5
 # Rank common terms and reused links lower before limiting the shortlist.
 # adaptive_candidates = true
+# Score added to a topic when one of its keywords occurs in the post.
+# keyword_weight = 0.03
+# The embedding lead over the next topic that decides without the chat model;
+# otherwise the model picks one of the three closest topics or none.
+# topic_margin = 0.03
 # Choose the first paragraph ("lead"), a model-written "summary", or model-selected original sentences ("excerpt").
 announcement_mode = "lead"
 # Maximum characters in the announcement, including any truncation ellipsis. Set an integer from 1 to 1200.
@@ -104,6 +118,9 @@ announcement_max_chars = 256
 endpoint = "http://127.0.0.1:8080/v1"
 # Set name to the identifier reported by your local server to enable inference.
 # name = "example-local-model"
+# Embedding model on the same endpoint for topic choice; without it the chat
+# model chooses among all topics of the folder.
+# embedding = "embeddinggemma:300m"
 timeout_seconds = 20
 
 [export.telegram]

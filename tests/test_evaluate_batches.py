@@ -28,7 +28,7 @@ def test_route_error_preserves_valid_criteria():
         def match_criteria(self, source, rules):
             return ("weights",), False
 
-        def select(self, *args):
+        def choose_topic(self, *args):
             raise probe["ModelError"]("bad route")
 
     source = probe["ModelSource"](1, "A release.", "local")
@@ -167,10 +167,10 @@ def test_cycle_experiment_isolated_with_partial_fallback(capsys, tmp_path, monke
     import json
 
     from gleanerd.config import Config
-    from gleanerd.model import ModelClient, ModelDecision, ModelSelection, ModelSettings
+    from gleanerd.model import ModelClient, ModelDecision, ModelSettings
 
     class Client(ModelClient):
-        def _complete(self, stage, instructions, data):
+        def _complete(self, stage, instructions, data, **kwargs):
             assert set(data["criteria"]) <= {
                 "priority_open_weight_models",
                 "commercial_promotion",
@@ -185,12 +185,12 @@ def test_cycle_experiment_isolated_with_partial_fallback(capsys, tmp_path, monke
         def compare(self, incoming, candidates, **kwargs):
             return ModelDecision("unrelated", None, (incoming.id,))
 
-        def select(self, source, profile, topics, *, binary=False):
-            return ModelSelection("tech", (), 1, "Selected")
+        def choose_topic(self, source, topics):
+            return next(iter(topics)), "Selected"
 
     monkeypatch.chdir(tmp_path)
     pilot = Config(
-        topics={"sample": {"terms": ["technology"]}},
+        topics={"sample": {"keywords": ["technology"]}},
         criteria={
             "priority_open_weight_models": "weights",
             "commercial_promotion": "ads",
@@ -221,14 +221,16 @@ def _promotion_probe(cases, predictions, *, exclude=()):
             seen.append((source.id, source.text))
             return predictions[source.text], False
 
-        def select(self, source, profile, topics, *, binary=False):
+        def choose_topic(self, source, topics):
+            if "technology" in source.text.casefold():
+                return next(iter(topics)), "Technology."
             raise ModelError("Synthetic routing failure")
 
-        def _complete(self, stage, instructions, data):
+        def _complete(self, stage, instructions, data, **kwargs):
             raise AssertionError(f"Unexpected inference at {stage}")
 
     config = Config(
-        topics={"tech": {"terms": ["technology"]}},
+        topics={"tech": {"keywords": ["technology"]}},
         interests={"exclude": list(exclude)},
         criteria={
             "priority_open_weight_models": "Public weights.",

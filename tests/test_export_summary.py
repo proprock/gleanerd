@@ -216,7 +216,7 @@ def test_test_export_summary_is_undone_with_its_news(tmp_path, monkeypatch):
     config_path = tmp_path / "config.toml"
     config_path.write_text(
         f'[telegram.folders.news]\ntitle = "News"\n[sources.news]\nkind = "rss"\nurl = "https://example.test/news"\nenabled = false\nprocessing = "disabled"\nfolder = "news"\n'
-        f'[telegram.folders.news.topics.tech]\nterms = ["python"]\n'
+        f'[telegram.folders.news.topics.tech]\nkeywords = ["python"]\n'
         f"[telegram.folders.news.topics.tech.telegram]\nchannel = {DESTINATION}\n"
     )
     config = load_config(config_path)

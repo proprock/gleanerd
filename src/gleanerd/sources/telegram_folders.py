@@ -110,6 +110,7 @@ async def discover_folder_sources(
     outputs: set[Destination] = set(config.export_channels)
     outputs.update(config.destinations.values())
     groups = {}
+    seen: dict[int, tuple[str, str]] = {}
     for key, settings in config.telegram_folders.items():
         matches = by_title.get(settings.title, [])
         if len(matches) != 1:
@@ -117,6 +118,14 @@ async def discover_folder_sources(
                 f"Telegram folder '{key}' requires exactly one matching folder title."
             )
         channels = await _folder_channels(client, matches[0])
+        for channel in channels.values():
+            if channel.id in seen:
+                title, other = seen[channel.id]
+                raise TelegramSourceError(
+                    f"Channel '{title}' is in Telegram folders '{other}' and "
+                    f"'{settings.title}'. Keep it in one folder."
+                )
+            seen[channel.id] = (channel.title, settings.title)
         members = {}
         for channel in channels.values():
             destinations = channel_destinations(channel)

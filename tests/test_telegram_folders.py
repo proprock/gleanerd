@@ -238,7 +238,7 @@ def test_folder_title_must_identify_exactly_one_filter(tmp_path, match_count):
         asyncio.run(discover_folder_sources(cast(TelegramClient, client), config, db))
 
 
-def test_folder_criteria_merge_before_explicit_source_overrides(tmp_path):
+def test_explicit_source_overrides_its_folders_criteria(tmp_path):
     from gleanerd.sources.telegram_folders import (
         apply_folder_sources,
         discover_folder_sources,
@@ -281,10 +281,10 @@ def test_folder_criteria_merge_before_explicit_source_overrides(tmp_path):
             number,
             TextWithEntities(title, []),
             [],
-            [InputPeerChannel(1001, 1), InputPeerChannel(1002, 1)],
+            [InputPeerChannel(channel, 1)],
             [],
         )
-        for number, title in [(8, "First"), (9, "Second")]
+        for number, title, channel in [(8, "First", 1001), (9, "Second", 1002)]
     ]
     client = _FolderClient(
         folders,
@@ -296,10 +296,10 @@ def test_folder_criteria_merge_before_explicit_source_overrides(tmp_path):
         )
 
     assert config.criteria["shared"] == "The article announces a new release."
-    assert all(
-        group == {"explicit": -1000000001001, "telegram-1002": -1000000001002}
-        for group in groups.values()
-    )
+    assert groups == {
+        "first": {"explicit": -1000000001001},
+        "second": {"telegram-1002": -1000000001002},
+    }
     save_folder_sources(config, tmp_path, groups)
     effective = apply_folder_sources(config, tmp_path)
     assert telegram_sources(effective) == {
@@ -309,18 +309,8 @@ def test_folder_criteria_merge_before_explicit_source_overrides(tmp_path):
     assert source_processing(effective, "explicit") == "external"
     assert source_processing(effective, "telegram-1002") == "local"
     assert effective.source_criteria == {
-        "explicit": {
-            "explicit": "highlight",
-            "initial": "ignore",
-            "later": "highlight",
-            "shared": "ignore",
-        },
-        "telegram-1002": {
-            "drop": "highlight",
-            "initial": "ignore",
-            "later": "highlight",
-            "shared": "highlight",
-        },
+        "explicit": {"explicit": "highlight", "initial": "ignore", "shared": "ignore"},
+        "telegram-1002": {"later": "highlight", "shared": "ignore"},
     }
 
 
@@ -364,28 +354,26 @@ def test_source_criterion_cannot_have_two_overrides(tmp_path):
         )
 
 
-def test_channel_in_two_folders_uses_the_first_folders_topics(tmp_path):
-    from gleanerd.config import source_folder
-    from gleanerd.sources.telegram_folders import (
-        apply_folder_sources,
-        save_folder_sources,
-    )
+def test_channel_in_two_folders_stops_discovery(tmp_path):
+    from gleanerd.sources.telegram import TelegramSourceError
+    from gleanerd.sources.telegram_folders import discover_folder_sources
 
     config = _config(
         tmp_path,
-        """
-        [telegram.folders.it]
-        title = "IT"
-        processing = "external"
-        [telegram.folders.politics]
-        title = "Politics"
-        """,
+        '[telegram.folders.it]\ntitle = "IT"\n'
+        '[telegram.folders.politics]\ntitle = "Politics"\n',
     )
-    save_folder_sources(
-        config,
-        tmp_path,
-        {"it": {"shared": -1000000001001}, "politics": {"shared": -1000000001001}},
-    )
-    merged = apply_folder_sources(config, tmp_path)
-    assert source_folder(merged, "shared") == "it"
-    assert source_processing(merged, "shared") == "local"
+    shared = _channel(1001, "shared")
+    peer = InputPeerChannel(1001, 1)
+    folders = [
+        DialogFilter(8, TextWithEntities("IT", []), [], [peer], []),
+        DialogFilter(9, TextWithEntities("Politics", []), [], [peer], []),
+    ]
+    client = _FolderClient(folders, [shared])
+    with (
+        closing(open_database(tmp_path / "pilot.sqlite3")) as db,
+        pytest.raises(
+            TelegramSourceError, match="in Telegram folders 'IT' and 'Politics'"
+        ),
+    ):
+        asyncio.run(discover_folder_sources(cast(TelegramClient, client), config, db))

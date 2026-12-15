@@ -174,7 +174,7 @@ def test_dense_replay_excludes_seeded_history_from_model_work_and_totals(tmp_pat
         sources={row["source"]: {"processing": "local"} for row in previous + workload},
         topics={
             "technology": {
-                "terms": [
+                "keywords": [
                     "sensor network",
                     "сеть датчиков",
                     "engineering lab",
@@ -195,6 +195,8 @@ def test_dense_replay_excludes_seeded_history_from_model_work_and_totals(tmp_pat
                     "story_id": None,
                     "publication_ids": [data["incoming"]["publication_id"]],
                 }
+            elif "topics" in data:
+                reply = {"topic": next(iter(data["topics"])), "reason": "Fixture."}
             else:
                 reply = {}
             return io.BytesIO(
@@ -276,7 +278,10 @@ def test_replay_measures_alias_recovery_without_repeating_preview(tmp_path):
             (key,) = candidates
             return ModelDecision("correction", key, (incoming.id, candidates[key].id))
 
-        def _complete(self, stage, instructions, data):
+        def choose_topic(self, source, topics):
+            return next(iter(topics)), "Fixture topic."
+
+        def _complete(self, stage, instructions, data, **kwargs):
             raise AssertionError("Unexpected model request")
 
     cases = [
@@ -294,7 +299,7 @@ def test_replay_measures_alias_recovery_without_repeating_preview(tmp_path):
     ]
     config = Config(
         sources={"synthetic": {"processing": "local"}},
-        topics={"tech": {"terms": ["station"]}},
+        topics={"tech": {"keywords": ["station"]}},
         destinations={"tech": -1001234567890},
     )
     model = Client(ModelSettings("http://127.0.0.1:8080/v1", "fixture"))
@@ -357,7 +362,7 @@ def test_replay_counts_criteria_even_when_the_article_is_suppressed(tmp_path):
     )
 
     class Client(ModelClient):
-        def _complete(self, stage, instructions, data):
+        def _complete(self, stage, instructions, data, **kwargs):
             assert stage == "model_criteria"
             count(stage, requests=1)
             return {"matched": ["promotion"], "uncertain": False}
@@ -437,13 +442,8 @@ class _ReleaseEndpoint:
                 "story_id": matches[0]["story_id"] if matches else None,
                 "publication_ids": ids,
             }
-        elif "profile" in data:
-            reply = {
-                "primary_topic": "technology",
-                "secondary_tags": [],
-                "relevance": 1,
-                "reason": "Product announcement.",
-            }
+        elif "topics" in data:
+            reply = {"topic": "technology", "reason": "Product announcement."}
         elif "first" in data:
             return _same_event_reply()
         else:

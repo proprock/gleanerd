@@ -85,7 +85,8 @@ keep_uncertain = true
 
 [telegram.folders.tech.topics.opensource]
 title = "IT.OpenSource"
-terms = ["open source", "license"]
+description = "open source projects, licenses and their communities"
+keywords = ["open source", "license"]
 [telegram.folders.tech.topics.opensource.telegram]
 channel = "https://t.me/c/1234567890/42"
 
@@ -94,22 +95,32 @@ title = "IT.misc"
 uncertain = true
 [telegram.folders.tech.topics.misc.telegram]
 channel = "https://t.me/c/1234567890/43"
+
+[telegram.folders.mirror]
+title = "Mirror"
+fixed = true
+require = ["Digest of the hour"]
 ```
 
 The listener resolves folders at startup; restart it after changing folder
-membership. Export destinations are never used as input. A channel in several
-folders is ingested once with the most restrictive processing permission and
-uses the topics of the first of them in the configuration.
+membership. Export destinations are never used as input. A channel may
+belong to one enabled folder only: the listener stops with the names of both
+folders otherwise.
+
+A fixed folder (`fixed = true`) has no topics. Every post goes to one channel
+named by `channel_title`, or by `title`, and the model chooses nothing. With
+`require`, a post that contains none of the markers (case-insensitive) is
+rejected.
 
 Topics belong to an input folder. A story is routed among the topics of the
 folder of its first post; `[interests]` applies to every folder. A topic is
 known as `<folder>.<topic>` (here `tech.opensource`), so each folder may have
-its own `misc`, and `title` names the topic, for example after its channel. `keep_uncertain = true` sends items whose topic the model cannot
-decide to the folder's topic marked `uncertain = true` (at most one, without
-terms or priority); without it they are rejected. With several topics, a
-folder post for which the topic selection finds none gets a second,
-curated-folder check. An explicit rejection still rejects, and the option
-needs an empty `interests.include`.
+its own `misc`, and `title` names the topic, for example after its channel.
+`description` (default: the title) says what belongs to the topic, and
+`keywords` raise its score. When no topic fits a post, `keep_uncertain = true`
+sends it to the folder's topic marked `uncertain = true` (at most one, without
+description or keywords); without it the post is rejected, and with
+`[export.trash]` enabled it goes to the trash channel.
 
 ### Criteria
 
@@ -127,12 +138,20 @@ publications stay stored, and changing rules or models does not reopen them.
 ### Model and selection
 
 Set `model.name` to enable grouping, comparison and model-based selection.
-Use a literal loopback address for local-only sources. Selection uses
-`interests.include`, `interests.exclude`, `interests.exceptions` and the
-topic terms and priorities. Exceptions win over exclusions, and source
-highlights can override both. Changes apply to new work, edits before
-delivery and retries. A topic is enabled unless `enabled = false`, and every
-enabled topic needs a destination.
+Use a literal loopback address for local-only sources. `interests.include`,
+`interests.exclude` and `interests.exceptions` filter stories literally before
+a topic is chosen; the local model may recognize a paraphrased exception.
+Exceptions win over exclusions, and source highlights can override both.
+
+With `model.embedding` (for example `embeddinggemma:300m` on the same
+endpoint), each story is compared with the descriptions of its folder's
+topics; a keyword adds `processing.keyword_weight` (default 0.03). A lead of
+at least `processing.topic_margin` (default 0.03) over the next topic decides.
+Otherwise the chat model picks one of the three closest topics or none, from
+a closed list. Without `model.embedding` the chat model picks among all of
+the folder's topics. A source the local model may not read falls back to the
+first topic whose keyword occurs. Changes apply to new work, edits before
+delivery and retries. A topic is enabled unless `enabled = false`.
 
 Under `[processing]`, `adaptive_candidates = true` narrows the candidate
 shortlist; see the [comparison results](docs/PILOT_QUALITY.md#adaptive-shortlists).

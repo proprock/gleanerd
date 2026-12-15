@@ -38,14 +38,9 @@ RULES = {
     "weights": "A language model has publicly downloadable weights.",
     "promo": "The publication is an explicit commercial advertisement.",
 }
-PROFILE = {
-    "topics": [
-        {"key": "tech", "terms": ["technology", "software", "language models"]},
-        {"key": "science", "terms": ["astronomy", "telescope"]},
-    ],
-    "include": [],
-    "exclude": [],
-    "exceptions": [],
+TOPICS = {
+    "tech": "technology, software, language models",
+    "science": "astronomy, telescope",
 }
 CASES = [
     (
@@ -119,9 +114,7 @@ def _one(client, source, rules, combined):
     if combined:
         try:
             with observe_model("model_selection"):
-                topic = client.select(
-                    source, PROFILE, ("tech", "science")
-                ).primary_topic
+                topic, _ = client.choose_topic(source, TOPICS)
         except ModelError:
             topic = "invalid"
     return (None if uncertain else names, topic)
@@ -185,7 +178,7 @@ def _measure(client, items, width, combined, *, rules=RULES, byte_limit=6000):
                         },
                     }
                     if combined:
-                        data["profile"] = PROFILE
+                        data["topics"] = TOPICS
                     try:
                         with observe_model("model_batch"):
                             reply = client._complete(
@@ -351,7 +344,7 @@ def _cycle_probe(client, live):
         criteria=rules,
         criteria_mode="apply",
         source_criteria=bindings,
-        topics={"tech": {"terms": list(_folder_profile(live).topics[0].terms)}},
+        topics={"tech": {"description": _folder_profile(live).topics[0].description}},
         interests=live.interests,
         destinations={"tech": -1001234567890},
     )

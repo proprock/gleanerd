@@ -46,7 +46,7 @@ def test_preview_does_not_consume_edition_and_export_includes_new_sources(
         processing = "disabled"
         folder = "news"
         [telegram.folders.news.topics.science]
-        terms = ["telescope"]
+        keywords = ["telescope"]
         [processing]
         announcement_mode = "summary"
         [telegram.folders.news.topics.science.telegram]
@@ -60,7 +60,11 @@ def test_preview_does_not_consume_edition_and_export_includes_new_sources(
         def open(self, request, *, timeout):
             raise AssertionError("Existing updates must not invoke the model at export")
 
-    client = ModelClient(
+    class Client(ModelClient):
+        def choose_topic(self, source, topics):
+            return next(iter(topics)), "Fixture topic."
+
+    client = Client(
         ModelSettings("http://127.0.0.1:8080/v1", "fixture"), opener=Endpoint()
     )
     monkeypatch.setattr("gleanerd.app.configured_model", lambda config: client)
@@ -283,7 +287,7 @@ enabled = false
 processing = "disabled"
 folder = "news"
 [telegram.folders.news.topics.science]
-terms = ["telescope"]
+keywords = ["telescope"]
 [telegram.folders.news.topics.science.telegram]
 channel = -1001234567890
 """
@@ -461,11 +465,11 @@ def test_stream_routes_two_batches_once_across_retry_and_empty_cycle(tmp_path):
         processing = "disabled"
         folder = "news"
         [telegram.folders.news.topics.science]
-        terms = ["telescope"]
+        keywords = ["telescope"]
         [telegram.folders.news.topics.travel]
-        terms = ["airline"]
+        keywords = ["airline"]
         [telegram.folders.news.topics.sport]
-        terms = ["football"]
+        keywords = ["football"]
         [export.telegram]
         mode = "stream"
         [telegram.folders.news.topics.science.telegram]
@@ -555,10 +559,9 @@ def test_stream_export_routes_each_article_once_after_retry(tmp_path):
         processing = "disabled"
         folder = "news"
         [telegram.folders.news.topics.tech]
-        terms = ["engine"]
+        keywords = ["engine"]
         [telegram.folders.news.topics.games]
-        terms = ["console"]
-        priority = 10
+        keywords = ["console"]
         [export.telegram]
         mode = "stream"
         [telegram.folders.news.topics.tech.telegram]

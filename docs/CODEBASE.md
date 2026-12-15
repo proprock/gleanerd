@@ -84,11 +84,14 @@ and owns its own polling and recovery rules.
    model-selected sentence range). A disallowed call or unusable reply falls
    back to the lead. `processing.announcement_max_chars` caps the length.
 7. **Selection.** A story is routed among the topics of the input folder of
-   its first post. Local rules match topic terms, exclusions and exceptions
-   in the excerpt. Exceptions win over exclusions and topic priority breaks
-   ties. An authorized local model resolves the rest. A folder with
-   `keep_uncertain` sends items the model cannot decide to its topic marked
-   `uncertain`. Each story gets one primary topic.
+   its first post. Literal exclusions, inclusions and exceptions filter it
+   first; the local model may confirm a paraphrased exception. A fixed folder
+   sends it to its one topic, rejecting it without a `require` marker.
+   Otherwise embeddings rank the folder's topics by description plus keyword
+   weight; a clear lead decides, and the chat model picks a close call from
+   the three closest topics or none. None goes to the folder's `uncertain`
+   topic with `keep_uncertain`, else it is rejected. Each story gets one
+   primary topic.
 8. **Export.** Each primary topic renders to Telegram HTML parts for its
    configured channel. An edition stores its parts and reserves their story
    versions in one transaction before sending.
