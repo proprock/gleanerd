@@ -126,6 +126,8 @@ class Config:
     # Titles of enabled topics without a configured channel; the listener creates it.
     managed_topics: dict[str, str] = field(default_factory=dict)
     output_folder: str = "GleanerD"
+    # Send rejected publications to the destination of TRASH_TOPIC.
+    trash: bool = False
     interests: dict[str, object] = field(default_factory=dict)
     model: dict[str, object] = field(default_factory=dict)
     destinations: dict[str, Destination] = field(default_factory=dict)
@@ -290,6 +292,7 @@ def load_config(path: Path) -> Config:
             _source_folder(
                 settings, f"Source '{source}'", folders, required=bool(topics)
             )
+    trash = _export_trash(export, destinations, export_channels, managed)
     return Config(
         sources={**list_sources, **sources},
         keep_uncertain_sources=frozenset(list_keep),
@@ -297,6 +300,7 @@ def load_config(path: Path) -> Config:
         topic_folders=topic_folders,
         managed_topics=managed,
         output_folder=_output_folder(data),
+        trash=trash,
         interests=_table(data, "interests"),
         model=_table(data, "model"),
         destinations=destinations,
@@ -536,6 +540,38 @@ def _source_folder(
             "table whose topics it uses."
         )
     return folder
+
+
+TRASH_TOPIC = "trash"
+"""The destination key of rejected publications; topic keys always contain a dot."""
+
+
+def _export_trash(
+    export: dict[str, object],
+    destinations: dict[str, Destination],
+    export_channels: set[Destination],
+    managed: dict[str, str],
+) -> bool:
+    trash = _table(export, "trash")
+    enabled = trash.get("enabled", False)
+    if not isinstance(enabled, bool):
+        raise ConfigError("export.trash.enabled must be a boolean.")
+    title = trash.get("title", "SPAM")
+    if not isinstance(title, str) or not title.strip():
+        raise ConfigError("export.trash.title must be a nonempty channel title.")
+    channel = trash.get("channel")
+    if channel is not None:
+        destination = _normalize_destination("export.trash", channel)
+        export_channels.add(destination)
+        if enabled:
+            destinations[TRASH_TOPIC] = destination
+    elif enabled:
+        if title in managed.values():
+            raise ConfigError(
+                f"export.trash.title '{title}' is also a topic title; choose another."
+            )
+        managed[TRASH_TOPIC] = title
+    return enabled
 
 
 def _output_folder(data: dict[str, object]) -> str:

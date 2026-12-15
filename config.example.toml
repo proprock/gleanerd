@@ -118,6 +118,12 @@ link_title_length = 120
 # Set to "stream" to send each nonempty cycle. Remove export.schedule first.
 mode = "scheduled"
 
+# Send rejected publications with their reason to a trash channel.
+# [export.trash]
+# enabled = true
+# title = "SPAM"
+# channel = "https://t.me/c/1234567890/1"
+
 # Enable this section to schedule export; the default interval is one hour.
 # [export.schedule]
 # interval_hours = 1

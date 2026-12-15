@@ -195,6 +195,14 @@ earliest source comes first; copies are not marked.
 - `debug`: add messages with numbered source links, publication times
   (`DD.MM.YY HH:MM`, local time), story ID and version.
 
+`[export.trash]` sends rejected publications to a trash channel, so false
+rejections can be found: `enabled` (false by default), `title` of the channel
+the listener creates in the output folder (`SPAM` by default), or `channel`
+for an existing one. Each rejected publication of the comparison window is
+sent once per revision with its text, source link and reason: `#ignore` with
+the matched criteria, or `#rejected` with the selection reason. Repeats,
+skipped posts and posts kept in an uncertain topic are not rejections.
+
 `summary` (true by default) makes the bot post a short summary below each
 nonempty export in every channel: publications decided, duplicates and
 rejections in the channel's topics since the previous export to that channel

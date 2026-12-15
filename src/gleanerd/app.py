@@ -81,6 +81,7 @@ from gleanerd.export.test_run import (
     undo_test_parts,
 )
 from gleanerd.export.test_selection import read_story_versions, resolve_story_versions
+from gleanerd.export.trash import trash_parts
 from gleanerd.metrics import count, measure, observe_cycle
 from gleanerd.model import configured_model
 from gleanerd.preferences import select_stories
@@ -273,7 +274,11 @@ def _article_codes(
 
 
 def _pending_parts(
-    db: Connection, config: Config, *, sender: Sender | None = None
+    db: Connection,
+    config: Config,
+    *,
+    sender: Sender | None = None,
+    now: datetime | None = None,
 ) -> list[DigestPart]:
     updates = list(
         selected_story_updates(
@@ -298,8 +303,10 @@ def _pending_parts(
         code_blocks=code_blocks,
         debug=config.telegram_debug,
     )
-    count("digest_preparation", entries=len(entries), parts=len(parts))
-    return with_attachments(media, parts)
+    rejected = trash_parts(db, config, now=now or _utc_now(), limit=_PENDING_BATCH)
+    trash = {"rejected": len(rejected)} if config.trash else {}
+    count("digest_preparation", entries=len(entries), parts=len(parts), **trash)
+    return [*with_attachments(media, parts), *rejected]
 
 
 def _has_selected_updates(db: Connection, config: Config) -> bool:
@@ -712,7 +719,7 @@ def _run_export(
                 )
         if stage:
             with measure("digest_preparation"):
-                parts = _pending_parts(db, config, sender=sender)
+                parts = _pending_parts(db, config, sender=sender, now=now)
                 if parts:
                     stage_edition(
                         db, slot or _manual_edition_key(parts), parts, now=now

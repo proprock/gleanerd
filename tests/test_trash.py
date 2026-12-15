@@ -1,0 +1,135 @@
+from contextlib import closing
+from dataclasses import replace
+from datetime import UTC, datetime
+
+import pytest
+
+from gleanerd.config import TRASH_TOPIC, Config, ConfigError, load_config
+from gleanerd.export.delivery import stage_edition
+from gleanerd.export.trash import trash_parts
+from gleanerd.publications import Publication
+from gleanerd.storage import (
+    CriterionEvaluation,
+    Source,
+    Story,
+    StorySelection,
+    open_database,
+    pending_publications,
+    save_criterion_evaluation,
+    save_processing_result,
+    save_publication,
+    save_source,
+    save_story_selection,
+    suppress_ignored_publications,
+)
+
+_NOW = datetime(2026, 12, 15, 8, tzinfo=UTC)
+_TRASH = -1001234567890
+_CONFIG = Config(trash=True, destinations={TRASH_TOPIC: _TRASH})
+_CONFIG = replace(_CONFIG, comparison=replace(_CONFIG.comparison, lookback_hours=0))
+
+
+@pytest.fixture
+def db(tmp_path):
+    with closing(open_database(tmp_path / "pilot.db")) as db:
+        save_source(db, Source("inbox", "telegram", "1234"))
+        yield db
+
+
+def _pending(db, number, text):
+    save_publication(
+        db,
+        Publication("inbox", str(number), text, _NOW, f"https://t.me/c/1234/{number}"),
+    )
+    (item,) = pending_publications(db, limit=1)
+    return item
+
+
+def _advert(db):
+    item = _pending(db, 1, "Buy <our> course today")
+    save_criterion_evaluation(db, item, "rules", CriterionEvaluation("ignore", ("ad",)))
+    suppress_ignored_publications(db, [item])
+
+
+def _off_topic(db):
+    item = _pending(db, 2, "Local football results")
+    save_processing_result(
+        db,
+        item,
+        Story("story", "Preview", "", 0, 1),
+        contribution="original",
+        record_update=True,
+    )
+    save_story_selection(
+        db,
+        StorySelection("story", "", (), 0.0, "No topic matched."),
+        number=1,
+        profile_key="v1",
+    )
+
+
+def test_rejected_publications_go_to_trash_once_with_their_reason(db):
+    _advert(db)
+    _off_topic(db)
+
+    parts = trash_parts(db, _CONFIG, now=_NOW, limit=10)
+
+    assert [(p.topic, p.destination, p.rejected) for p in parts] == [
+        (TRASH_TOPIC, _TRASH, ((1, 1),)),
+        (TRASH_TOPIC, _TRASH, ((2, 1),)),
+    ]
+    assert "Buy &lt;our&gt; course today" in parts[0].html
+    assert '<a href="https://t.me/c/1234/1">' in parts[0].html
+    assert parts[0].html.endswith("#ignore ad")
+    assert parts[1].html.endswith("#rejected No topic matched.")
+    assert stage_edition(db, "manual/1", parts, now=_NOW)
+    assert trash_parts(db, _CONFIG, now=_NOW, limit=10) == []
+
+
+def test_trash_is_off_by_default(db):
+    _advert(db)
+
+    assert trash_parts(db, replace(_CONFIG, trash=False), now=_NOW, limit=10) == []
+
+
+def test_accepted_story_is_not_trash(db):
+    item = _pending(db, 3, "Kernel release")
+    save_processing_result(
+        db,
+        item,
+        Story("kernel", "Preview", "", 0, 1),
+        contribution="original",
+        record_update=True,
+    )
+    save_story_selection(
+        db,
+        StorySelection("kernel", "it.os", (), 1.0, "Matched os"),
+        number=1,
+        profile_key="v1",
+    )
+
+    assert trash_parts(db, _CONFIG, now=_NOW, limit=10) == []
+
+
+def test_trash_config_creates_a_channel_or_uses_one(tmp_path):
+    path = tmp_path / "config.toml"
+    path.write_text("")
+    default = load_config(path)
+    assert not default.trash and TRASH_TOPIC not in default.managed_topics
+
+    path.write_text("[export.trash]\nenabled = true\n")
+    config = load_config(path)
+    assert config.trash and config.managed_topics == {TRASH_TOPIC: "SPAM"}
+
+    path.write_text("[export.trash]\nenabled = true\nchannel = -1001234567890\n")
+    config = load_config(path)
+    assert config.destinations == {TRASH_TOPIC: -1001234567890}
+    assert -1001234567890 in config.export_channels and not config.managed_topics
+
+    path.write_text(
+        "[telegram.folders.news]\ntitle = 'News'\n"
+        "[telegram.folders.news.topics.spam]\ntitle = 'SPAM'\n"
+        "[export.trash]\nenabled = true\n"
+    )
+    with pytest.raises(ConfigError, match="also a topic title"):
+        load_config(path)

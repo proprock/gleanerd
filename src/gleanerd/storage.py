@@ -14,7 +14,7 @@ from gleanerd.publications import Publication
 
 # Bump when the schema changes. During development an older database is
 # recreated rather than migrated (see AGENTS.md).
-SCHEMA_VERSION = 26
+SCHEMA_VERSION = 27
 
 _TABLES = """
 CREATE TABLE IF NOT EXISTS sources (
@@ -141,6 +141,16 @@ CREATE TABLE IF NOT EXISTS deliveries (
     error TEXT,
     PRIMARY KEY (destination, delivery_key),
     UNIQUE (edition_key, part_number)
+);
+
+-- Rejected publications sent to the trash channel, at most once per revision.
+CREATE TABLE IF NOT EXISTS delivery_trash (
+    publication_id INTEGER NOT NULL REFERENCES publications(id) ON DELETE CASCADE,
+    revision INTEGER NOT NULL,
+    destination TEXT NOT NULL,
+    delivery_key TEXT NOT NULL,
+    PRIMARY KEY (publication_id, revision),
+    FOREIGN KEY (destination, delivery_key) REFERENCES deliveries(destination, delivery_key)
 );
 
 CREATE TABLE IF NOT EXISTS delivery_updates (

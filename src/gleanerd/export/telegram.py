@@ -25,6 +25,8 @@ class DigestPart:
     text_units: int
     updates: tuple[StoryVersion, ...]
     album: tuple[int, tuple[int, ...]] | None = None
+    # Rejected publications (ID, revision) this trash part reports.
+    rejected: tuple[tuple[int, int], ...] = ()
 
 
 def render_topic_parts(
