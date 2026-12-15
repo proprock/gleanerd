@@ -323,7 +323,9 @@ see [the decision journal](docs/CODEBASE.md#decision-journal).
 Each export, and `--sync-reactions`, reads the reader's own emoji reactions on
 messages that carry a single news version: up to 100 tracked messages per
 channel, least recently checked first. Changes, including removals, are
-recorded. A failed read is retried later. Reactions do not change selection.
+recorded as the reaction symbol itself, without the emoji variation selector;
+when several are chosen, the latest counts. A failed read is retried later.
+Reactions do not change selection.
 
 ## Database version
 

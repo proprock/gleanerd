@@ -47,7 +47,7 @@ def test_confirmed_album_reaction_is_linked_and_changes_are_recorded(tmp_path):
 
     class Reader:
         def __init__(self):
-            self.reactions: dict[int, tuple[str, ...] | None] = {31: (), 32: ("👍",)}
+            self.reactions: dict[int, str | None] = {31: None, 32: "👍"}
 
         def read_reactions(self, destination, ids):
             assert destination == DESTINATION
@@ -69,14 +69,14 @@ def test_confirmed_album_reaction_is_linked_and_changes_are_recorded(tmp_path):
             ).changed
             == 0
         )
-        reader.reactions = {31: (), 32: None}
+        reader.reactions = {31: None}
         assert (
             sync_reactions(
                 db, (DESTINATION,), reader, now=NOW + timedelta(minutes=10)
             ).changed
             == 0
         )
-        reader.reactions = {31: (), 32: ()}
+        reader.reactions = {31: None, 32: None}
         assert (
             sync_reactions(
                 db, (DESTINATION,), reader, now=NOW + timedelta(minutes=15)
@@ -84,13 +84,13 @@ def test_confirmed_album_reaction_is_linked_and_changes_are_recorded(tmp_path):
             == 1
         )
         rows = db.execute("""
-            SELECT t.story_id, t.number, r.message_id, r.reactions
+            SELECT t.story_id, t.number, r.message_id, r.reaction
             FROM telegram_reaction_observations r JOIN telegram_reaction_targets t USING (destination, message_id)
             ORDER BY r.id
             """).fetchall()
-        assert [(row[0], row[1], row[2], json.loads(row[3])) for row in rows] == [
-            ("first", 1, 32, ["👍"]),
-            ("first", 1, 32, []),
+        assert [tuple(row) for row in rows] == [
+            ("first", 1, 32, "👍"),
+            ("first", 1, 32, None),
         ]
 
 
@@ -150,7 +150,7 @@ def test_undo_retires_test_target_and_keeps_reaction_history(tmp_path):
             assert (destination, ids) == (DESTINATION, (31,))
 
         def read_reactions(self, destination, ids):
-            return {31: ("👍",)}
+            return {31: "👍"}
 
     with closing(open_database(tmp_path / "test.sqlite3")) as db:
         sender = TestSender()

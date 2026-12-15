@@ -141,9 +141,9 @@ input. The bot is not used for news.
   listed versions to a configured test channel. Its journal records every
   confirmed message ID before and after sending, so undo can resume. Test
   exports do not reserve versions or mark them shown.
-- **Reactions.** A confirmed message maps to one story version. Changes in
-  the reader's reactions are recorded per check. Failed reads keep previous
-  observations.
+- **Reactions.** A confirmed message maps to one story version. A change of
+  the reader's latest reaction is recorded per check as its symbol, or NULL
+  when removed. Failed reads keep previous observations.
 
 ## Storage
 

@@ -14,7 +14,7 @@ from gleanerd.publications import Publication
 
 # Bump when the schema changes. During development an older database is
 # recreated rather than migrated (see AGENTS.md).
-SCHEMA_VERSION = 25
+SCHEMA_VERSION = 26
 
 _TABLES = """
 CREATE TABLE IF NOT EXISTS sources (
@@ -188,7 +188,8 @@ CREATE TABLE IF NOT EXISTS telegram_reaction_observations (
     destination TEXT NOT NULL,
     message_id INTEGER NOT NULL,
     observed_at TEXT NOT NULL,
-    reactions TEXT NOT NULL,
+    -- The owner's reaction symbol, or NULL when the post has none.
+    reaction TEXT,
     FOREIGN KEY (destination, message_id) REFERENCES telegram_reaction_targets
 );
 

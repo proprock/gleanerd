@@ -520,7 +520,7 @@ def message(message_id, reactions=None):
     return Message(message_id, PeerChannel(123), NOW, "News", reactions=reactions)
 
 
-def test_read_reactions_uses_only_the_readers_choices():
+def test_read_reactions_keeps_the_readers_latest_choice():
     client = ReactionClient(
         message(
             7,
@@ -538,9 +538,9 @@ def test_read_reactions_uses_only_the_readers_choices():
     with Runner() as runner:
         sender = MtprotoSender(runner, cast(TelegramClient, client), [DESTINATION])
         assert sender.read_reactions(DESTINATION, (7, 8, 9)) == {
-            7: ("custom:123456", "👍"),
-            8: (),
-            9: (),
+            7: "custom:123456",
+            8: None,
+            9: None,
         }
     assert client.reads == [(client.channel, [7, 8, 9])]
 
@@ -553,7 +553,15 @@ def test_read_reactions_distinguishes_unavailable_and_incomplete_from_empty():
     )
     with Runner() as runner:
         sender = MtprotoSender(runner, cast(TelegramClient, client), [DESTINATION])
-        assert sender.read_reactions(DESTINATION, (7, 8, 9)) == {7: None, 8: None}
+        assert sender.read_reactions(DESTINATION, (7, 8, 9)) == {}
+
+
+def test_read_reaction_drops_the_emoji_variation_selector():
+    chosen = ReactionCount(ReactionEmoji("✍️"), 1, chosen_order=0)
+    client = ReactionClient(message(7, MessageReactions([chosen])))
+    with Runner() as runner:
+        sender = MtprotoSender(runner, cast(TelegramClient, client), [DESTINATION])
+        assert sender.read_reactions(DESTINATION, (7,)) == {7: "✍"}
 
 
 def test_test_export_sends_every_selected_story_in_its_own_message(

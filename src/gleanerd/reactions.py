@@ -1,6 +1,5 @@
 """Collect owner reactions on messages with a known article version."""
 
-import json
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -22,7 +21,12 @@ from gleanerd.storage import write_transaction
 class ReactionReader(Protocol):
     def read_reactions(
         self, destination: Destination, message_ids: tuple[int, ...], /
-    ) -> dict[int, tuple[str, ...] | None]: ...
+    ) -> dict[int, str | None]:
+        """Return each readable message's reaction, None for none.
+
+        A message whose reactions cannot be read is left out.
+        """
+        ...
 
 
 @dataclass(frozen=True)
@@ -119,24 +123,23 @@ def sync_reactions(
                     """,
                     (timestamp, key, mid),
                 )
-                values = readings.get(mid)
-                if values is None:
+                if mid not in readings:
                     continue
                 checked += 1
-                new = json.dumps(sorted(set(values)), ensure_ascii=False)
+                new = readings[mid]
                 previous = db.execute(
                     """
-                    SELECT reactions FROM telegram_reaction_observations
+                    SELECT reaction FROM telegram_reaction_observations
                     WHERE destination = ? AND message_id = ? ORDER BY id DESC LIMIT 1
                     """,
                     (key, mid),
                 ).fetchone()
-                if new == (previous[0] if previous else "[]"):
+                if new == (previous[0] if previous else None):
                     continue
                 db.execute(
                     """
                     INSERT INTO telegram_reaction_observations
-                        (destination, message_id, observed_at, reactions)
+                        (destination, message_id, observed_at, reaction)
                     VALUES (?, ?, ?, ?)
                     """,
                     (key, mid, timestamp, new),
