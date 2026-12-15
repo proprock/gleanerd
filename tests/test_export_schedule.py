@@ -40,8 +40,8 @@ def test_preview_does_not_consume_edition_and_export_includes_new_sources(
         terms = ["telescope"]
         [processing]
         announcement_mode = "summary"
-        [export.telegram.channels]
-        science = -1001234567890
+        [topics.science.telegram]
+        channel = -1001234567890
         [export.schedule]
         interval_hours = 1
     """)
@@ -158,8 +158,8 @@ def test_hourly_window_previews_a_ready_retry_from_a_prior_day(tmp_path):
     config_file = tmp_path / "config.toml"
     config_file.write_text("""
         [topics.science]
-        [export.telegram.channels]
-        science = -1001234567890
+        [topics.science.telegram]
+        channel = -1001234567890
         [export.schedule]
         interval_hours = 1
     """)
@@ -205,8 +205,8 @@ def test_saved_part_is_not_sent_after_destination_changes(tmp_path):
     config_file = tmp_path / "config.toml"
     config_file.write_text("""
         [topics.science]
-        [export.telegram.channels]
-        science = -1001234567891
+        [topics.science.telegram]
+        channel = -1001234567891
         [export.schedule]
         interval_hours = 1
     """)
@@ -238,8 +238,8 @@ BASE_CONFIG = """
 processing = "local"
 [topics.science]
 terms = ["telescope"]
-[export.telegram.channels]
-science = -1001234567890
+[topics.science.telegram]
+channel = -1001234567890
 """
 
 
@@ -408,10 +408,12 @@ def test_stream_routes_two_batches_once_across_retry_and_empty_cycle(tmp_path):
         terms = ["football"]
         [export.telegram]
         mode = "stream"
-        [export.telegram.channels]
-        science = -1001234567890
-        travel = -1001234567891
-        sport = -1001234567892
+        [topics.science.telegram]
+        channel = -1001234567890
+        [topics.travel.telegram]
+        channel = -1001234567891
+        [topics.sport.telegram]
+        channel = -1001234567892
     """)
     config = load_config(path)
     now = datetime(2026, 12, 12, 10, tzinfo=UTC)
@@ -485,9 +487,10 @@ def test_stream_export_routes_each_article_once_after_retry(tmp_path):
         priority = 10
         [export.telegram]
         mode = "stream"
-        [export.telegram.channels]
-        tech = -1001234567890
-        games = -1001234567891
+        [topics.tech.telegram]
+        channel = -1001234567890
+        [topics.games.telegram]
+        channel = -1001234567891
     """)
     config = load_config(path)
     now = datetime(2026, 12, 12, tzinfo=UTC)

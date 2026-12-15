@@ -270,8 +270,8 @@ def test_mtproto_exact_test_sample_uses_original_media_and_code(
         [topics.tech]
         terms = ["python"]
         [export.telegram]
-        [export.telegram.channels]
-        tech = -1001234567890
+        [topics.tech.telegram]
+        channel = -1001234567890
     """)
     config = replace(load_config(path), telegram_debug=debug)
     now = datetime(2026, 12, 12, tzinfo=UTC)
@@ -366,8 +366,8 @@ def test_normal_export_code_matches_preview_and_is_opt_in(tmp_path, monkeypatch)
         terms = ["python"]
         [export.telegram]
         include_code = true
-        [export.telegram.channels]
-        tech = -1001234567890
+        [topics.tech.telegram]
+        channel = -1001234567890
     """)
     config = load_config(config_path)
     now = datetime(2026, 12, 12, tzinfo=UTC)
@@ -432,8 +432,8 @@ def test_cli_exports_story_file_in_exact_order_with_debug_labels(tmp_path, monke
         [topics.tech]
         [export.telegram]
         debug = true
-        [export.telegram.channels]
-        tech = -1001234567890
+        [topics.tech.telegram]
+        channel = -1001234567890
     """)
     local = tmp_path / ".local"
     local.mkdir()
@@ -563,8 +563,8 @@ def test_test_export_sends_every_selected_story_in_its_own_message(
     path.write_text("""
         [topics.tech]
         terms = ["python"]
-        [export.telegram.channels]
-        tech = -1001234567890
+        [topics.tech.telegram]
+        channel = -1001234567890
     """)
     config = load_config(path)
     now = datetime(2026, 12, 12, tzinfo=UTC)

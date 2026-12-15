@@ -36,7 +36,7 @@ def test_configuration_resolves_channel_destinations(tmp_path, destination, expe
     path = tmp_path / "config.toml"
     path.write_text(
         f"[topics.science]\nenabled = true\n"
-        f"[export.telegram.channels]\nscience = {destination}\n"
+        f"[topics.science.telegram]\nchannel = {destination}\n"
     )
 
     assert load_config(path).destinations == {"science": expected}
@@ -57,7 +57,7 @@ def test_cli_rejects_invalid_channel_without_exposing_link(
 
     path = tmp_path / "config.toml"
     path.write_text(
-        f"[topics.science]\n[export.telegram.channels]\nscience = {destination}\n"
+        f"[topics.science]\n[topics.science.telegram]\nchannel = {destination}\n"
     )
 
     with pytest.raises(SystemExit) as exc_info:
@@ -75,7 +75,55 @@ def test_enabled_topic_requires_a_destination(tmp_path):
     path = tmp_path / "config.toml"
     path.write_text("[topics.science]\nenabled = true\n")
 
-    with pytest.raises(ConfigError, match="science.*destination"):
+    with pytest.raises(ConfigError, match=r"topics\.science\.telegram\.channel"):
+        load_config(path)
+
+
+def test_removed_channel_table_names_the_new_place(tmp_path):
+    from gleanerd.config import ConfigError, load_config
+
+    path = tmp_path / "config.toml"
+    path.write_text(
+        "[topics.science]\n[export.telegram.channels]\nscience = -1001234567890\n"
+    )
+
+    with pytest.raises(ConfigError, match=r"topics\.<key>\.telegram\.channel"):
+        load_config(path)
+
+
+def test_topics_may_share_a_channel_and_disabled_ones_stay_outputs(tmp_path):
+    from gleanerd.config import load_config
+
+    path = tmp_path / "config.toml"
+    path.write_text(
+        '[topics.tech]\ntitle = "IT"\n[topics.tech.telegram]\nchannel = -1001234567890\n'
+        "[topics.games.telegram]\nchannel = -1001234567890\n"
+        "[topics.old]\nenabled = false\n[topics.old.telegram]\nchannel = -1001234567891\n"
+    )
+
+    config = load_config(path)
+    assert config.destinations == {"tech": -1001234567890, "games": -1001234567890}
+    assert config.export_channels == {-1001234567890, -1001234567891}
+
+
+@pytest.mark.parametrize(
+    ("toml", "message"),
+    [
+        ("[topics.uncertain]\nterms = ['misc']\n", "Remove terms"),
+        ("[topics.science]\ntitle = ' '\n", "nonempty title"),
+        (
+            "[telegram.folders.it]\ntitle = 'IT'\nkeep_uncertain = true\n",
+            r"keep_uncertain needs an enabled topics\.uncertain",
+        ),
+    ],
+)
+def test_topic_settings_are_validated(tmp_path, toml, message):
+    from gleanerd.config import ConfigError, load_config
+
+    path = tmp_path / "config.toml"
+    path.write_text(toml)
+
+    with pytest.raises(ConfigError, match=message):
         load_config(path)
 
 

@@ -42,8 +42,8 @@ def cycle(tmp_path, monkeypatch, capsys):
         processing = "local"
         [topics.science]
         terms = ["telescope"]
-        [export.telegram.channels]
-        science = -1001234567890
+        [topics.science.telegram]
+        channel = -1001234567890
         [export.schedule]
         interval_hours = 1
     """)

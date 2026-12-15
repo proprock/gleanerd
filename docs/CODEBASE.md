@@ -84,8 +84,8 @@ and owns its own polling and recovery rules.
 7. **Selection.** Local rules match topic terms, exclusions and exceptions in
    the excerpt. Exceptions win over exclusions and topic priority breaks
    ties. An authorized local model resolves the rest. A folder with
-   `keep_uncertain` keeps items the model cannot decide. Each story gets one
-   primary topic.
+   `keep_uncertain` sends items the model cannot decide to the reserved
+   `uncertain` topic. Each story gets one primary topic.
 8. **Export.** Each primary topic renders to Telegram HTML parts for its
    configured channel. An edition stores its parts and reserves their story
    versions in one transaction before sending.

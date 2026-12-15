@@ -39,20 +39,36 @@ processing = "local"
 # [telegram.folders.news]
 # title = "News"
 # processing = "local"
-# For a single topic with no required inclusions, keep uncertain topic decisions.
+# Send posts of an undecided topic to topics.uncertain (needs no interests.include).
 # keep_uncertain = true
 # highlight = ["priority_open_weight_models"]
 # ignore = ["commercial_promotion"]
 
+# Each enabled topic names its Telegram channel. Several topics may share one.
 [topics.technology]
+title = "Technology"
 enabled = true
 priority = 2
 terms = ["operating system", "pricing change", "software"]
 
+[topics.technology.telegram]
+channel = "https://t.me/c/1234567890/42"
+
 [topics.science]
+title = "Science"
 enabled = true
 priority = 1
 terms = ["astronomy", "telescope"]
+
+[topics.science.telegram]
+channel = "https://t.me/example_science"
+
+# Folder and list posts with keep_uncertain whose topic the model cannot
+# decide; an explicit rejection still drops them. Takes no terms or priority.
+# [topics.uncertain]
+# title = "Miscellaneous"
+# [topics.uncertain.telegram]
+# channel = "https://t.me/c/1234567890/43"
 
 [interests]
 include = ["operating system", "astronomy research"]
@@ -89,10 +105,6 @@ debug = false
 link_title_length = 120
 # Set to "stream" to send each nonempty cycle. Remove export.schedule first.
 mode = "scheduled"
-
-[export.telegram.channels]
-technology = "https://t.me/c/1234567890/42"
-science = "https://t.me/example_science"
 
 # Enable this section to schedule export; the default interval is one hour.
 # [export.schedule]

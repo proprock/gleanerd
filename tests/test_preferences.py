@@ -29,9 +29,10 @@ def test_profile_exception_and_topic_priority_apply_to_future_articles(tmp_path)
         include = ["operating system"]
         exclude = ["advertising"]
         exceptions = ["pricing change"]
-        [export.telegram.channels]
-        tech = -1001234567890
-        business = -1001234567891
+        [topics.tech.telegram]
+        channel = -1001234567890
+        [topics.business.telegram]
+        channel = -1001234567891
     """
     profile_path.write_text(rules)
     config = load_config(profile_path)
@@ -464,10 +465,10 @@ def test_one_enabled_topic_uses_boolean_on_first_attempt(tmp_path):
 @pytest.mark.parametrize(
     ("length", "media", "decision", "expected"),
     [
-        (41, True, None, "it"),
-        (256, False, None, "it"),
-        (260, False, None, "it"),
-        (830, None, None, "it"),
+        (41, True, None, "uncertain"),
+        (256, False, None, "uncertain"),
+        (260, False, None, "uncertain"),
+        (830, None, None, "uncertain"),
         (260, True, False, None),
         (400, True, True, "it"),
     ],
@@ -486,7 +487,8 @@ def test_folder_keeps_uncertain_topic_only_for_new_decisions(
     path.write_text(
         '[telegram.folders.tech]\ntitle = "IT"\nkeep_uncertain = true\n'
         '[topics.it]\nterms = ["telescope"]\n'
-        "[export.telegram.channels]\nit = -1000000001002\n"
+        "[topics.uncertain.telegram]\nchannel = -1000000001003\n"
+        "[topics.it.telegram]\nchannel = -1000000001002\n"
     )
     base = load_config(path)
     save_folder_sources(base, tmp_path, {"tech": {"news": -1000000001001}})
@@ -569,12 +571,7 @@ def test_folder_requires_an_explicit_null_for_uncertainty(reply):
 
     client = Client(ModelSettings("http://127.0.0.1:8080/v1", "fixture"))
     with pytest.raises(ModelResponseError):
-        client.select(
-            FolderSelectionSource(1, "Caption.", "local", True),
-            {},
-            ("tech",),
-            binary=True,
-        )
+        client.check_folder(FolderSelectionSource(1, "Caption.", "local", True), {})
 
 
 def test_folder_keeps_only_the_uncertain_survivor_after_criteria(tmp_path):
@@ -598,7 +595,7 @@ def test_folder_keeps_only_the_uncertain_survivor_after_criteria(tmp_path):
     config = Config(
         sources={"news": {"processing": "local"}},
         keep_uncertain_sources=frozenset({"news"}),
-        topics={"tech": {"terms": ["software"]}},
+        topics={"tech": {"terms": ["software"]}, "uncertain": {}},
         criteria_mode="apply",
         criteria={"ad": "A sales pitch."},
         source_criteria={"news": {"ad": "ignore"}},
@@ -613,4 +610,51 @@ def test_folder_keeps_only_the_uncertain_survivor_after_criteria(tmp_path):
         assert select_stories(db, config, client=client, limit=3) == 1
         assert client.selections == 1
         (selection,) = story_selections(db)
-        assert selection.primary_topic == "tech"
+        assert selection.primary_topic == "uncertain"
+
+
+@pytest.mark.parametrize(("verdict", "expected"), [(None, "uncertain"), (False, None)])
+def test_folder_post_without_a_topic_among_several_goes_to_uncertain(
+    tmp_path, verdict, expected
+):
+    from gleanerd.config import Config
+    from gleanerd.preferences import select_stories
+    from gleanerd.storage import story_selections
+
+    stages = []
+
+    class Client(ModelClient):
+        def _complete(self, stage, instructions, data):
+            assert stage == "model_selection"
+            if "has_media" not in data["publication"]:
+                stages.append("topics")
+                assert [t["key"] for t in data["profile"]["topics"]] == [
+                    "politics",
+                    "tech",
+                ]
+                return {
+                    "primary_topic": None,
+                    "secondary_tags": [],
+                    "relevance": 0,
+                    "reason": "No topic fits.",
+                }
+            stages.append("folder")
+            return {"selected": verdict, "reason": "Fixture verdict."}
+
+    client = Client(ModelSettings("http://127.0.0.1:8080/v1", "fixture"))
+    config = Config(
+        sources={"news": {"processing": "local"}},
+        keep_uncertain_sources=frozenset({"news"}),
+        topics={
+            "tech": {"terms": ["software"]},
+            "politics": {"terms": ["elections"]},
+            "uncertain": {"title": "Misc"},
+        },
+    )
+    with closing(open_database(tmp_path / "folder.db")) as db:
+        save_source(db, Source("news", "telegram", "fixture"))
+        save_publication(db, Publication("news", "1", "Вот это поворот!", _NOW))
+        process_batch(db, config, client, now=_NOW, limit=1)
+        assert select_stories(db, config, client=client, limit=1) == 1
+        assert stages == ["topics", "folder"]
+        assert story_selections(db)[0].primary_topic == expected

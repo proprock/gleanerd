@@ -121,7 +121,7 @@ def test_reader_failure_does_not_block_regular_export(tmp_path):
 
     config_path = tmp_path / "config.toml"
     config_path.write_text(
-        f"[topics.tech]\n[export.telegram]\n[export.telegram.channels]\ntech={DESTINATION}\n"
+        f"[topics.tech]\n[export.telegram]\n[topics.tech.telegram]\nchannel = {DESTINATION}\n"
     )
     config = load_config(config_path)
     with closing(open_database(tmp_path / "gleanerd.sqlite3")) as db:

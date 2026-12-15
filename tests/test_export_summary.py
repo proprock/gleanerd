@@ -59,7 +59,7 @@ def _config(tmp_path, extra=""):
     path = tmp_path / "config.toml"
     path.write_text(
         f"[topics.tech]\n[export.telegram]\n{extra}\n"
-        f"[export.telegram.channels]\ntech={DESTINATION}\n"
+        f"[topics.tech.telegram]\nchannel = {DESTINATION}\n"
     )
     return load_config(path)
 
@@ -192,7 +192,7 @@ def test_test_export_summary_is_undone_with_its_news(tmp_path, monkeypatch):
     config_path = tmp_path / "config.toml"
     config_path.write_text(
         f'[topics.tech]\nterms = ["python"]\n'
-        f"[export.telegram.channels]\ntech = {DESTINATION}\n"
+        f"[topics.tech.telegram]\nchannel = {DESTINATION}\n"
     )
     config = load_config(config_path)
     with closing(open_database(tmp_path / "gleanerd.sqlite3")) as db:

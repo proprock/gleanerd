@@ -291,6 +291,13 @@ class ModelDecision:
     publication_ids: tuple[int, ...]
 
 
+def _concise_reason(reason: str) -> str:
+    concise = " ".join(reason.split())
+    if len(concise) > _REASON_LIMIT:
+        concise = concise[: _REASON_LIMIT - 1].rsplit(" ", 1)[0] + "…"
+    return concise
+
+
 @dataclass(frozen=True)
 class ModelSelection:
     primary_topic: str | None
@@ -515,30 +522,21 @@ class ModelClient:
                 "Binary selection requires exactly one enabled topic."
             )
         instructions = _BINARY_INSTRUCTIONS if binary else _SELECTION_INSTRUCTIONS
-        publication: dict[str, object] = dict(_source_payload(source))
-        if binary and isinstance(source, FolderSelectionSource):
-            instructions = _FOLDER_INSTRUCTIONS
-            publication["has_media"] = source.has_media
         value = self._complete(
             "model_selection",
             instructions,
-            {"publication": publication, "profile": profile},
+            {"publication": _source_payload(source), "profile": profile},
         )
-        uncertain = False
         if binary and isinstance(value, dict):
             selected = value.get("selected")
-            uncertain = isinstance(source, FolderSelectionSource) and selected is None
-            if (not uncertain and type(selected) is not bool) or set(value) != {
-                "selected",
-                "reason",
-            }:
+            if type(selected) is not bool or set(value) != {"selected", "reason"}:
                 raise ModelResponseError(
                     "The model returned an invalid binary selection."
                 )
             value = {
-                "primary_topic": topics[0] if selected or uncertain else None,
+                "primary_topic": topics[0] if selected else None,
                 "secondary_tags": [],
-                "relevance": int(bool(selected) or uncertain),
+                "relevance": int(selected),
                 "reason": value["reason"],
             }
         invalid = ModelResponseError("The model returned an invalid topic selection.")
@@ -572,12 +570,37 @@ class ModelClient:
             or not reason.strip()
         ):
             raise invalid
-        concise_reason = " ".join(reason.split())
-        if uncertain:
-            concise_reason = "Kept uncertain folder item. " + concise_reason
-        if len(concise_reason) > _REASON_LIMIT:
-            concise_reason = concise_reason[: _REASON_LIMIT - 1].rsplit(" ", 1)[0] + "…"
-        return ModelSelection(primary, tuple(tags), float(relevance), concise_reason)
+        return ModelSelection(
+            primary, tuple(tags), float(relevance), _concise_reason(reason)
+        )
+
+    def check_folder(
+        self, source: FolderSelectionSource, profile: object
+    ) -> tuple[bool | None, str]:
+        """Return whether a curated folder post fits the reader, or None if unsure."""
+        if not self.settings.local or not self.allows(source.permission):
+            raise ModelPolicyError(
+                "The reader's profile can only be processed locally."
+            )
+        if len(json.dumps(profile, ensure_ascii=False)) > 12000:
+            raise ModelInputError(
+                "The interest profile is too large for model selection."
+            )
+        publication = {**_source_payload(source), "has_media": source.has_media}
+        value = self._complete(
+            "model_selection",
+            _FOLDER_INSTRUCTIONS,
+            {"publication": publication, "profile": profile},
+        )
+        if (
+            not isinstance(value, dict)
+            or set(value) != {"selected", "reason"}
+            or (value["selected"] is not None and type(value["selected"]) is not bool)
+            or not isinstance(reason := value["reason"], str)
+            or not reason.strip()
+        ):
+            raise ModelResponseError("The model returned an invalid folder verdict.")
+        return value["selected"], _concise_reason(reason)
 
     def select_excerpt(
         self, source: ModelSource, sentences: Sequence[str], *, max_chars: int = 280

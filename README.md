@@ -84,9 +84,12 @@ keep_uncertain = true
 The listener resolves folders at startup; restart it after changing folder
 membership. Export destinations are never used as input. A channel in several
 folders is ingested once with the most restrictive processing permission.
-`keep_uncertain = true` keeps items whose topic the model cannot decide, for
-a folder with one enabled topic and no required inclusions. An explicit
-rejection still rejects.
+`keep_uncertain = true` sends items whose topic the model cannot decide to
+the reserved topic `uncertain`, which then must be enabled with a channel
+(`[topics.uncertain]`, no terms or priority). With several topics, a folder
+post for which the topic selection finds none gets a second, curated-folder
+check. An explicit rejection still rejects, and the option needs an empty
+`interests.include`.
 
 ### Criteria
 
@@ -134,9 +137,20 @@ changes apply to new versions only.
 
 ### Telegram output
 
-Map each enabled topic to a destination in `[export.telegram.channels]`: a
+Each enabled topic names its destination in `[topics.<key>.telegram]`: a
 numeric channel ID, a private `https://t.me/c/<channel>/<post>` link or a
-public `https://t.me/<username>` link. Invite links are rejected.
+public `https://t.me/<username>` link. Invite links are rejected. Several
+topics may share one channel; an export then covers them in one summary. An
+optional `title` names the topic for people.
+
+```toml
+[topics.tech]
+title = "IT"
+terms = ["software", "hardware"]
+
+[topics.tech.telegram]
+channel = "https://t.me/c/1234567890/42"
+```
 
 News is published as the Telegram reader account through MTProto, using an
 owner-only temporary copy of its session. The account needs permission to post

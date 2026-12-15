@@ -73,8 +73,8 @@ non-loopback endpoint requires HTTPS and per-source external permission.
 
 In Telegram, create a private broadcast channel for each enabled topic and
 make the reader account an administrator with permission to post and delete messages.
-Copy a private post link from each channel and use it in
-`export.telegram.channels` under the corresponding topic key. A numeric
+Copy a private post link from each channel and set it as
+`topics.<key>.telegram.channel` for the corresponding topic. A numeric
 Bot API channel ID also works. A private post link looks like
 `https://t.me/c/1234567890/42`. The middle component identifies the channel.
 See [Telegram's channel permissions guide](https://telegram.org/tour/channels).

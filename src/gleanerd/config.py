@@ -155,6 +155,8 @@ _REMOVED_PROCESSING = (
     "erid_criterion",
 )
 _REMOVED_TELEGRAM = ("group_articles", "transport")
+UNCERTAIN_TOPIC = "uncertain"
+"""Topic of folder posts whose topic the model cannot decide."""
 
 
 def _reject_removed(table: dict[str, object], name: str, keys: tuple[str, ...]) -> None:
@@ -204,7 +206,11 @@ def load_config(path: Path) -> Config:
     schedule = _export_schedule(export)
     if delivery_mode == "stream" and schedule is not None:
         raise ConfigError("Remove export.schedule to enable stream delivery.")
-    channels = _table(telegram, "channels")
+    if "channels" in telegram:
+        raise ConfigError(
+            "export.telegram.channels was removed: set each topic's channel "
+            "in topics.<key>.telegram.channel."
+        )
     destinations = {}
     export_channels = set()
 
@@ -217,16 +223,27 @@ def load_config(path: Path) -> Config:
         enabled = settings.get("enabled", True)
         if not isinstance(enabled, bool):
             raise ConfigError(f"Topic '{topic}' requires a boolean enabled setting.")
-        if enabled and topic not in channels:
-            raise ConfigError(f"Topic '{topic}' is missing a Telegram destination.")
-        if topic in channels:
-            destination = _normalize_destination(topic, channels[topic])
-            export_channels.add(destination)
+        title = settings.get("title")
+        if title is not None and (not isinstance(title, str) or not title.strip()):
+            raise ConfigError(f"Topic '{topic}' requires a nonempty title.")
+        if topic == UNCERTAIN_TOPIC and (
+            rules := [key for key in ("terms", "priority") if key in settings]
+        ):
+            raise ConfigError(
+                f"Remove {', '.join(rules)} from topics.{UNCERTAIN_TOPIC}: it only "
+                "receives folder posts whose topic the model cannot decide."
+            )
+        channel = _table(settings, "telegram").get("channel")
+        if channel is None:
             if enabled:
-                destinations[topic] = destination
-
-    if channels.keys() - topics.keys():
-        raise ConfigError("Telegram destinations must refer to configured topic keys.")
+                raise ConfigError(
+                    f"Topic '{topic}' is missing topics.{topic}.telegram.channel."
+                )
+            continue
+        destination = _normalize_destination(topic, channel)
+        export_channels.add(destination)
+        if enabled:
+            destinations[topic] = destination
 
     processing = _table(data, "processing")
     _reject_removed(processing, "processing", _REMOVED_PROCESSING)
@@ -292,6 +309,14 @@ def load_config(path: Path) -> Config:
     }
 
     overrides |= list_bindings
+    folders = _telegram_folders(data, criteria)
+    if (list_keep or any(f.keep_uncertain for f in folders.values())) and (
+        UNCERTAIN_TOPIC not in destinations
+    ):
+        raise ConfigError(
+            f"keep_uncertain needs an enabled topics.{UNCERTAIN_TOPIC} with a "
+            "Telegram channel to receive those posts."
+        )
     return Config(
         sources={**list_sources, **sources},
         keep_uncertain_sources=frozenset(list_keep),
@@ -308,7 +333,7 @@ def load_config(path: Path) -> Config:
         telegram_debug=telegram_debug,
         export_summary=export_summary,
         link_title_length=link_title_length,
-        telegram_folders=_telegram_folders(data, criteria),
+        telegram_folders=folders,
         telegram_history=_telegram_history(data),
         criteria=criteria,
         criteria_mode=mode,
