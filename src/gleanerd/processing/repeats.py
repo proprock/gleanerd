@@ -17,6 +17,7 @@ _LITERAL_WORD = re.compile(r"[^\W_]+")
 # Owner-accepted reposts within a channel shared at least 11 opening words;
 # rejected series episodes shared at most one.
 SHARED_OPENING_WORDS = 8
+LITERAL_MIN_WORDS = 8
 
 
 def _literal_words(text: str) -> list[str]:
@@ -38,7 +39,8 @@ def literal_repeat(text: str, other: str) -> bool:
     if (key := comparison_key(text)) and key == comparison_key(other):
         return True
     words = _literal_words(text)
-    return bool(words) and words == _literal_words(other)
+    # In a short post a link is the substance ("New video: <link>").
+    return len(words) >= LITERAL_MIN_WORDS and words == _literal_words(other)
 
 
 _LABELED_FACT = re.compile(r"[-•*] ([^\W\d_][\w -]{0,40}): (\S.*)")

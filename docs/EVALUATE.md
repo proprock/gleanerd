@@ -20,7 +20,35 @@ under `.local/` and out of version control.
 | `scripts/evaluate-nli.py` | Isolated shadow probe of a small entailment model for criteria. | Yes (NLI runtime) |
 | `scripts/evaluate-l68.py` | Replays the private owner-labeled L68 Telegram exports. `--diagnostics` adds grouping events to the report. `--save-db PATH` keeps the replayed database for a test export to the owner's review channel. | Yes |
 
+| `scripts/evaluate-repeat-rules.py` | Checks the deterministic repeat rules (literal repeat, forward, same-channel split) on every pair of a database copy and lists pairs that disagree with its stories. | No |
+| `scripts/replay-database.py` | Replays a private database copy, or a continuous `--since`/`--until` slice of it, through grouping. | Yes |
+| `scripts/model_cache.py` | `--model-cache PATH` for both replays: answers identical model requests from a local file. | — |
+
 `scripts/sign-in-telegram.py` is an operational helper, not evaluation.
+
+## Verification tiers
+
+Check a hypothesis at the cheapest tier that can refute it, and widen only
+when it survives:
+
+1. **Static, no model.** A deterministic rule is checked on every pair of the
+   largest database copy with `evaluate-repeat-rules.py` (about a minute for
+   1,600 publications).
+2. **Development slice with the cache.** A model or prompt change is checked
+   on the L68 replay, or on a continuous time slice of a database copy, with
+   `--model-cache`. Only requests the change alters reach the model, so a
+   rule change replays in minutes. Accept an improvement, revert a regression.
+   Never sample publications at random: grouping compares each one with the
+   preceding week, and a sample loses that history.
+3. **Full replay at the finish.** The whole database copy, without the cache
+   or with a fresh one, measures quality and processing time before an owner
+   review or a release. Cached runs report `model_cache_hits` and
+   `model_cache_misses`; their elapsed time is not processing time.
+
+The cache keys the exact request (endpoint, model, instructions, data, token
+limit). A prompt or model change therefore misses the cache by itself. Keep
+one cache file per model and delete it when the model's serving settings
+change.
 
 ## Grouping diagnostics
 

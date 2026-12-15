@@ -110,6 +110,21 @@ def test_repost_with_a_changed_closing_link_joins_without_model(setup):
     assert endpoint.comparisons == []
 
 
+def test_short_posts_with_different_links_are_left_to_the_model(setup):
+    db, client, endpoint = setup
+    _post(db, client, "alpha", 1, "New AR-117 video: https://video.example.org/a")
+    _post(
+        db,
+        client,
+        "beta",
+        2,
+        "New AR-117 video: https://video.example.org/b",
+        minutes=5,
+    )
+
+    assert endpoint.comparisons == ["New AR-117 video: https://video.example.org/b"]
+
+
 def test_same_opening_with_a_different_body_is_left_to_the_model(setup):
     db, client, endpoint = setup
     first_line = _BODY.splitlines()[0]

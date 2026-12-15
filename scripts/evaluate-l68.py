@@ -32,6 +32,9 @@ from gleanerd.storage import (
     story_for_publication,
 )
 
+sys.path.insert(0, str(Path(__file__).parent))
+from model_cache import with_cache
+
 _POSITIVE = {"duplicate", "new_fact", "related"}
 _JUDGED = _POSITIVE | {"unrelated"}
 
@@ -547,6 +550,11 @@ def main() -> None:
         "--cases", type=int, nargs="+", help="Only these numbered review cases"
     )
     parser.add_argument(
+        "--model-cache",
+        type=Path,
+        help="Reuse model answers for identical requests (see model_cache.py)",
+    )
+    parser.add_argument(
         "--diagnostics",
         action="store_true",
         help="Include private grouping identifiers and decisions in the report",
@@ -697,6 +705,7 @@ def main() -> None:
         model = configured_model(config)
         if model is None or not model.settings.local:
             parser.error("Configure a loopback model for the private replay.")
+        cache = with_cache(model, args.model_cache) if args.model_cache else None
         with TemporaryDirectory(prefix="gleanerd-l68-") as directory:
             location = Path(directory)
             if not args.release_only:
@@ -758,6 +767,8 @@ def main() -> None:
                         }
                     )
             report["release_controls"] = controls
+        if cache is not None:
+            report.update(cache.stats())
     report["elapsed_seconds"] = round(monotonic() - started, 2)
     reasons = []
     if args.max_unrelated is not None:
