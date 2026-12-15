@@ -1708,6 +1708,29 @@ A rule requiring only 80 % of opening words was rejected: on the pilot copy it
 joined giveaway posts for different software versions and, in tests, hid
 changed numbers and added negations.
 
+### Full pilot copy with deterministic repeats
+
+A full replay of the 1,594-publication pilot copy took 138 min with the rules
+above (6.3 s per processed publication, 1,236 stories, 733 model comparisons,
+966 same-channel drops). A static check of every pair then found two forward
+gaps: an original that arrived after its forward and a forward whose text
+differed from the original. Forward metadata is now a final repeat in both
+directions. The second replay (135 min, 1,235 stories, 850 model requests)
+joins every pair the rules decide:
+
+| Pairs decided without the model | Pairs | Joined, first replay | Joined, second |
+|---|---|---|---|
+| Literal repeat | 38 | 37 | 38 |
+| Forward | 2 | 1 | 2 |
+| Same-channel split (must stay apart) | 27,621 | 5 joined | 0 joined |
+
+In the owner review of 30 cases from the first replay, the same-event check
+was right in 13 of 17 hesitations (the comparison proposed a story, the check
+refused it); four should have joined, including two retellings in other
+channels. Of 13 new multi-source stories, 11 were accepted, one was rejected
+(a channel's hourly roundup joined with one of its items) and one was
+unlabeled.
+
 ### Follow-up owner review
 
 The original L68 export and its 335-link score remain frozen. An optional
