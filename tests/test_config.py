@@ -171,6 +171,23 @@ def test_topics_may_share_a_channel_and_disabled_ones_stay_outputs(tmp_path):
             "[telegram.folders.news]\ntitle = 'News'\nrequire = ['Digest']\n",
             "require applies only to a fixed folder",
         ),
+        (
+            (
+                "[telegram.folders.news]\ntitle = 'News'\n"
+                "[telegram.folders.news.topics.misc]\nuncertain = true\n"
+                "[telegram.folders.news.topics.misc.telegram]\nchannel = -1001234567890\n"
+                "[sources.feed]\nkind = 'rss'\nurl = 'https://a.test/rss'\n"
+                "folder = 'news'\ntopic = 'misc'\n"
+            ),
+            "topic must name an enabled topic of its folder",
+        ),
+        (
+            (
+                "[sources.feed]\nkind = 'rss'\nurl = 'https://a.test/rss'\n"
+                "require = ['']\n"
+            ),
+            "requires require as nonempty strings",
+        ),
         ("[processing]\nkeyword_weight = 2\n", "keyword_weight must be a number"),
         ("[processing]\ntopic_margin = true\n", "topic_margin must be a number"),
         (

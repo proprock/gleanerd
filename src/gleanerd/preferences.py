@@ -211,6 +211,12 @@ def _selection_key(
             for key, folder in config.telegram_folders.items()
             if folder.fixed
         },
+        "source_routes": {
+            key: [settings.get("topic"), settings.get("require")]
+            for key, settings in config.sources.items()
+            if isinstance(settings, dict)
+            and ("topic" in settings or "require" in settings)
+        },
         "permissions": privacy,
     }
     if client and (criteria_keys := active_criteria_keys(config, client)):
@@ -265,24 +271,40 @@ def _keeps_uncertain(
     return True
 
 
-def _fixed_selection(
-    db: Connection,
-    config: Config,
-    story_id: str,
-    folder: str,
-    publication_id: int,
-) -> StorySelection:
-    topic = f"{folder}.all"
-    settings = config.telegram_folders[folder]
-    if settings.require:
-        item = get_publication(db, publication_id)
-        text = item.publication.text.casefold() if item else ""
-        if not any(marker.casefold() in text for marker in settings.require):
-            markers = ", ".join(f"'{marker}'" for marker in settings.require)
-            return StorySelection(
-                story_id, None, (), 0.0, f"No required marker {markers}."
-            )
-    return StorySelection(story_id, topic, (), 1.0, "Fixed folder.")
+def _fixed_route(
+    config: Config, source_id: str, folder: str | None
+) -> tuple[str | None, tuple[str, ...]]:
+    """A topic set without choice and the markers a post must contain.
+
+    A source's own topic and require override its folder's.
+    """
+    settings = config.sources.get(source_id)
+    own = settings if isinstance(settings, dict) else {}
+    folder_settings = config.telegram_folders.get(folder) if folder else None
+    topic = None
+    if isinstance(own.get("topic"), str):
+        topic = f"{folder}.{own['topic']}"
+    elif folder_settings and folder_settings.fixed:
+        topic = f"{folder}.all"
+    require = own.get("require")
+    if isinstance(require, list):
+        markers = tuple(str(marker) for marker in require)
+    else:
+        markers = folder_settings.require if folder_settings else ()
+    return topic, markers
+
+
+def _missing_marker(
+    db: Connection, story_id: str, publication_id: int, markers: tuple[str, ...]
+) -> StorySelection | None:
+    if not markers:
+        return None
+    item = get_publication(db, publication_id)
+    text = item.publication.text.casefold() if item else ""
+    if any(marker.casefold() in text for marker in markers):
+        return None
+    listed = ", ".join(f"'{marker}'" for marker in markers)
+    return StorySelection(story_id, None, (), 0.0, f"No required marker {listed}.")
 
 
 def select_stories(
@@ -321,15 +343,13 @@ def select_stories(
         selection = _interest_gate(
             db, config, client, story_id, excerpt, profile, highlighted=highlighted
         )
-        if (
-            selection is None
-            and first
-            and folder in config.telegram_folders
-            and (config.telegram_folders[folder].fixed)
-        ):
-            selection = _fixed_selection(
-                db, config, story_id, folder, first.publication_id
-            )
+        fixed, markers = (
+            _fixed_route(config, first.source_id, folder) if first else (None, ())
+        )
+        if selection is None and first:
+            selection = _missing_marker(db, story_id, first.publication_id, markers)
+        if selection is None and fixed:
+            selection = StorySelection(story_id, fixed, (), 1.0, "Fixed route.")
         elif selection is None:
             choice = _choose_topic(
                 db, config, client, ranker, story_id, excerpt, profile, folder

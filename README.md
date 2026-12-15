@@ -112,6 +112,19 @@ named by `channel_title`, or by `title`, and the model chooses nothing. With
 `require`, a post that contains none of the markers (case-insensitive) is
 rejected.
 
+A source may set its own route, overriding its folder. `topic` names a topic
+of its folder that receives all its posts without topic choice, and `require`
+lists markers a post must contain, else it is rejected:
+
+```toml
+[sources.mirror]
+kind = "telegram"
+channel = "https://t.me/example_mirror"
+folder = "news"
+topic = "technology"
+require = ["Digest of the hour"]
+```
+
 Topics belong to an input folder. A story is routed among the topics of the
 folder of its first post; `[interests]` applies to every folder. A topic is
 known as `<folder>.<topic>` (here `tech.opensource`), so each folder may have

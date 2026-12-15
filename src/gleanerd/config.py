@@ -329,9 +329,10 @@ def load_config(path: Path) -> Config:
     for source in sources:
         settings = _table(sources, source)
         if settings.get("enabled", True) is not False:
-            _source_folder(
+            folder = _source_folder(
                 settings, f"Source '{source}'", folders, required=bool(topics)
             )
+            _source_route(settings, f"Source '{source}'", folder, topics)
     trash = _export_trash(export, destinations, export_channels, managed)
     return Config(
         sources={**list_sources, **sources},
@@ -581,6 +582,34 @@ def _source_folder(
             "table whose topics it uses."
         )
     return folder
+
+
+def _source_route(
+    settings: dict[str, object],
+    label: str,
+    folder: str | None,
+    topics: Mapping[str, object],
+) -> None:
+    """Check a source's own route: a fixed topic of its folder and markers."""
+    require = settings.get("require", [])
+    if not isinstance(require, list) or not all(
+        isinstance(marker, str) and marker.strip() for marker in require
+    ):
+        raise ConfigError(f"{label} requires require as nonempty strings.")
+    topic = settings.get("topic")
+    if topic is None:
+        return
+    key = f"{folder}.{topic}"
+    if (
+        not isinstance(topic, str)
+        or key not in topics
+        or not isinstance(values := topics[key], dict)
+        or values.get("uncertain") is True
+        or values.get("fixed") is True
+    ):
+        raise ConfigError(
+            f"{label}: topic must name an enabled topic of its folder '{folder}'."
+        )
 
 
 TRASH_TOPIC = "trash"

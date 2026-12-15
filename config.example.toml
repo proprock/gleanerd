@@ -16,6 +16,9 @@ folder = "news"
 # highlight = ["priority_open_weight_models"]
 # ignore = ["commercial_promotion"]
 
+# A source may route itself, overriding its folder: topic (a topic of its
+# folder) receives all its posts without topic choice; require lists markers a
+# post must contain (case-insensitive), else it is rejected.
 [sources.example_telegram]
 kind = "telegram"
 channel = "example_input"

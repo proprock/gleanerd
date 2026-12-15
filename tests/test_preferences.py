@@ -645,3 +645,58 @@ def test_a_fixed_folder_routes_without_a_model_and_honours_require(
     assert selection.primary_topic == expected
     if expected is None:
         assert "required marker" in selection.reason
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("Итоги дня: главное за день.", "politics.politics"),
+        ("Обычная новость канала.", None),
+    ],
+)
+def test_a_source_route_overrides_topic_choice_in_its_folder(tmp_path, text, expected):
+    from gleanerd.config import Config, TelegramFolder
+
+    class Client(ModelClient):
+        def _complete(self, stage, instructions, data, **kwargs):
+            raise AssertionError("A source route needs no topic choice")
+
+    config = Config(
+        sources={
+            "mirror": {
+                "processing": "local",
+                "folder": "politics",
+                "topic": "politics",
+                "require": ["итоги дня"],
+            }
+        },
+        topics={
+            "politics.politics": {"title": "Политика"},
+            "politics.front": {"title": "Фронт"},
+        },
+        topic_folders={"politics.politics": "politics", "politics.front": "politics"},
+        telegram_folders={"politics": TelegramFolder("Politics", "local")},
+    )
+    from gleanerd.preferences import select_stories
+    from gleanerd.storage import (
+        Story,
+        pending_publications,
+        save_processing_result,
+        story_selections,
+    )
+
+    client = Client(ModelSettings("http://127.0.0.1:8080/v1", "fixture"))
+    with closing(open_database(tmp_path / "route.db")) as db:
+        save_source(db, Source("mirror", "telegram", "1"))
+        save_publication(db, Publication("mirror", "1", text, _NOW))
+        (item,) = pending_publications(db, limit=1)
+        assert save_processing_result(
+            db,
+            item,
+            Story("1", text, "", 0, 1),
+            contribution="original",
+            record_update=True,
+        )
+        assert select_stories(db, config, client=client, limit=1) == 1
+        (selection,) = story_selections(db)
+    assert selection.primary_topic == expected
