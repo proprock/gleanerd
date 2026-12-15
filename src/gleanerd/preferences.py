@@ -1,5 +1,6 @@
 import json
 import re
+from collections import Counter
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from hashlib import sha256
@@ -159,6 +160,46 @@ def _cosine(first: list[float], second: list[float]) -> float:
 _EMBEDDING_PREFIX = "task: classification | query: "
 
 
+# A line a source repeats in this many of its recent posts is its signature.
+_SIGNATURE_REPEATS = 3
+_SIGNATURE_WINDOW = 200
+_LINK = re.compile(r"https?://\S+|t\.me/\S+|www\.\S+|(?<!\w)[@#][\w.]+")
+
+
+def _signature_key(line: str) -> str:
+    return " ".join(_LINK.sub(" ", line).casefold().split())
+
+
+class _Signatures:
+    """Lines each source repeats across its recent posts, such as footers."""
+
+    def __init__(self, db: Connection) -> None:
+        self.db = db
+        self.lines: dict[str, Counter[str]] = {}
+
+    def strip(self, source_id: str, text: str) -> str:
+        common = self.lines.get(source_id)
+        if common is None:
+            common = Counter()
+            for (body,) in self.db.execute(
+                """SELECT text FROM publications WHERE source_id = ?
+                ORDER BY id DESC LIMIT ?""",
+                (source_id, _SIGNATURE_WINDOW),
+            ):
+                common.update(
+                    {key for line in body.splitlines() if (key := _signature_key(line))}
+                )
+            self.lines[source_id] = common
+        kept = [
+            line
+            for line in text.splitlines()
+            if common[_signature_key(line)] < _SIGNATURE_REPEATS
+            or not _signature_key(line)
+        ]
+        stripped = "\n".join(kept).strip()
+        return stripped or text
+
+
 class _TopicRanker:
     """Ranks a story's topics by embedding similarity plus keyword weight."""
 
@@ -202,7 +243,7 @@ def _selection_key(
     embedding = client.settings.embedding if client and client.settings.local else None
     state = {
         "profile": profile_data,
-        "selection_revision": 5,
+        "selection_revision": 6,
         "inference": semantic_model,
         "embedding": embedding,
         "topic_choice": asdict(config.topic_choice),
@@ -327,6 +368,7 @@ def select_stories(
         else None
     )
     saved = 0
+    signatures = _Signatures(db)
     batch = stories_for_selection(db, profile_key, limit=limit)
     now = now or datetime.now(UTC)
     for story_id, number, excerpt, _ in batch:
@@ -352,7 +394,15 @@ def select_stories(
             selection = StorySelection(story_id, fixed, (), 1.0, "Fixed route.")
         elif selection is None:
             choice = _choose_topic(
-                db, config, client, ranker, story_id, excerpt, profile, folder
+                db,
+                config,
+                client,
+                ranker,
+                story_id,
+                excerpt,
+                profile,
+                folder,
+                signatures,
             )
             if choice is None:
                 defer_story_selection(db, story_id, number)
@@ -384,12 +434,19 @@ def _choose_topic(
     text: str,
     profile: InterestProfile,
     folder: str | None,
+    signatures: _Signatures | None = None,
 ) -> StorySelection | None:
-    """Choose among the folder's topics; None defers after a model failure."""
+    """Choose among the folder's topics; None defers after a model failure.
+
+    The source's repeated lines, such as subscription footers, are left out of
+    the text the topic is chosen by.
+    """
     if not profile.topics:
         return StorySelection(story_id, None, (), 0.0, "No enabled topic.")
     update = latest_story_update(db, story_id)
     permission = source_processing(config, update.source_id) if update else "disabled"
+    if signatures is not None and update is not None:
+        text = signatures.strip(update.source_id, text)
     if not (client and client.settings.local and update and client.allows(permission)):
         if rule := _keyword_topic(text, profile.topics):
             return StorySelection(

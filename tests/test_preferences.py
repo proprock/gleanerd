@@ -700,3 +700,56 @@ def test_a_source_route_overrides_topic_choice_in_its_folder(tmp_path, text, exp
         assert select_stories(db, config, client=client, limit=1) == 1
         (selection,) = story_selections(db)
     assert selection.primary_topic == expected
+
+
+def test_a_sources_repeated_footer_is_left_out_of_topic_choice(tmp_path):
+    from gleanerd.preferences import select_stories
+    from gleanerd.storage import (
+        Story,
+        pending_publications,
+        save_processing_result,
+        story_selections,
+    )
+
+    footer = "Subscribe | Our site https://example.org"
+    news = "A telescope found a new comet."
+    client = _EmbeddingModel({news: [0.0, 1.0, 0.0]})
+    with closing(open_database(tmp_path / "footer.db")) as db:
+        save_source(db, Source("news", "rss", "https://news.example.org/feed"))
+        for number in (1, 2):
+            save_publication(
+                db,
+                Publication("news", str(number), f"Old post {number}\n{footer}", _NOW),
+            )
+        save_publication(db, Publication("news", "3", f"{news}\n{footer}", _NOW))
+        item = next(
+            p
+            for p in pending_publications(db, limit=5)
+            if p.publication.native_id == "3"
+        )
+        assert save_processing_result(
+            db,
+            item,
+            Story("3", news, "", 0, 1),
+            contribution="original",
+            record_update=True,
+        )
+        # The fixture embeds only the news line; the footer would be unknown.
+        assert select_stories(db, _folder_config(), client=client, limit=1) == 1
+        (selection,) = story_selections(db)
+    assert selection.primary_topic == "news.science"
+
+
+def test_a_line_seen_twice_is_not_a_signature(tmp_path):
+    from gleanerd.preferences import _Signatures
+
+    with closing(open_database(tmp_path / "lines.db")) as db:
+        save_source(db, Source("news", "rss", "https://news.example.org/feed"))
+        save_publication(db, Publication("news", "1", "Shared line\nOne", _NOW))
+        save_publication(db, Publication("news", "2", "Shared line\nTwo", _NOW))
+        signatures = _Signatures(db)
+        assert signatures.strip("news", "Shared line\nTwo") == "Shared line\nTwo"
+        save_publication(db, Publication("news", "3", "Shared line\nThree", _NOW))
+        assert _Signatures(db).strip("news", "Shared line\nThree") == "Three"
+        # A post made only of signature lines keeps its text.
+        assert _Signatures(db).strip("news", "Shared line") == "Shared line"
