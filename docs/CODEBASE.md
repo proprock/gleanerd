@@ -47,11 +47,11 @@ and owns its own polling and recovery rules.
    and link. A recent story whose first version has the same words takes the
    publication as a repeat without inference; links, mentions, hashtags,
    emoji, punctuation and letter case may differ in a post of at least eight
-   words, every word may not; a shorter post must match exactly. A
-   forward joins the story holding its original or another forward of it the
-   same way; if its words changed (an edited original), that story is offered
-   to the model first. Each grouped publication records its wall time in
-   `processing_times`.
+   words, every word may not; a shorter post must match exactly. Telegram's
+   forward metadata is final: a forward joins the story holding its original
+   or another forward of it, and an original joins the story holding its
+   forward, whatever the text (an edited original included). Each grouped
+   publication records its wall time in `processing_times`.
 3. **Candidates.** Recent stories are shortlisted by shared links, names,
    dates, identifiers and words (`processing.lookback_hours`,
    `processing.candidate_limit`; a zero lookback compares nothing with earlier

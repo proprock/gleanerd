@@ -47,7 +47,7 @@ from gleanerd.storage import (
     finish_blank,
     first_story_update,
     flush_albums,
-    forwarded_story_member,
+    forward_related_member,
     get_publication,
     invalidate_for_highlight,
     latest_story_update,
@@ -172,14 +172,12 @@ def _process_publication(
     # A zero lookback compares nothing with earlier stories.
     history = config.comparison.lookback_hours > 0
     since = now - timedelta(hours=config.comparison.lookback_hours)
-    forwarded = _forwarded_candidate(db, item, prior_story, since) if history else None
+    # Telegram's forward marks a copy: the decision is final, whatever the text.
     exact_story = (
-        forwarded.story
-        if forwarded
-        and literal_repeat(
-            item.publication.text, forwarded.supporting_publication.publication.text
+        (
+            _forwarded_story(db, item, prior_story, since)
+            or _exact_history_story(db, item, prior_story, since)
         )
-        else _exact_history_story(db, item, prior_story, since)
         if history
         else None
     )
@@ -188,11 +186,6 @@ def _process_publication(
 
     limit = config.comparison.candidate_limit
     ranked = _retrieve_candidates(db, config, item, now) if history else []
-    if forwarded:
-        ranked = [
-            forwarded,
-            *(c for c in ranked if c.story.id != forwarded.story.id),
-        ]
     ranked = _without_other_series_posts(db, item, ranked)
     candidates = _with_prior_story(db, prior_story, ranked[:limit])
     permitted = [
@@ -255,24 +248,30 @@ def _exact_history_story(
     )
 
 
-def _forwarded_candidate(
+def _forwarded_story(
     db: Connection,
     item: PendingPublication,
     prior_story: Story | None,
     since: datetime,
-) -> StoryCandidate | None:
-    """Return the story holding the forwarded post or another forward of it."""
-    reference = item.publication.forward_reference
-    if not reference or prior_story is not None or item.revision != 1:
+) -> Story | None:
+    """Return the story holding the same Telegram post, by forward metadata."""
+    if prior_story is not None or item.revision != 1:
         return None
-    member = forwarded_story_member(db, reference, since=since)
+    publication = item.publication
+    channel = telegram_channel_ids(db).get(publication.source_id)
+    own_link = f"https://t.me/c/{channel}/{publication.native_id}" if channel else None
+    if not publication.forward_reference and not own_link:
+        return None
+    member = forward_related_member(
+        db, forwarded=publication.forward_reference, own_link=own_link, since=since
+    )
     if member is None:
         return None
     story = story_for_publication(db, member.id)
     if story is None or not story.description.strip():
         return None
     record_grouping("forwarded_story", publication_id=item.id, story_id=story.id)
-    return StoryCandidate(story, member, MatchEvidence(links=(reference,)))
+    return story
 
 
 def _without_other_series_posts(

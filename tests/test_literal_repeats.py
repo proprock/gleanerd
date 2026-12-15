@@ -219,3 +219,42 @@ def test_zero_lookback_disables_comparison_with_earlier_stories(setup):
 def test_negative_lookback_is_rejected():
     with pytest.raises(ConfigError, match="from 0 to 8760"):
         ComparisonSettings(lookback_hours=-1)
+
+
+def test_forward_with_other_text_joins_its_original_without_model(setup):
+    db, client, endpoint = setup
+    _post(db, client, "alpha", 1, _BODY)
+    _post(
+        db,
+        client,
+        "beta",
+        2,
+        "😑",
+        minutes=5,
+        forward_reference="https://t.me/c/1001/1",
+    )
+
+    assert _stories(db) == [("1,2",)]
+    assert endpoint.comparisons == []
+
+
+def test_original_arriving_after_its_forward_joins_without_model(setup):
+    db, client, endpoint = setup
+    retelling = (
+        "North Ridge has a new two metre telescope, AR-117, and it already "
+        "took its first pictures of the sky on Tuesday."
+    )
+    _post(db, client, "alpha", 1, _BODY)
+    _post(
+        db,
+        client,
+        "alpha",
+        2,
+        retelling,
+        minutes=5,
+        forward_reference="https://t.me/c/1002/7",
+    )
+    _post(db, client, "beta", 7, retelling + " Photos inside.", minutes=10)
+
+    assert _stories(db) == [("1,2,7",)]
+    assert endpoint.comparisons == [retelling]

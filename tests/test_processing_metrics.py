@@ -112,12 +112,8 @@ def test_cycle_reports_stage_counts_without_private_text(cycle, monkeypatch):
             record_update=True,
         )
         save_publication(db, Publication("copies", "2", original, now))
-        save_publication(
-            db,
-            Publication(
-                "copies", "3", changed, now, forward_reference="https://t.me/c/1234/1"
-            ),
-        )
+        # A repost, not a forward: a forward would join without comparison.
+        save_publication(db, Publication("copies", "3", changed, now))
         save_publication(db, Publication("news", "4", draft, now))
         save_publication(
             db,

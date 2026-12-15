@@ -1000,22 +1000,31 @@ def record_processing_time(
         )
 
 
-def forwarded_story_member(
-    db: sqlite3.Connection, reference: str, *, since: datetime
+def forward_related_member(
+    db: sqlite3.Connection,
+    *,
+    forwarded: str | None,
+    own_link: str | None,
+    since: datetime,
 ) -> PendingPublication | None:
-    """Return a recent story member that is the forwarded post or another forward of it."""
+    """Return a recent story member that Telegram marks as the same post.
+
+    It is the post a publication forwards, another forward of that post, or a
+    forward of the publication itself.
+    """
     row = db.execute(
         """
         SELECT p.* FROM publications p
         JOIN story_sources s ON s.publication_id = p.id
         LEFT JOIN sources origin ON origin.id = p.source_id AND origin.kind = 'telegram'
         WHERE p.processing_state = 'processed' AND p.skip_reason IS NULL
-          AND p.retrieved_at >= ?
-          AND (p.forward_reference = ?
-               OR 'https://t.me/c/' || origin.native_identity || '/' || p.native_id = ?)
+          AND p.retrieved_at >= :since
+          AND (p.forward_reference IN (:forwarded, :own_link)
+               OR 'https://t.me/c/' || origin.native_identity || '/' || p.native_id
+                  = :forwarded)
         ORDER BY p.id LIMIT 1
         """,
-        (_as_utc(since), reference, reference),
+        {"since": _as_utc(since), "forwarded": forwarded, "own_link": own_link},
     ).fetchone()
     if row is None:
         return None
