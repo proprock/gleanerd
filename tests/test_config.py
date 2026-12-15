@@ -120,3 +120,13 @@ def test_invalid_telegram_history_setting_is_rejected(tmp_path, setting, message
     path.write_text(f"[telegram]\n{setting}\n")
     with pytest.raises(ConfigError, match=message):
         load_config(path)
+
+
+@pytest.mark.parametrize("value", ["19", "true", '"120"'])
+def test_invalid_link_title_length_is_rejected(tmp_path, value):
+    from gleanerd.config import ConfigError, load_config
+
+    path = tmp_path / "config.toml"
+    path.write_text(f"[export.telegram]\nlink_title_length = {value}\n")
+    with pytest.raises(ConfigError, match="link_title_length.*at least 20"):
+        load_config(path)

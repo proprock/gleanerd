@@ -490,15 +490,19 @@ def test_cached_debug_preview_tracks_system_timezone(tmp_path, monkeypatch):
         ),
         ("   \n\t", None),
         (
+            "Вышел ty 1.0: Astral рекомендует чекер. Авторы uv выпустили релиз.",
+            "Вышел ty 1.0: Astral рекомендует чекер.",
+        ),
+        (
             "Aurora сегодня радует — вышла Lumen Grove 3 с превосходным качеством текста",
             "Aurora сегодня радует — вышла Lumen Grove 3 с превосходным…",
         ),
     ],
 )
-def test_source_headline_keeps_the_first_line_in_original_wording(text, expected):
+def test_source_headline_keeps_the_first_sentence_in_original_wording(text, expected):
     from gleanerd.digest import headline
 
-    assert headline(text) == expected
+    assert headline(text, 60) == expected
     assert expected is None or len(expected) <= 60
 
 
@@ -517,8 +521,8 @@ def test_long_link_labels_fall_back_instead_of_dropping_links():
         for index in range(1, 9)
     )
     entry = DigestEntry("s", 1, "tech", "Story.", None, "original", "channel1", links)
-    html, _ = _render_entry(entry, max_units=200)
+    html, _ = _render_entry(entry, max_units=230)
     for index in range(1, 9):
-        assert f'href="https://example.org/{index}"' in html
+        assert f'{index}. <a href="https://example.org/{index}">Channel {index}' in html
     assert "Channel 1: Post 1" in html
-    assert ">Channel 8<" in html or ">8<" in html
+    assert "Channel 8: Post 8" not in html

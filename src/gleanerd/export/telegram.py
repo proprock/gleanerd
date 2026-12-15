@@ -246,9 +246,7 @@ def _render_entry(entry: DigestEntry, max_units: int) -> tuple[str, int]:
         (
             tuple(
                 dict.fromkeys(
-                    label
-                    for label in (link.label, link.channel_label, entry.source_id)
-                    if label
+                    label for label in (link.label, link.channel_label) if label
                 )
             ),
             link.url,
@@ -261,37 +259,17 @@ def _render_entry(entry: DigestEntry, max_units: int) -> tuple[str, int]:
         body = _shorten(description or entry.source_id or "…", max_units)
         return escape(body, quote=False), _units(body)
 
-    labels, url = links[0]
-    label = _shorten(labels[0] if labels else "1", max_units)
-    anchor = _anchor(label, url)
-    if len(anchor.encode()) > _TELEGRAM_HTML_LIMIT:
-        label = "1"
-        anchor = _anchor(label, url)
-    anchors = [anchor]
-    anchor_bytes = len(anchor.encode())
-    desc_bytes = len(escape(description, quote=False).encode())
-    link_units = _units(label)
-    description_units = _units(description)
+    # A numbered list keeps adjacent links apart; the number stays outside
+    # the link so only the label opens the source. The description keeps its
+    # room; only the first link may shorten it.
     separator = 2 if description else 0
-    for extra_labels, extra_url in links[1:]:
-        # Prefer the headline, then the channel alone, then a number, so a
-        # long label never drops a source link that would fit.
-        for extra_label in (*extra_labels, str(len(anchors) + 1)):
-            size = 1 + _units(extra_label)
-            extra_anchor = _anchor(extra_label, extra_url)
-            extra_bytes = 1 + len(extra_anchor.encode())
-            if (
-                description_units + separator + link_units + size <= max_units
-                and desc_bytes + separator + anchor_bytes + extra_bytes
-                <= _TELEGRAM_HTML_LIMIT
-            ):
-                break
-        else:
-            break
-        anchors.append(extra_anchor)
-        link_units += size
-        anchor_bytes += extra_bytes
-
+    anchors, link_units, anchor_bytes = _fit_links(
+        links,
+        max_units - _units(description) - separator,
+        _TELEGRAM_HTML_LIMIT
+        - len(escape(description, quote=False).encode())
+        - separator,
+    )
     if description:
         description = _shorten(description, max_units - link_units - 2)
         description = _shorten_escaped(
@@ -302,6 +280,57 @@ def _render_entry(entry: DigestEntry, max_units: int) -> tuple[str, int]:
             (escape(description, quote=False), "\n".join(anchors))
         ), _units(description) + 2 + link_units
     return "\n".join(anchors), link_units
+
+
+_BARE_LINK = "link"
+
+
+def _fit_links(
+    links: list[tuple[tuple[str, ...], str]], max_units: int, max_bytes: int
+) -> tuple[list[str], int, int]:
+    """Numbered source list items with the longest labels that fit.
+
+    Keep as many links as possible with bare labels first (the first link
+    always), then widen labels (channel, then headline) in link order while
+    they fit, so a long early label never drops a later link.
+    """
+
+    def item(index: int, label: str, url: str) -> tuple[str, int, int]:
+        # Every item but the first adds a line break before it.
+        text = f"{index + 1}. " + _anchor(label, url)
+        gap = 1 if index else 0
+        return (
+            text,
+            gap + _units(f"{index + 1}. ") + _units(label),
+            gap + len(text.encode()),
+        )
+
+    chosen: list[tuple[str, int, int]] = []
+    units = size = 0
+    for index, (_, url) in enumerate(links):
+        text, item_units, item_bytes = item(index, _BARE_LINK, url)
+        if index and (units + item_units > max_units or size + item_bytes > max_bytes):
+            break
+        chosen.append((text, item_units, item_bytes))
+        units += item_units
+        size += item_bytes
+    # Widen labels a level at a time, counting from the shortest label: every
+    # link gets its channel before any link gets a headline.
+    depth = max((len(labels) for labels, _ in links), default=0)
+    for level in range(1, depth + 1):
+        for index, (labels, url) in enumerate(links[: len(chosen)]):
+            if level > len(labels):
+                continue
+            _, base_units, base_bytes = chosen[index]
+            text, item_units, item_bytes = item(index, labels[-level], url)
+            if (
+                units - base_units + item_units <= max_units
+                and size - base_bytes + item_bytes <= max_bytes
+            ):
+                chosen[index] = (text, item_units, item_bytes)
+                units += item_units - base_units
+                size += item_bytes - base_bytes
+    return [text for text, _, _ in chosen], units, size
 
 
 def _anchor(label: str, url: str) -> str:

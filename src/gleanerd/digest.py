@@ -118,16 +118,19 @@ def describe_digest_entries(
                 representative.publication.language,
                 update.contribution,
                 update.source_id,
-                _links(db, update, representative, titles),
+                _links(db, config, update, representative, titles),
             )
         )
     return entries
 
 
+# A lowercase continuation after a period often completes an abbreviation.
+# Also keep Russian city names with their preceding location marker.
+_SENTENCE_END = re.compile(r"(?<=[!?…]) |(?<=\.)(?<!\b[Вв] г\.) (?![a-zа-яё])")
+
+
 def _excerpt_sentences(text: str) -> list[str]:
-    # A lowercase continuation after a period often completes an abbreviation.
-    # Also keep Russian city names with their preceding location marker.
-    parts = re.split(r"(?<=[!?…]) |(?<=\.)(?<!\b[Вв] г\.) (?![a-zа-яё])", text)
+    parts = _SENTENCE_END.split(text)
     if not parts[-1].endswith((".", "!", "?", "…")):
         parts.pop()
     return parts
@@ -180,6 +183,7 @@ def _limit_announcement(text: str, limit: int) -> str:
 
 def _links(
     db: Connection,
+    config: Config,
     update: StoryUpdate,
     representative: PendingPublication,
     titles: dict[str, str],
@@ -188,7 +192,9 @@ def _links(
     sources.extend(
         story_publications(db, update.story_id, through_update=update.number)
     )
-    original = _telegram_original(db, sources, titles) if update.number == 1 else None
+    original = (
+        _telegram_original(db, config, sources, titles) if update.number == 1 else None
+    )
     sources.extend(
         (item, "forward") for item in uncaptioned_forwards(db, representative)
     )
@@ -221,7 +227,7 @@ def _links(
                 contribution,
                 titles.get(publication.source_id),
                 publication.published_at,
-                headline(publication.text),
+                headline(publication.text, config.link_title_length),
             )
         )
     return tuple(links)
@@ -229,6 +235,7 @@ def _links(
 
 def _telegram_original(
     db: Connection,
+    config: Config,
     sources: list[tuple[PendingPublication, str]],
     titles: dict[str, str],
 ) -> SourceLink | None:
@@ -264,7 +271,7 @@ def _telegram_original(
                 "original",
                 titles.get(publication.source_id),
                 publication.published_at,
-                headline(publication.text),
+                headline(publication.text, config.link_title_length),
             )
     # The original predates every forward of it, so it is listed first by time.
     forwarded_at = [
@@ -279,21 +286,22 @@ def _telegram_original(
         reference,
         "original",
         published_at=min(forwarded_at, default=None),
-        headline=headline(forwarded.publication.text),
+        headline=headline(forwarded.publication.text, config.link_title_length),
     )
 
 
-_HEADLINE_LIMIT = 60
+def headline(text: str, limit: int) -> str | None:
+    """Return the first sentence of a post in its original wording, shortened.
 
-
-def headline(text: str) -> str | None:
-    """Return the first line of a post in its original wording, shortened."""
+    A line break ends the sentence, so a title line stands on its own.
+    """
     line = next(
         (" ".join(line.split()) for line in text.splitlines() if line.strip()), ""
     )
-    if len(line) <= _HEADLINE_LIMIT:
-        return line or None
-    cut = line[: _HEADLINE_LIMIT - 1]
+    sentence = _SENTENCE_END.split(line, maxsplit=1)[0]
+    if len(sentence) <= limit:
+        return sentence or None
+    cut = sentence[: limit - 1]
     if " " in cut:
         cut = cut.rsplit(" ", 1)[0]
     return cut.rstrip(" ,.;:-–—") + "…"

@@ -120,12 +120,14 @@ owner-only temporary copy of its session. The account needs permission to post
 in each destination, and to delete posts for test undo. The Telegram bot
 does not publish news.
 
-Each source link is labeled `Channel: first line of the post`, shortened to
-60 characters in its original wording, so a wrongly attached source is
-visible without opening it. When a message has no room for that label, the
-link falls back to the channel name and then to its number. Links are
-ordered by publication time, so the earliest source comes first; copies are
-not marked.
+Source links form a numbered list below the news. Each is labeled
+`Channel: first sentence of the post` in its original wording; a line break
+ends the sentence, and `link_title_length` (120 characters by default) caps
+it. A wrongly attached source is thus visible without opening it. When a
+message has no room for every label, links keep the channel name or a bare
+`link` label, so no link that fits is dropped; earlier links get headlines
+first. Links are ordered by publication time, so the
+earliest source comes first; copies are not marked.
 
 `[export.telegram]` options, all false by default:
 

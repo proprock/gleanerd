@@ -72,6 +72,8 @@ single_media = false
 include_code = false
 # Send each article as text with every source link numbered and the story ID below.
 debug = false
+# Source link text: "Channel: first sentence of the post", cut to this many characters.
+link_title_length = 120
 # Set to "stream" to send each nonempty cycle. Remove export.schedule first.
 mode = "scheduled"
 
