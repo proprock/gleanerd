@@ -21,6 +21,7 @@ under `.local/` and out of version control.
 | `scripts/evaluate-l68.py` | Replays the private owner-labeled L68 Telegram exports. `--diagnostics` adds grouping events to the report. `--save-db PATH` keeps the replayed database for a test export to the owner's review channel. | Yes |
 
 | `scripts/evaluate-repeat-rules.py` | Checks the deterministic repeat rules (literal repeat, forward, same-channel split) on every pair of a database copy and lists pairs that disagree with its stories. | No |
+| `scripts/evaluate-reactions.py` | Counts the owner's reactions on a pilot database copy by topic, selection rule and source (trash posts by rejection reason), each story once by its latest reaction, test posts apart. `--labels FILE` lists reactions that contradict explicit labels. | No |
 | `scripts/replay-database.py` | Replays a private database copy, or a continuous `--since`/`--until` slice of it, through grouping. | Yes |
 | `scripts/model_cache.py` | `--model-cache PATH` for both replays: answers identical model requests from a local file. | — |
 
