@@ -1656,6 +1656,29 @@ Banana new-fact source is now its own story rather than a hidden repeat, so
 follow-up pair 338/920 still fails for a different reason. The KasperskyOS
 episodes and pair 1195/1197 remain grouped.
 
+### Same event in both report orders
+
+The local model's same-event answer depends on which report comes first. The
+audit now asks both orders and keeps a match only when both agree; the second
+call runs only after the first agrees. Results on the same copied database:
+
+| Measure | One order | Both orders |
+|---|---|---|
+| Stories | 306 | 314 |
+| Repeat contributions | 52 | 44 |
+| Owner-labeled unrelated links assigned | 3 | 2 |
+| Owner-labeled positive links assigned | 4 | 1 |
+| Follow-up pairs passed | 2 of 4 | 3 of 4 |
+| Release controls passed | 2 of 2 | 2 of 2 |
+| Multi-source stories | 35 | 32 |
+| Elapsed time | 73 min | 76 min |
+
+Of the 35 stories from the private review, six of nine rejected stories were
+split, including pair 1195/1197; one new same-channel pair was formed. Three
+of 26 accepted stories lost a source: a same-channel Nano Banana post, an
+Alice roundup and repeated course posts. The three lost positive links all
+belong to the Nano Banana case. Identical reposts still join in both orders.
+
 ### Follow-up owner review
 
 The original L68 export and its 335-link score remain frozen. An optional

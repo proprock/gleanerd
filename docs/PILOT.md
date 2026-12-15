@@ -251,6 +251,18 @@ over all timed attempts including failures. A failed publication remains
 eligible for retry. Token totals cover responses with usable usage. The JSON
 omits publication text, prompts, source links, credentials and session data.
 
+### Processing capacity
+
+Grouping is the slowest stage. On the L68 copied-database replay with the
+same-event audit in both orders, the local model took about 12.7 seconds per
+publication, roughly 280 publications per hour (criteria off). Each proposed
+match costs up to two extra model calls. The pilot folder received 10 to 158
+publications a day, well within that rate, but two more, larger folders are
+planned. Before adding a folder, compare its expected hourly intake and its
+first history import (`initial_history`) with this rate, and watch
+`pending_after` and `oldest_after_s` of `grouping`: steady growth means intake
+outpaces processing and the queue will not catch up.
+
 ## Back up and recover the application database
 
 The application database is `.local/gleanerd.sqlite3`. Use SQLite's backup
