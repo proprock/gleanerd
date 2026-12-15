@@ -1298,43 +1298,50 @@ def _as_utc(value: datetime | None) -> str | None:
     return value.astimezone(UTC).isoformat(timespec="microseconds")
 
 
-def read_mark_targets(db: sqlite3.Connection) -> dict[str, tuple[int, int]]:
-    """Telegram sources whose processed posts may be marked read further.
+def read_mark_targets(
+    db: sqlite3.Connection, destination: str
+) -> dict[str, tuple[int, int]]:
+    """Telegram sources to mark read for news sent to one output channel.
 
-    Maps a source to its channel ID and the newest message below which every
-    stored post is processed: an unprocessed post or unsettled album holds the
-    mark. Sources already marked that far are left out.
+    Maps a source to its channel ID and the newest of its posts behind any
+    story or rejected publication sent to ``destination``, album members
+    included. Sources already marked that far are left out. Telegram marks a
+    channel read up to one post, as opening the newest original would.
     """
     rows = db.execute(
         """
-        WITH posts AS (
-            SELECT p.source_id, CAST(p.native_id AS INTEGER) AS message_id,
-                   p.processing_state = 'processed' AS done
-            FROM publications p JOIN sources s ON s.id = p.source_id
-            WHERE s.kind = 'telegram'
-            UNION ALL
-            SELECT m.source_id, m.message_id,
-                   coalesce(p.processing_state = 'processed', 0) AS done
-            FROM telegram_album_members m
-            LEFT JOIN publications p
-              ON p.source_id = m.source_id AND p.native_id = CAST(m.anchor AS TEXT)
+        WITH sent AS (
+            SELECT ss.publication_id
+            FROM delivery_updates du
+            JOIN deliveries d
+              ON d.destination = du.destination AND d.delivery_key = du.delivery_key
+            JOIN story_sources ss ON ss.story_id = du.story_id
+            WHERE d.destination = :destination AND d.status = 'sent'
+            UNION
+            SELECT dt.publication_id
+            FROM delivery_trash dt
+            JOIN deliveries d
+              ON d.destination = dt.destination AND d.delivery_key = dt.delivery_key
+            WHERE d.destination = :destination AND d.status = 'sent'
         ),
-        limits AS (
-            SELECT source_id,
-                   min(CASE WHEN NOT done THEN message_id END) AS held,
-                   max(CASE WHEN done THEN message_id END) AS newest
-            FROM posts GROUP BY source_id
+        posts AS (
+            SELECT p.source_id, CAST(p.native_id AS INTEGER) AS message_id
+            FROM sent JOIN publications p ON p.id = sent.publication_id
+            UNION ALL
+            SELECT m.source_id, m.message_id
+            FROM sent
+            JOIN publications p ON p.id = sent.publication_id
+            JOIN telegram_album_members m
+              ON m.source_id = p.source_id AND m.anchor = p.native_id
         )
-        SELECT l.source_id, s.native_identity,
-               CASE WHEN l.held IS NULL THEN l.newest
-                    ELSE (SELECT max(message_id) FROM posts
-                          WHERE posts.source_id = l.source_id AND done
-                            AND message_id < l.held) END AS mark
-        FROM limits l
-        JOIN sources s ON s.id = l.source_id
-        LEFT JOIN telegram_read_marks r ON r.source_id = l.source_id
-        WHERE mark IS NOT NULL AND (r.message_id IS NULL OR mark > r.message_id)
-        """
+        SELECT posts.source_id, s.native_identity, max(posts.message_id) AS mark
+        FROM posts
+        JOIN sources s ON s.id = posts.source_id AND s.kind = 'telegram'
+        LEFT JOIN telegram_read_marks r ON r.source_id = posts.source_id
+        GROUP BY posts.source_id
+        HAVING mark > 0 AND (max(r.message_id) IS NULL OR mark > max(r.message_id))
+        """,
+        {"destination": destination},
     )
     return {
         source_id: (int(channel), int(mark))

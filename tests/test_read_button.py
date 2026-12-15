@@ -36,29 +36,58 @@ def db(tmp_path):
         yield db
 
 
-def _post(db, source, message, *, processed):
+_CHANNEL = -100
+
+
+def _post(db, source, message, *, sent_to=None, story=None):
+    """Store a post; with ``sent_to`` its story is delivered to that channel."""
     save_publication(db, Publication(source, str(message), f"Post {message}", _NOW))
-    if processed:
-        item = next(
-            p
-            for p in pending_publications(db, limit=100)
-            if p.publication.native_id == str(message)
+    item = next(
+        p
+        for p in pending_publications(db, limit=100)
+        if p.publication.source_id == source and p.publication.native_id == str(message)
+    )
+    story_id = story or f"{source}{message}"
+    first = story is None
+    save_processing_result(
+        db,
+        item,
+        Story(story_id, "x", "", 0, 1),
+        contribution="original" if first else "repeat",
+        record_update=first,
+    )
+    if sent_to is not None and first:
+        key = f"part-{story_id}"
+        db.execute(
+            """INSERT INTO deliveries (destination, delivery_key, payload, status)
+            VALUES (?, ?, '{}', 'sent')""",
+            (str(sent_to), key),
         )
-        save_processing_result(
-            db,
-            item,
-            Story(f"{source}{message}", "x", "", 0, 1),
-            contribution="original",
+        db.execute(
+            """INSERT INTO delivery_updates (story_id, number, destination, delivery_key)
+            VALUES (?, 1, ?, ?)""",
+            (story_id, str(sent_to), key),
         )
 
 
-def test_a_source_is_marked_up_to_its_first_unprocessed_post(db):
-    for message, processed in ((10, True), (11, True), (12, False), (13, True)):
-        _post(db, "news", message, processed=processed)
-    _post(db, "blog", 7, processed=True)
-    _post(db, "blog", 5, processed=False)
+def test_a_source_is_marked_up_to_its_newest_original_sent_to_the_channel(db):
+    _post(db, "news", 10, sent_to=_CHANNEL)
+    _post(db, "news", 12, sent_to=_CHANNEL)
+    _post(db, "news", 15, sent_to=-200)
+    _post(db, "news", 13)
+    _post(db, "blog", 7, sent_to=-200)
 
-    assert read_mark_targets(db) == {"news": (1001, 11)}
+    assert read_mark_targets(db, str(_CHANNEL)) == {"news": (1001, 12)}
+
+
+def test_a_repeat_behind_a_sent_story_counts_as_its_original(db):
+    _post(db, "news", 10, sent_to=_CHANNEL)
+    _post(db, "blog", 9, story="news10")
+
+    assert read_mark_targets(db, str(_CHANNEL)) == {
+        "news": (1001, 10),
+        "blog": (1002, 9),
+    }
 
 
 class _Reader:
@@ -78,25 +107,25 @@ class _Reader:
 
 
 def test_marking_reads_each_source_once_and_remembers_it(db):
-    _post(db, "news", 10, processed=True)
-    _post(db, "blog", 4, processed=True)
-    reader = _Reader()
+    _post(db, "news", 10, sent_to=_CHANNEL)
+    _post(db, "blog", 4, sent_to=_CHANNEL)
+    reader = cast(TelegramClient, _Reader())
 
-    assert asyncio.run(mark_sources_read(cast(TelegramClient, reader), db)) == (2, 0)
-    assert sorted(reader.read) == [(1001, 10), (1002, 4)]
-    assert asyncio.run(mark_sources_read(cast(TelegramClient, reader), db)) == (0, 0)
-    _post(db, "news", 11, processed=True)
-    assert read_mark_targets(db) == {"news": (1001, 11)}
+    assert asyncio.run(mark_sources_read(reader, db, _CHANNEL)) == (2, 0)
+    assert sorted(cast(_Reader, reader).read) == [(1001, 10), (1002, 4)]
+    assert asyncio.run(mark_sources_read(reader, db, _CHANNEL)) == (0, 0)
+    _post(db, "news", 11, sent_to=_CHANNEL)
+    assert read_mark_targets(db, str(_CHANNEL)) == {"news": (1001, 11)}
 
 
 def test_a_flood_wait_leaves_the_rest_for_a_later_press(db):
-    _post(db, "news", 10, processed=True)
-    _post(db, "blog", 4, processed=True)
+    _post(db, "news", 10, sent_to=_CHANNEL)
+    _post(db, "blog", 4, sent_to=_CHANNEL)
 
     assert asyncio.run(
-        mark_sources_read(cast(TelegramClient, _Reader(flood_after=1)), db)
+        mark_sources_read(cast(TelegramClient, _Reader(flood_after=1)), db, _CHANNEL)
     ) == (1, 1)
-    assert len(read_mark_targets(db)) == 1
+    assert len(read_mark_targets(db, str(_CHANNEL))) == 1
 
 
 class _Bot(BotSender):
@@ -119,7 +148,7 @@ class _Bot(BotSender):
 
 
 def test_only_the_owners_press_marks_sources_read(db):
-    _post(db, "news", 10, processed=True)
+    _post(db, "news", 10, sent_to=_CHANNEL)
     reader = _Reader()
     bot = _Bot(
         [

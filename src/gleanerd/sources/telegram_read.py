@@ -1,9 +1,9 @@
-"""Mark processed source posts read when the reader presses the summary button.
+"""Mark the originals of a channel's news read when the reader presses its button.
 
-The reader follows news in the output channels, so a source channel only
-needs its unread counter cleared. Telegram marks a channel read up to one
-message, so each source is marked up to its newest post below the first one
-gleanerd has not processed yet.
+The press in an output channel marks each source of the news sent there read
+up to its newest original, as opening that original from its link would.
+Telegram marks a channel read up to one message, so older posts of the same
+source sent elsewhere are marked too.
 """
 
 import asyncio
@@ -33,13 +33,15 @@ _BOT_ERRORS = (
 )
 
 
-async def mark_sources_read(client: TelegramClient, db: Connection) -> tuple[int, int]:
-    """Mark every source read up to its processed posts.
+async def mark_sources_read(
+    client: TelegramClient, db: Connection, destination: int
+) -> tuple[int, int]:
+    """Mark the sources of news sent to ``destination`` read up to their originals.
 
     Returns the number of channels marked and of channels left for a later
     press after a Telegram limit or error.
     """
-    targets = read_mark_targets(db)
+    targets = read_mark_targets(db, str(destination))
     marked = 0
     for source_id, (channel, message_id) in targets.items():
         try:
@@ -74,12 +76,15 @@ async def serve_read_button(
             if press.user_id != owner_id:
                 await _quietly(bot.answer, press.callback_id, "Только для владельца.")
                 continue
-            marked, left = await mark_sources_read(client, db)
+            if press.chat_id is None:
+                await _quietly(bot.answer, press.callback_id, "Канал не определён.")
+                continue
+            marked, left = await mark_sources_read(client, db, press.chat_id)
             note = f"Отмечено каналов: {marked}."
             if left:
                 note += f" Осталось {left}: нажмите позже."
             await _quietly(bot.answer, press.callback_id, note)
-            if press.chat_id is not None and press.message_id is not None:
+            if press.message_id is not None:
                 label = f"✅ Прочитано {datetime.now().astimezone():%H:%M}"
                 await _quietly(bot.relabel, press.chat_id, press.message_id, label)
 

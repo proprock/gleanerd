@@ -251,12 +251,13 @@ the same, and `--undo-test-digest` also removes its summary.
 
 The bot summary carries a «✅ Прочитано» button. The listener answers it (it
 holds the reader session, so it must be running): the reader's press marks
-every Telegram source read up to its newest post below the first one gleanerd
-has not processed yet, then the button shows the time. Telegram marks a
-channel read only up to one message, and news is read in the output channels,
-so processed posts count as read whatever their topic. Only the reader's own
-account may press it; after a Telegram flood limit the remaining sources wait
-for the next press.
+each Telegram source of the news sent to that channel read up to its newest
+original there, rejected posts in the trash channel included, then the button
+shows the time. Telegram marks a channel read only up to one message, as
+opening that original from its link would, so older posts of the same source
+sent to other channels are marked too. Only the reader's own account may
+press it; after a Telegram flood limit the remaining sources wait for the next
+press.
 
 Original albums and unprotected, non-expiring photos and documents are reused
 without downloading. The announcement and links become the caption (up to
