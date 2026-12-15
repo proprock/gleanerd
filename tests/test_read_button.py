@@ -1,4 +1,5 @@
 import asyncio
+import json
 from contextlib import closing
 from datetime import UTC, datetime
 from typing import cast
@@ -143,8 +144,8 @@ def test_only_the_owners_press_marks_sources_read(db):
 def test_bot_requests_carry_the_button_and_parse_presses(monkeypatch):
     calls = []
 
-    def request(self, method, data, *, timeout=None):
-        calls.append((method, data))
+    def request(self, method, data, *, timeout=None, max_reply=None):
+        calls.append((method, data, max_reply))
         if method == "getUpdates":
             return [
                 {
@@ -166,6 +167,9 @@ def test_bot_requests_carry_the_button_and_parse_presses(monkeypatch):
     assert bot.send(-100, "Summary", reply_markup=read_button()) == 3
     assert calls[0][1]["reply_markup"] == read_button()
     first, second = bot.button_presses(None)
+    method, data, max_reply = calls[1]
+    assert method == "getUpdates" and data["limit"] == 20
+    assert max_reply is not None and max_reply > 32768
     assert first == ButtonPress(8, "q", 42, "read", -100, 5)
     assert second.update_id == 9 and not second.callback_id
 
@@ -175,7 +179,7 @@ def test_a_bot_summary_carries_the_read_button(db, monkeypatch):
 
     sent = []
 
-    def request(self, method, data, *, timeout=None):
+    def request(self, method, data, *, timeout=None, max_reply=None):
         sent.append(data)
         return {"message_id": 7}
 
@@ -192,3 +196,12 @@ def test_a_bot_summary_carries_the_read_button(db, monkeypatch):
 
     assert close_exports(db, Reader(), BotSender(_TOKEN)) == (7,)
     assert sent[0]["reply_markup"] == read_button()
+
+
+def test_a_large_update_reply_is_still_parsed():
+    from gleanerd.export.bot import _response_result
+
+    body = json.dumps({"ok": True, "result": [{"update_id": 1, "x": "y" * 40000}]})
+    assert _response_result(200, body.encode(), 1 << 20) == [
+        {"update_id": 1, "x": "y" * 40000}
+    ]

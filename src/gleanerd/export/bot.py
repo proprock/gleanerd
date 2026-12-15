@@ -14,6 +14,10 @@ from gleanerd.export.telegram import (
 
 _TOKEN = re.compile(r"[0-9]+:[A-Za-z0-9_-]+")
 _MAX_REPLY = 32768
+# Updates may carry whole channel posts, so a poll asks for few at a time and
+# accepts a larger reply.
+_POLL_UPDATES = 20
+_MAX_POLL_REPLY = 1 << 20
 # A long poll holds the connection open this long before Telegram answers.
 _POLL_SECONDS = 25
 READ_CALLBACK = "read"
@@ -79,11 +83,17 @@ class BotSender:
         """Wait up to a long poll for button presses after ``offset``."""
         data: dict[str, object] = {
             "timeout": _POLL_SECONDS,
+            "limit": _POLL_UPDATES,
             "allowed_updates": ["callback_query"],
         }
         if offset is not None:
             data["offset"] = offset
-        result = self._request("getUpdates", data, timeout=_POLL_SECONDS + 10)
+        result = self._request(
+            "getUpdates",
+            data,
+            timeout=_POLL_SECONDS + 10,
+            max_reply=_MAX_POLL_REPLY,
+        )
         presses = []
         for update in result if isinstance(result, list) else []:
             press = _button_press(update)
@@ -109,7 +119,12 @@ class BotSender:
         )
 
     def _request(
-        self, method: str, data: dict[str, object], *, timeout: float | None = None
+        self,
+        method: str,
+        data: dict[str, object],
+        *,
+        timeout: float | None = None,
+        max_reply: int = _MAX_REPLY,
     ) -> object:
         payload = json.dumps(data, ensure_ascii=False).encode()
         with closing(
@@ -129,12 +144,12 @@ class BotSender:
                     headers={"Content-Type": "application/json"},
                 )
                 response = connection.getresponse()
-                body = response.read(_MAX_REPLY + 1)
+                body = response.read(max_reply + 1)
             except OSError, HTTPException:
                 raise UncertainDelivery(
                     "Telegram confirmation was interrupted."
                 ) from None
-            return _response_result(response.status, body)
+            return _response_result(response.status, body, max_reply)
 
 
 def _button_press(update: object) -> ButtonPress | None:
@@ -168,9 +183,9 @@ def _positive_message_id(result: object) -> int | None:
     return message_id if type(message_id) is int and message_id > 0 else None
 
 
-def _response_result(status: int, body: bytes) -> object:
+def _response_result(status: int, body: bytes, max_reply: int = _MAX_REPLY) -> object:
     try:
-        reply = json.loads(body) if len(body) <= _MAX_REPLY else None
+        reply = json.loads(body) if len(body) <= max_reply else None
     except UnicodeError, ValueError:
         reply = None
     if isinstance(reply, dict):
