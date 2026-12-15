@@ -118,7 +118,11 @@ async def discover_folder_sources(
                 f"Telegram folder '{key}' requires exactly one matching folder title."
             )
         channels = await _folder_channels(client, matches[0])
+        members = {}
         for channel in channels.values():
+            destinations = channel_destinations(channel)
+            if not outputs.isdisjoint(destinations):
+                continue
             if channel.id in seen:
                 title, other = seen[channel.id]
                 raise TelegramSourceError(
@@ -126,11 +130,6 @@ async def discover_folder_sources(
                     f"'{settings.title}'. Keep it in one folder."
                 )
             seen[channel.id] = (channel.title, settings.title)
-        members = {}
-        for channel in channels.values():
-            destinations = channel_destinations(channel)
-            if not outputs.isdisjoint(destinations):
-                continue
             explicit_source = next(
                 (
                     source

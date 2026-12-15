@@ -377,3 +377,28 @@ def test_channel_in_two_folders_stops_discovery(tmp_path):
         ),
     ):
         asyncio.run(discover_folder_sources(cast(TelegramClient, client), config, db))
+
+
+def test_an_output_channel_in_two_folders_is_skipped_not_an_error(tmp_path):
+    from dataclasses import replace
+
+    from gleanerd.sources.telegram_folders import discover_folder_sources
+
+    config = _config(
+        tmp_path,
+        '[telegram.folders.it]\ntitle = "IT"\n'
+        '[telegram.folders.politics]\ntitle = "Politics"\n',
+    )
+    output = _channel(1001, "output")
+    config = replace(config, export_channels=frozenset({"@output"}))
+    peer = InputPeerChannel(1001, 1)
+    folders = [
+        DialogFilter(8, TextWithEntities("IT", []), [], [peer], []),
+        DialogFilter(9, TextWithEntities("Politics", []), [], [peer], []),
+    ]
+    client = _FolderClient(folders, [output])
+    with closing(open_database(tmp_path / "pilot.sqlite3")) as db:
+        groups = asyncio.run(
+            discover_folder_sources(cast(TelegramClient, client), config, db)
+        )
+    assert groups == {"it": {}, "politics": {}}
