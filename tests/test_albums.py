@@ -422,3 +422,36 @@ def test_test_export_restores_remembered_label_for_the_same_links(tmp_path):
         CONFIG, "space", data_dir=tmp_path, sender=sender, reaction_memory=memory
     )
     assert sender.reactions == [(21, ("👍",))]
+
+
+def test_test_export_can_skip_stories_already_labeled(tmp_path):
+    import json
+
+    from gleanerd.app import export_test_digest, undo_test_digest
+
+    class Labeling(DebugSender):
+        def set_reactions(self, destination, message_id, reactions):
+            raise AssertionError("A skipped story has nothing to restore.")
+
+    seed(tmp_path / "gleanerd.sqlite3")
+    sender = Labeling()
+    memory = tmp_path / "labels.json"
+    export_test_digest(
+        CONFIG, "space", data_dir=tmp_path, sender=sender, reaction_memory=memory
+    )
+    data = json.loads(memory.read_text())
+    data["messages"][0]["reactions"] = ["👍"]
+    memory.write_text(json.dumps(data))
+    undo_test_digest(data_dir=tmp_path, sender=sender)
+    sent = len(sender.sent)
+
+    result = export_test_digest(
+        CONFIG,
+        "space",
+        data_dir=tmp_path,
+        sender=sender,
+        reaction_memory=memory,
+        skip_labeled=True,
+    )
+    assert result.sent == 0
+    assert len(sender.sent) == sent

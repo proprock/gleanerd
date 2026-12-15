@@ -376,8 +376,11 @@ def export_test_digest(
     data_dir: Path = Path(".local"),
     sender: TestRunSender | None = None,
     reaction_memory: Path | None = None,
+    skip_labeled: bool = False,
 ) -> DispatchResult:
     destination = config.destinations.get(topic)
+    if skip_labeled and reaction_memory is None:
+        raise ConfigError("Skipping labeled stories requires a reaction memory file.")
     if not isinstance(destination, int):
         raise ConfigError(
             "Choose a configured topic with a numeric Telegram channel ID for test export."
@@ -448,6 +451,24 @@ def export_test_digest(
         if not updates:
             return DispatchResult()
         entries = describe_digest_entries(db, config, updates, client=None)
+        if skip_labeled and reaction_memory is not None:
+            # Development review: show only stories the owner has not labeled.
+            labeled = remembered_reactions(reaction_memory)
+            kept = [
+                entry
+                for entry in entries
+                if frozenset(_source_urls(entry)) not in labeled
+            ]
+            print(f"Already labeled stories skipped: {len(entries) - len(kept)}.")
+            entries = kept
+            versions_kept = {(entry.story_id, entry.number) for entry in entries}
+            updates = [
+                pair
+                for pair in updates
+                if (pair[1].story_id, pair[1].number) in versions_kept
+            ]
+            if not entries:
+                return DispatchResult()
         code_blocks = (
             _article_codes(db, updates, sender)
             if with_code or config.include_code
@@ -474,6 +495,10 @@ def export_test_digest(
         return result
 
 
+def _source_urls(entry: DigestEntry) -> list[str]:
+    return [link.url for link in entry.source_links if is_source_url(link.url)]
+
+
 def _remember_test_links(
     db: Connection,
     sender: Sender,
@@ -482,12 +507,7 @@ def _remember_test_links(
     path: Path,
 ) -> None:
     """Journal each test message's links and restore matching owner labels."""
-    links = {
-        (entry.story_id, entry.number): [
-            link.url for link in entry.source_links if is_source_url(link.url)
-        ]
-        for entry in entries
-    }
+    links = {(entry.story_id, entry.number): _source_urls(entry) for entry in entries}
     # The first message of a version carries the label, also for an album.
     sent = {
         row["message_id"]: links[(row["story_id"], row["number"])]
@@ -941,6 +961,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         ),
     )
     parser.add_argument(
+        "--test-skip-labeled",
+        action="store_true",
+        help=(
+            "Development aid: leave out stories whose source links already "
+            "have a label in --test-reaction-memory."
+        ),
+    )
+    parser.add_argument(
         "--test-digest-with-code",
         action="store_true",
         help="Include original code in a test selected by URL using MTProto.",
@@ -964,6 +992,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     ):
         parser.error(
             "--test-reaction-memory requires --test-send-digest or --sync-reactions."
+        )
+    if args.test_skip_labeled and (
+        args.test_send_digest is None or args.test_reaction_memory is None
+    ):
+        parser.error(
+            "--test-skip-labeled requires --test-send-digest and --test-reaction-memory."
         )
     if args.test_digest_file is not None and (
         args.test_digest_source
@@ -1051,6 +1085,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 source_file=args.test_digest_file,
                 with_code=args.test_digest_with_code,
                 reaction_memory=args.test_reaction_memory,
+                skip_labeled=args.test_skip_labeled,
             )
             _print_dispatch(delivery)
             return int(bool(delivery.rejected or delivery.uncertain))

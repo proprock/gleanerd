@@ -248,6 +248,9 @@ uv run --locked gleanerd --config .local/config.toml --undo-test-digest
   puts the remembered reactions on a story whose source links are exactly the
   same, in any order, so a replay needs labels only for changed stories. The
   latest label for a link set wins.
+- `--test-skip-labeled` (development aid, with `--test-reaction-memory`):
+  leave out stories whose source links already have a remembered label, so a
+  review shows only new or changed groupings.
 
 Undo deletes every confirmed message recorded in the test journal. If a
 confirmation was lost, remove leftover messages by hand and run
