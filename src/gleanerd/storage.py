@@ -14,7 +14,7 @@ from gleanerd.publications import Publication
 
 # Bump when the schema changes. During development an older database is
 # recreated rather than migrated (see AGENTS.md).
-SCHEMA_VERSION = 24
+SCHEMA_VERSION = 25
 
 _TABLES = """
 CREATE TABLE IF NOT EXISTS sources (
@@ -102,6 +102,16 @@ CREATE TABLE IF NOT EXISTS publication_criteria (
     decision TEXT NOT NULL CHECK (decision IN ('highlight', 'ignore', 'normal', 'uncertain')),
     matched TEXT NOT NULL,
     suppressed INTEGER NOT NULL DEFAULT 0 CHECK (suppressed IN (0, 1))
+);
+
+-- Wall time of grouping one publication, model calls included; an exact
+-- copy processed with its group records zero.
+CREATE TABLE IF NOT EXISTS processing_times (
+    publication_id INTEGER NOT NULL REFERENCES publications(id) ON DELETE CASCADE,
+    revision INTEGER NOT NULL,
+    finished_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+    elapsed_ms INTEGER NOT NULL,
+    PRIMARY KEY (publication_id, revision)
 );
 
 CREATE TABLE IF NOT EXISTS comparison_failures (
@@ -977,6 +987,39 @@ def invalidate_for_highlight(db: sqlite3.Connection, story_id: str) -> bool:
             (story_id,),
         ).rowcount
     )
+
+
+def record_processing_time(
+    db: sqlite3.Connection, publication_id: int, revision: int, elapsed_ms: int
+) -> None:
+    with write_transaction(db):
+        db.execute(
+            """INSERT OR REPLACE INTO processing_times
+            (publication_id, revision, elapsed_ms) VALUES (?, ?, ?)""",
+            (publication_id, revision, elapsed_ms),
+        )
+
+
+def forwarded_story_member(
+    db: sqlite3.Connection, reference: str, *, since: datetime
+) -> PendingPublication | None:
+    """Return a recent story member that is the forwarded post or another forward of it."""
+    row = db.execute(
+        """
+        SELECT p.* FROM publications p
+        JOIN story_sources s ON s.publication_id = p.id
+        LEFT JOIN sources origin ON origin.id = p.source_id AND origin.kind = 'telegram'
+        WHERE p.processing_state = 'processed' AND p.skip_reason IS NULL
+          AND p.retrieved_at >= ?
+          AND (p.forward_reference = ?
+               OR 'https://t.me/c/' || origin.native_identity || '/' || p.native_id = ?)
+        ORDER BY p.id LIMIT 1
+        """,
+        (_as_utc(since), reference, reference),
+    ).fetchone()
+    if row is None:
+        return None
+    return PendingPublication(row["id"], row["revision"], _publication(row))
 
 
 def story_for_publication(db: sqlite3.Connection, publication_id: int) -> Story | None:

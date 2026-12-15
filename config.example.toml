@@ -50,6 +50,7 @@ exceptions = ["pricing change", "pricing changes"]
 [processing]
 # Set to "observe" for measurements or "apply" to enable source criteria.
 # criteria_mode = "off"
+# Hours of earlier stories a publication is compared with; 0 compares none.
 lookback_hours = 168
 candidate_limit = 5
 # Rank common terms and reused links lower before limiting the shortlist.

@@ -37,9 +37,9 @@ class ComparisonSettings:
     adaptive_candidates: bool = False
 
     def __post_init__(self) -> None:
-        if type(self.lookback_hours) is not int or not 1 <= self.lookback_hours <= 8760:
+        if type(self.lookback_hours) is not int or not 0 <= self.lookback_hours <= 8760:
             raise ConfigError(
-                "processing.lookback_hours must be an integer from 1 to 8760."
+                "processing.lookback_hours must be an integer from 0 to 8760."
             )
         if type(self.candidate_limit) is not int or not 1 <= self.candidate_limit <= 20:
             raise ConfigError(

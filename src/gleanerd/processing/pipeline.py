@@ -1,6 +1,7 @@
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from sqlite3 import Connection
+from time import monotonic
 from typing import Literal
 from uuid import uuid4
 
@@ -31,9 +32,11 @@ from gleanerd.processing.comparison import (
 from gleanerd.processing.criteria import evaluate_criteria
 from gleanerd.processing.diagnostics import observing_grouping, record_grouping
 from gleanerd.processing.repeats import (
-    comparison_key,
+    SHARED_OPENING_WORDS,
     group_exact_copies,
     labeled_announcement,
+    literal_repeat,
+    shared_opening,
 )
 from gleanerd.storage import (
     CriterionEvaluation,
@@ -44,6 +47,7 @@ from gleanerd.storage import (
     finish_blank,
     first_story_update,
     flush_albums,
+    forwarded_story_member,
     get_publication,
     invalidate_for_highlight,
     latest_story_update,
@@ -51,9 +55,11 @@ from gleanerd.storage import (
     queue_snapshot,
     recent_story_roots,
     record_comparison_failure,
+    record_processing_time,
     save_processing_result,
     story_for_publication,
     suppress_ignored_publications,
+    telegram_channel_ids,
 )
 
 _COMPARISON_FAILURE_LIMIT = 3
@@ -88,9 +94,14 @@ def process_batch(
             else:
                 deferred += 1
             continue
+        started = monotonic()
         story = _try_process(
             db, config, client, primary, now, copies=copies, shared=shared
         )
+        if story is not None:
+            record_processing_time(
+                db, primary.id, primary.revision, round((monotonic() - started) * 1000)
+            )
         if story == "suppressed":
             processed += 1 + len(copies)
             continue
@@ -117,6 +128,7 @@ def process_batch(
                         "exact_batch", publication_id=copy.id, story_id=story.id
                     )
             if saved:
+                record_processing_time(db, copy.id, copy.revision, 0)
                 processed += 1
             else:
                 defer_publication(db, copy)
@@ -157,13 +169,31 @@ def _process_publication(
         # A story assigned before the first usable caption cannot be compared.
         prior_story = None
     group = [item, *copies]
-    key = comparison_key(item.publication.text)
-    exact_story = _exact_history_story(db, config, item, prior_story, key, now)
+    # A zero lookback compares nothing with earlier stories.
+    history = config.comparison.lookback_hours > 0
+    since = now - timedelta(hours=config.comparison.lookback_hours)
+    forwarded = _forwarded_candidate(db, item, prior_story, since) if history else None
+    exact_story = (
+        forwarded.story
+        if forwarded
+        and literal_repeat(
+            item.publication.text, forwarded.supporting_publication.publication.text
+        )
+        else _exact_history_story(db, item, prior_story, since)
+        if history
+        else None
+    )
     if exact_story is not None:
         return _join_exact_story(db, config, client, group, exact_story, shared)
 
     limit = config.comparison.candidate_limit
-    ranked = _retrieve_candidates(db, config, item, now)
+    ranked = _retrieve_candidates(db, config, item, now) if history else []
+    if forwarded:
+        ranked = [
+            forwarded,
+            *(c for c in ranked if c.story.id != forwarded.story.id),
+        ]
+    ranked = _without_other_series_posts(db, item, ranked)
     candidates = _with_prior_story(db, prior_story, ranked[:limit])
     permitted = [
         candidate
@@ -205,26 +235,74 @@ def _process_publication(
 
 def _exact_history_story(
     db: Connection,
-    config: Config,
     item: PendingPublication,
     prior_story: Story | None,
-    key: str,
-    now: datetime,
+    since: datetime,
 ) -> Story | None:
-    """Return the recent story whose first version has the same comparison text."""
-    if not key:
+    """Return the recent story whose first version the post repeats word for word."""
+    text = item.publication.text
+    if not text.strip():
         return None
-    since = now - timedelta(hours=config.comparison.lookback_hours)
     return next(
         (
             story
             for story, existing in recent_story_roots(db, since=since)
             if (prior_story is None or prior_story.id == story.id)
             and existing.revision == 1
-            and comparison_key(existing.publication.text) == key
+            and literal_repeat(text, existing.publication.text)
         ),
         None,
     )
+
+
+def _forwarded_candidate(
+    db: Connection,
+    item: PendingPublication,
+    prior_story: Story | None,
+    since: datetime,
+) -> StoryCandidate | None:
+    """Return the story holding the forwarded post or another forward of it."""
+    reference = item.publication.forward_reference
+    if not reference or prior_story is not None or item.revision != 1:
+        return None
+    member = forwarded_story_member(db, reference, since=since)
+    if member is None:
+        return None
+    story = story_for_publication(db, member.id)
+    if story is None or not story.description.strip():
+        return None
+    record_grouping("forwarded_story", publication_id=item.id, story_id=story.id)
+    return StoryCandidate(story, member, MatchEvidence(links=(reference,)))
+
+
+def _without_other_series_posts(
+    db: Connection, item: PendingPublication, ranked: list[StoryCandidate]
+) -> list[StoryCandidate]:
+    """Drop stories whose first report is another post of the same channel.
+
+    Posts of one Telegram channel that share no opening words are a series,
+    several angles of one theme or a roundup, not repeats of one event.
+    """
+    incoming = item.publication
+    if incoming.source_id not in telegram_channel_ids(db):
+        return ranked
+    kept = []
+    for candidate in ranked:
+        other = candidate.supporting_publication.publication
+        if (
+            other.source_id == incoming.source_id
+            and not incoming.forward_reference
+            and not other.forward_reference
+            and shared_opening(incoming.text, other.text) < SHARED_OPENING_WORDS
+        ):
+            record_grouping(
+                "same_channel_split",
+                publication_id=item.id,
+                story_id=candidate.story.id,
+            )
+            continue
+        kept.append(candidate)
+    return kept
 
 
 def _join_exact_story(

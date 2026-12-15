@@ -9,6 +9,38 @@ def comparison_key(text: str) -> str:
     return " ".join(text.split())
 
 
+# Links, mentions and hashtags change between reposts; so do emoji,
+# punctuation and letter case. Every word must stay: a changed number or an
+# added negation is a correction for the model to judge.
+_DECORATION = re.compile(r"https?://\S+|[@#][\w.]+", re.IGNORECASE)
+_LITERAL_WORD = re.compile(r"[^\W_]+")
+# Owner-accepted reposts within a channel shared at least 11 opening words;
+# rejected series episodes shared at most one.
+SHARED_OPENING_WORDS = 8
+
+
+def _literal_words(text: str) -> list[str]:
+    return _LITERAL_WORD.findall(_DECORATION.sub(" ", text).casefold())
+
+
+def shared_opening(text: str, other: str) -> int:
+    """Count the leading words two posts share."""
+    count = 0
+    for word, other_word in zip(_literal_words(text), _literal_words(other)):
+        if word != other_word:
+            break
+        count += 1
+    return count
+
+
+def literal_repeat(text: str, other: str) -> bool:
+    """Whether two posts have the same words, whatever their links and emoji."""
+    if (key := comparison_key(text)) and key == comparison_key(other):
+        return True
+    words = _literal_words(text)
+    return bool(words) and words == _literal_words(other)
+
+
 _LABELED_FACT = re.compile(r"[-•*] ([^\W\d_][\w -]{0,40}): (\S.*)")
 _VERSION = re.compile(r"v?\d+(?:\.\d+){1,3}")
 

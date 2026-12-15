@@ -141,8 +141,10 @@ earliest source comes first; copies are not marked.
 `summary` (true by default) makes the bot post a short summary below each
 nonempty export in every channel: publications decided, duplicates and
 rejections in the channel's topics since the previous export to that channel
-(a test export counts every topic), news exported to it, and a link to the
-first exported news message. A publication counts once it has a decision, so a
+(a test export counts every topic), news exported to it, grouping time for
+publications processed in the same window (all topics: total, average and
+longest, model calls included) and, after a blank line, a link to the first
+exported news message. A publication counts once it has a decision, so a
 received publication still waiting for processing appears in a later summary. It needs
 `GLEANERD_TELEGRAM_BOT_TOKEN` and the bot as a channel admin; without the token
 the summary waits and is retried. Independently of this option, the reader

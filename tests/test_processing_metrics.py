@@ -162,7 +162,8 @@ def test_cycle_records_comparison_timeout_and_preserves_pending(cycle, monkeypat
             db, Publication("news", "1", "The telescope observed ACME-314.", now)
         )
         changed = "The telescope corrected ACME-314."
-        save_publication(db, Publication("news", "2", changed, now))
+        # Another channel: a same-channel post with another opening is a series.
+        save_publication(db, Publication("copies", "2", changed, now))
         save_publication(db, Publication("copies", "3", changed, now))
 
     event, output = run(Endpoint())
@@ -210,7 +211,7 @@ def test_cycle_counts_invalid_comparison_and_preserves_pending(
         save_publication(
             db,
             Publication(
-                "news",
+                "copies",
                 "2",
                 "The telescope privately corrected ACME-314.",
                 _NOW,
@@ -382,7 +383,7 @@ def test_edit_during_comparison_leaves_new_revision_in_queue(cycle, monkeypatch)
             data = json.loads(json.loads(request.data)["messages"][1]["content"])
             with closing(open_database(path)) as db:
                 save_publication(
-                    db, Publication("news", "2", "Telescope XR-457 retracted", _NOW)
+                    db, Publication("copies", "2", "Telescope XR-457 retracted", _NOW)
                 )
             decision = {
                 "decision": "unrelated",
@@ -396,9 +397,9 @@ def test_edit_during_comparison_leaves_new_revision_in_queue(cycle, monkeypatch)
             )
 
     with closing(open_database(path)) as db:
-        for i in ("1", "2"):
+        for source, i in (("news", "1"), ("copies", "2")):
             save_publication(
-                db, Publication("news", i, f"Telescope XR-457 update {i}", _NOW)
+                db, Publication(source, i, f"Telescope XR-457 update {i}", _NOW)
             )
     event, _ = run(EditEndpoint())
     counts = event["stages"]["grouping"]["counts"]
@@ -440,7 +441,8 @@ def test_bad_reference_recovers_once_on_later_cycle(cycle, monkeypatch):
         for i, text in enumerate(
             ("Telescope TX-241 started.", "New telescope TX-241 started.")
         ):
-            save_publication(db, Publication("news", str(i), text, _NOW))
+            source = "copies" if i else "news"
+            save_publication(db, Publication(source, str(i), text, _NOW))
     first, _ = run(endpoint)
     assert first["stages"]["model_comparison"]["failures"] == {"invalid_response": 1}
     assert endpoint.calls == 1

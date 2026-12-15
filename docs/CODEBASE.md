@@ -44,11 +44,19 @@ and owns its own polling and recovery rules.
 2. **Exact copies.** A pending batch collapses publications with the same
    comparison key (text with whitespace collapsed). A plain forward joins its
    original when the stored text matches. Each member keeps its own ID, text
-   and link. A recent story whose first version has the same key takes the
-   publication as a repeat without inference.
+   and link. A recent story whose first version has the same words takes the
+   publication as a repeat without inference; links, mentions, hashtags,
+   emoji, punctuation and letter case may differ, every word may not. A
+   forward joins the story holding its original or another forward of it the
+   same way; if its words changed (an edited original), that story is offered
+   to the model first. Each grouped publication records its wall time in
+   `processing_times`.
 3. **Candidates.** Recent stories are shortlisted by shared links, names,
    dates, identifiers and words (`processing.lookback_hours`,
-   `processing.candidate_limit`). Comparison uses each story's first report,
+   `processing.candidate_limit`; a zero lookback compares nothing with earlier
+   stories). A story whose first report is a post of the same Telegram channel
+   is dropped unless the two posts share at least eight opening words or one
+   is a forward: such posts were series episodes and roundups, not repeats. Comparison uses each story's first report,
    or its stored first excerpt if an edit replaced that text. With
    `processing.adaptive_candidates`, words and links common to many stories
    lose weight before the limit is applied. A revised publication's current

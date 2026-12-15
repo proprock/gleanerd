@@ -78,17 +78,39 @@ def summary_html(
             (*window, *(topics or ()), *window, *(topics or ())),
         )
     )
-    link = escape(message_link(destination, first_message_id), quote=True)
-    return "\n".join(
-        (
-            "<b>Export summary</b>",
-            f"Input: {counts.get('input', 0)}",
-            f"Duplicates: {counts.get('duplicate', 0)}",
-            f"Rejected: {counts.get('rejected', 0)}",
-            f"Exported: {exported}",
-            f'<a href="{link}">First news</a>',
+    # Grouping runs before topics are chosen, so time covers every topic.
+    processed, total_ms, longest_ms = db.execute(
+        """SELECT count(*), coalesce(sum(elapsed_ms), 0), coalesce(max(elapsed_ms), 0)
+        FROM processing_times
+        WHERE julianday(finished_at) > julianday(?)
+          AND julianday(finished_at) <= julianday(?)""",
+        window,
+    ).fetchone()
+    lines = [
+        "<b>Export summary</b>",
+        f"Input: {counts.get('input', 0)}",
+        f"Duplicates: {counts.get('duplicate', 0)}",
+        f"Rejected: {counts.get('rejected', 0)}",
+        f"Exported: {exported}",
+    ]
+    if processed:
+        lines.append(
+            f"Processing: {processed} publications in {_duration(total_ms)}, "
+            f"{_duration(total_ms / processed)} each, longest {_duration(longest_ms)}"
         )
-    )
+    link = escape(message_link(destination, first_message_id), quote=True)
+    return "\n".join(lines) + f'\n\n<a href="{link}">First news</a>'
+
+
+def _duration(milliseconds: float) -> str:
+    seconds = milliseconds / 1000
+    if seconds < 60:
+        return f"{seconds:.1f} s".replace(".0 s", " s")
+    minutes, seconds = divmod(round(seconds), 60)
+    if minutes < 60:
+        return f"{minutes} min {seconds} s"
+    hours, minutes = divmod(minutes, 60)
+    return f"{hours} h {minutes} min"
 
 
 def record_export(

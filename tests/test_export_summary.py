@@ -13,6 +13,7 @@ from gleanerd.storage import (
     Story,
     open_database,
     pending_publications,
+    record_processing_time,
     save_processing_result,
     save_publication,
     save_source,
@@ -240,3 +241,18 @@ def test_test_export_summary_is_undone_with_its_news(tmp_path, monkeypatch):
     assert sorted(reader.deleted) == [101, 102, 901]
     with closing(open_database(tmp_path / "gleanerd.sqlite3")) as db:
         assert db.execute("SELECT count(*) FROM channel_exports").fetchone()[0] == 0
+
+
+def test_summary_reports_processing_time_and_sets_the_link_apart(tmp_path):
+    config = _config(tmp_path)
+    _stage(tmp_path, "first", ["one", "two"])
+    with closing(open_database(tmp_path / "gleanerd.sqlite3")) as db:
+        ids = [row[0] for row in db.execute("SELECT id FROM publications")]
+        for publication_id, elapsed_ms in zip(ids, (25_000, 40_000)):
+            record_processing_time(db, publication_id, 1, elapsed_ms)
+    reader, bot = Reader(), Bot()
+
+    _export(tmp_path, config, reader, bot)
+    ((_, html),) = bot.sent
+    assert "Processing: 2 publications in 1 min 5 s, 32.5 s each, longest 40 s" in html
+    assert '\n\n<a href="https://t.me/c/1234567890/101">' in html
