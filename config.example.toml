@@ -36,6 +36,8 @@ folder = "news"
 # Without the window it imports initial_history latest posts; both 0 only
 # save its position.
 # [telegram]
+# Telegram folder holding the output channels the listener creates.
+# output_folder = "GleanerD"
 # history_page_size = 50
 # initial_history_hours = 24
 # initial_history = 0
@@ -52,8 +54,9 @@ processing = "local"
 # highlight = ["priority_open_weight_models"]
 # ignore = ["commercial_promotion"]
 
-# Each enabled topic names its Telegram channel; topic keys are unique across
-# folders, and several topics may share a channel.
+# Topic keys are unique across folders. A topic names its Telegram channel, or
+# the listener creates a channel named by its title. Several topics may share
+# a channel.
 [telegram.folders.news.topics.technology]
 title = "News.Technology"
 priority = 2

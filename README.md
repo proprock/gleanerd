@@ -157,11 +157,20 @@ changes apply to new versions only.
 
 ### Telegram output
 
-Each enabled topic names its destination in
+A topic may name its destination in
 `[telegram.folders.<folder>.topics.<key>.telegram]` (see above): a numeric
 channel ID, a private `https://t.me/c/<channel>/<post>` link or a public
 `https://t.me/<username>` link. Invite links are rejected. Several topics may
 share one channel; an export then covers them in one summary.
+
+A topic without a channel needs a `title`. On each start the listener creates
+what is missing for it: a private broadcast channel named by the title, the
+Telegram folder `[telegram] output_folder` (`GleanerD` by default) holding
+it, the service bot as administrator (from `GLEANERD_TELEGRAM_BOT_TOKEN`) and
+one reaction per post from 👍 (yes), 👎 (no), 🤔 (unsure) and ✍ (to
+discuss). Created channel IDs are kept in `.local/telegram-channels.json`, so
+a renamed title keeps its channel. Stories of a topic wait until its channel
+exists. A removed topic's channel is left alone; delete it by hand.
 
 News is published as the Telegram reader account through MTProto, using an
 owner-only temporary copy of its session. The account needs permission to post

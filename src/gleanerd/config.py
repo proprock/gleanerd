@@ -123,6 +123,9 @@ class Config:
     topics: dict[str, object] = field(default_factory=dict)
     # The input folder of each topic; a topic without one serves sources without one.
     topic_folders: dict[str, str] = field(default_factory=dict)
+    # Titles of enabled topics without a configured channel; the listener creates it.
+    managed_topics: dict[str, str] = field(default_factory=dict)
+    output_folder: str = "GleanerD"
     interests: dict[str, object] = field(default_factory=dict)
     model: dict[str, object] = field(default_factory=dict)
     destinations: dict[str, Destination] = field(default_factory=dict)
@@ -263,7 +266,7 @@ def load_config(path: Path) -> Config:
     criteria = _criteria(data)
     sources = _table(data, "sources")
     folders = _telegram_folders(data, criteria)
-    topics, topic_folders, destinations, export_channels = _folder_topics(data)
+    topics, topic_folders, destinations, export_channels, managed = _folder_topics(data)
     list_sources, list_keep, list_bindings = _rss_lists(
         data, criteria, path.parent, set(sources), folders, bool(topics)
     )
@@ -292,6 +295,8 @@ def load_config(path: Path) -> Config:
         keep_uncertain_sources=frozenset(list_keep),
         topics=topics,
         topic_folders=topic_folders,
+        managed_topics=managed,
+        output_folder=_output_folder(data),
         interests=_table(data, "interests"),
         model=_table(data, "model"),
         destinations=destinations,
@@ -533,14 +538,32 @@ def _source_folder(
     return folder
 
 
+def _output_folder(data: dict[str, object]) -> str:
+    name = _table(data, "telegram").get("output_folder", "GleanerD")
+    if not isinstance(name, str) or not name.strip():
+        raise ConfigError("telegram.output_folder must be a nonempty folder title.")
+    return name
+
+
 def _folder_topics(
     data: dict[str, object],
-) -> tuple[dict[str, object], dict[str, str], dict[str, Destination], set[Destination]]:
-    """Collect the topics of enabled input folders with their channels."""
+) -> tuple[
+    dict[str, object],
+    dict[str, str],
+    dict[str, Destination],
+    set[Destination],
+    dict[str, str],
+]:
+    """Collect the topics of enabled input folders with their channels.
+
+    An enabled topic without a channel is managed: the listener creates a
+    channel named by its title.
+    """
     topics: dict[str, object] = {}
     topic_folders: dict[str, str] = {}
     destinations: dict[str, Destination] = {}
     export_channels: set[Destination] = set()
+    managed: dict[str, str] = {}
     folders = _table(_table(data, "telegram"), "folders")
     for folder in folders:
         settings = _table(folders, folder)
@@ -589,11 +612,21 @@ def _folder_topics(
                 if enabled:
                     destinations[topic] = destination
             elif enabled:
-                raise ConfigError(f"{label} is missing telegram.channel.")
+                if not isinstance(title, str):
+                    raise ConfigError(
+                        f"{label} needs telegram.channel, or a title naming the "
+                        "channel the listener creates."
+                    )
+                if title in managed.values():
+                    raise ConfigError(
+                        f"Two topics would create a channel titled '{title}'; "
+                        "give them different titles or one telegram.channel."
+                    )
+                managed[topic] = title
             if enabled:
                 topics[topic] = values
                 topic_folders[topic] = folder
-    return topics, topic_folders, destinations, export_channels
+    return topics, topic_folders, destinations, export_channels, managed
 
 
 def topic_is_uncertain(config: Config, topic: str) -> bool:

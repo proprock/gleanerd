@@ -30,6 +30,7 @@ from gleanerd.digest import (
     is_source_url,
 )
 from gleanerd.export.bot import BotSender
+from gleanerd.export.channels import apply_topic_channels, ensure_topic_channels
 from gleanerd.export.delivery import (
     DispatchResult,
     delivery_status,
@@ -146,7 +147,7 @@ def run_cycle(
     process_pending: Callable[[Connection], None] | None = None,
 ) -> CycleResult:
     """Poll available feeds, import cached entries and then run pending work."""
-    config = apply_folder_sources(config, data_dir)
+    config = apply_topic_channels(apply_folder_sources(config, data_dir), data_dir)
     feeds = rss_sources(config)
     database = data_dir / "gleanerd.sqlite3"
     if not feeds and not database.exists():
@@ -802,12 +803,34 @@ def _print_status() -> None:
                 )
 
 
+def _bot_username() -> str | None:
+    token = os.environ.get("GLEANERD_TELEGRAM_BOT_TOKEN")
+    if not token:
+        return None
+    try:
+        return BotSender(token).username()
+    except (
+        ConfigError,
+        RetryDelivery,
+        RejectDelivery,
+        UncertainDelivery,
+        TelegramAuthenticationError,
+    ) as error:
+        print(f"Service bot unavailable: {error}", file=sys.stderr)
+        return None
+
+
 async def listen_telegram(config: Config, *, data_dir: Path = Path(".local")) -> None:
     inputs = telegram_sources(config)
     if not inputs and not config.telegram_folders:
         return
-    outputs = config.export_channels.union(config.destinations.values())
     async with open_user_client(data_dir / "telegram.session") as client:
+        for note in await ensure_topic_channels(
+            client, config, data_dir, bot=_bot_username()
+        ):
+            print(note, flush=True)
+        config = apply_topic_channels(config, data_dir)
+        outputs = config.export_channels.union(config.destinations.values())
         with closing(open_database(data_dir / "gleanerd.sqlite3")) as db:
             if config.telegram_folders:
                 try:
@@ -1040,7 +1063,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
 
     try:
-        config = load_config(args.config)
+        config = apply_topic_channels(load_config(args.config), Path(".local"))
         if args.decisions is not None:
             database = Path(".local/gleanerd.sqlite3")
             if database.is_file():

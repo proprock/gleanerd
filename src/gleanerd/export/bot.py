@@ -41,6 +41,14 @@ class BotSender:
             )
         return message_id
 
+    def username(self) -> str:
+        """The bot's username, for making it a channel administrator."""
+        result = self._request("getMe", {})
+        name = result.get("username") if isinstance(result, dict) else None
+        if not isinstance(name, str) or not name:
+            raise UncertainDelivery("Telegram did not report the bot's username.")
+        return name
+
     def _request(self, method: str, data: dict[str, object]) -> object:
         payload = json.dumps(data, ensure_ascii=False).encode()
         with closing(

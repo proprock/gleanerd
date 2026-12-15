@@ -69,17 +69,41 @@ def test_cli_rejects_invalid_channel_without_exposing_link(
     assert "secretInviteExample" not in error
 
 
-def test_enabled_topic_requires_a_destination(tmp_path):
+def test_topic_without_a_channel_needs_a_title(tmp_path):
     from gleanerd.config import ConfigError, load_config
 
     path = tmp_path / "config.toml"
     path.write_text(
-        '[telegram.folders.news]\ntitle = "News"\n[telegram.folders.news.topics.science]\nenabled = true\n'
+        "[telegram.folders.news]\ntitle = 'News'\n"
+        "[telegram.folders.news.topics.science]\nenabled = true\n"
     )
 
-    with pytest.raises(
-        ConfigError, match=r"topics\.science is missing telegram\.channel"
-    ):
+    with pytest.raises(ConfigError, match="needs telegram.channel, or a title"):
+        load_config(path)
+
+
+def test_topics_without_channels_are_managed_by_title(tmp_path):
+    from gleanerd.config import ConfigError, load_config
+
+    path = tmp_path / "config.toml"
+    path.write_text(
+        "[telegram]\noutput_folder = 'Out'\n"
+        "[telegram.folders.news]\ntitle = 'News'\n"
+        "[telegram.folders.news.topics.science]\ntitle = 'News.Science'\n"
+        "[telegram.folders.news.topics.tech]\ntitle = 'News.Tech'\n"
+        "[telegram.folders.news.topics.tech.telegram]\nchannel = -1001234567890\n"
+    )
+    config = load_config(path)
+    assert config.managed_topics == {"science": "News.Science"}
+    assert config.destinations == {"tech": -1001234567890}
+    assert config.output_folder == "Out"
+
+    path.write_text(
+        "[telegram.folders.news]\ntitle = 'News'\n"
+        "[telegram.folders.news.topics.a]\ntitle = 'Same'\n"
+        "[telegram.folders.news.topics.b]\ntitle = 'Same'\n"
+    )
+    with pytest.raises(ConfigError, match="titled 'Same'"):
         load_config(path)
 
 
