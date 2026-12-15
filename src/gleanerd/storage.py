@@ -14,7 +14,7 @@ from gleanerd.publications import Publication
 
 # Bump when the schema changes. During development an older database is
 # recreated rather than migrated (see AGENTS.md).
-SCHEMA_VERSION = 27
+SCHEMA_VERSION = 28
 
 _TABLES = """
 CREATE TABLE IF NOT EXISTS sources (
@@ -141,6 +141,13 @@ CREATE TABLE IF NOT EXISTS deliveries (
     error TEXT,
     PRIMARY KEY (destination, delivery_key),
     UNIQUE (edition_key, part_number)
+);
+
+-- The newest message of each Telegram source marked read in the reader's account.
+CREATE TABLE IF NOT EXISTS telegram_read_marks (
+    source_id TEXT PRIMARY KEY NOT NULL REFERENCES sources(id),
+    message_id INTEGER NOT NULL CHECK (message_id > 0),
+    marked_at TEXT NOT NULL
 );
 
 -- Rejected publications sent to the trash channel, at most once per revision.
@@ -1289,3 +1296,62 @@ def _as_utc(value: datetime | None) -> str | None:
     if value.utcoffset() is None:
         raise ValueError("Publication and source timestamps must include a time zone.")
     return value.astimezone(UTC).isoformat(timespec="microseconds")
+
+
+def read_mark_targets(db: sqlite3.Connection) -> dict[str, tuple[int, int]]:
+    """Telegram sources whose processed posts may be marked read further.
+
+    Maps a source to its channel ID and the newest message below which every
+    stored post is processed: an unprocessed post or unsettled album holds the
+    mark. Sources already marked that far are left out.
+    """
+    rows = db.execute(
+        """
+        WITH posts AS (
+            SELECT p.source_id, CAST(p.native_id AS INTEGER) AS message_id,
+                   p.processing_state = 'processed' AS done
+            FROM publications p JOIN sources s ON s.id = p.source_id
+            WHERE s.kind = 'telegram'
+            UNION ALL
+            SELECT m.source_id, m.message_id,
+                   coalesce(p.processing_state = 'processed', 0) AS done
+            FROM telegram_album_members m
+            LEFT JOIN publications p
+              ON p.source_id = m.source_id AND p.native_id = CAST(m.anchor AS TEXT)
+        ),
+        limits AS (
+            SELECT source_id,
+                   min(CASE WHEN NOT done THEN message_id END) AS held,
+                   max(CASE WHEN done THEN message_id END) AS newest
+            FROM posts GROUP BY source_id
+        )
+        SELECT l.source_id, s.native_identity,
+               CASE WHEN l.held IS NULL THEN l.newest
+                    ELSE (SELECT max(message_id) FROM posts
+                          WHERE posts.source_id = l.source_id AND done
+                            AND message_id < l.held) END AS mark
+        FROM limits l
+        JOIN sources s ON s.id = l.source_id
+        LEFT JOIN telegram_read_marks r ON r.source_id = l.source_id
+        WHERE mark IS NOT NULL AND (r.message_id IS NULL OR mark > r.message_id)
+        """
+    )
+    return {
+        source_id: (int(channel), int(mark))
+        for source_id, channel, mark in rows
+        if str(channel).isdecimal()
+    }
+
+
+def save_read_mark(
+    db: sqlite3.Connection, source_id: str, message_id: int, marked_at: str
+) -> None:
+    with write_transaction(db):
+        db.execute(
+            """INSERT INTO telegram_read_marks (source_id, message_id, marked_at)
+            VALUES (?, ?, ?)
+            ON CONFLICT (source_id) DO UPDATE SET
+                message_id = max(message_id, excluded.message_id),
+                marked_at = excluded.marked_at""",
+            (source_id, message_id, marked_at),
+        )

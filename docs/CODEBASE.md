@@ -25,7 +25,8 @@ model endpoint. Scheduled and operator-initiated runs use the same functions.
 | `export/delivery.py` | Editions, reservations, dispatch, retries and recovery |
 | `export/mtproto.py` | Publishing through the reader's MTProto session |
 | `export/test_run.py`, `export/test_selection.py` | Reversible test exports |
-| `export/bot.py` | Text-only Bot API client reserved for service messages |
+| `export/bot.py` | Bot API client reserved for service messages and the summary's read button |
+| `sources/telegram_read.py` | Read button: marks processed source posts read |
 | `reactions.py` | Reader reactions on delivered posts |
 | `export/channels.py` | Creation of missing topic output channels |
 | `export/trash.py` | Rejected publications for the trash channel |

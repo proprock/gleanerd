@@ -14,6 +14,7 @@ from sqlite3 import Connection
 from typing import Protocol, runtime_checkable
 
 from gleanerd.config import Destination
+from gleanerd.export.bot import BotSender, read_button
 from gleanerd.export.telegram import (
     RejectDelivery,
     RetryDelivery,
@@ -221,7 +222,11 @@ def close_exports(
             )
             break
         try:
-            message_id = bot.send(int(destination), html)
+            message_id = (
+                bot.send(int(destination), html, reply_markup=read_button())
+                if isinstance(bot, BotSender)
+                else bot.send(int(destination), html)
+            )
         except (RetryDelivery, TelegramAuthenticationError) as error:
             print(f"Export summary will be retried. {error}", file=sys.stderr)
             break

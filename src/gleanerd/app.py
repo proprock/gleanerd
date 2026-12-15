@@ -106,6 +106,7 @@ from gleanerd.sources.telegram_folders import (
     discover_folder_sources,
     save_folder_sources,
 )
+from gleanerd.sources.telegram_read import serve_read_button
 from gleanerd.storage import (
     Source,
     SourceHealth,
@@ -866,6 +867,13 @@ async def listen_telegram(config: Config, *, data_dir: Path = Path(".local")) ->
                     )
             claimed_channels: set[int] = set()
             async with asyncio.TaskGroup() as tasks:
+                if token := os.environ.get("GLEANERD_TELEGRAM_BOT_TOKEN"):
+                    owner = await client.get_peer_id("me")
+                    button = tasks.create_task(
+                        serve_read_button(client, db, BotSender(token), owner)
+                    )
+                else:
+                    button = None
                 recoveries = [
                     tasks.create_task(
                         watch_channel(
@@ -886,6 +894,8 @@ async def listen_telegram(config: Config, *, data_dir: Path = Path(".local")) ->
                 finally:
                     for recovery in recoveries:
                         recovery.cancel()
+                    if button is not None:
+                        button.cancel()
             if not disconnected_cleanly:
                 raise TelegramSourceError(
                     "The Telegram listener lost its connection. Restart it to recover history."

@@ -249,6 +249,15 @@ session marks each channel with new news as unread, because posts sent through
 the reader's own account do not raise its unread counter. The test export does
 the same, and `--undo-test-digest` also removes its summary.
 
+The bot summary carries a «✅ Прочитано» button. The listener answers it (it
+holds the reader session, so it must be running): the reader's press marks
+every Telegram source read up to its newest post below the first one gleanerd
+has not processed yet, then the button shows the time. Telegram marks a
+channel read only up to one message, and news is read in the output channels,
+so processed posts count as read whatever their topic. Only the reader's own
+account may press it; after a Telegram flood limit the remaining sources wait
+for the next press.
+
 Original albums and unprotected, non-expiring photos and documents are reused
 without downloading. The announcement and links become the caption (up to
 1,024 UTF-16 units). If the media is rejected, the text is sent alone.
