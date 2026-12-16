@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 import pytest
 
 from gleanerd.config import TRASH_TOPIC, Config, ConfigError, load_config
+from gleanerd.decisions import IGNORE_REASON
 from gleanerd.export.delivery import stage_edition
 from gleanerd.export.trash import trash_parts
 from gleanerd.publications import Publication
@@ -20,7 +21,6 @@ from gleanerd.storage import (
     save_publication,
     save_source,
     save_story_selection,
-    suppress_ignored_publications,
 )
 
 _NOW = datetime(2026, 12, 15, 8, tzinfo=UTC)
@@ -45,10 +45,23 @@ def _pending(db, number, text):
     return item
 
 
-def _advert(db):
-    item = _pending(db, 1, "Buy <our> course today")
+def _ignore(db, item):
+    """Reject the item's own story because it matched an ignore criterion."""
+    story = f"ignored-{item.id}"
     save_criterion_evaluation(db, item, "rules", CriterionEvaluation("ignore", ("ad",)))
-    suppress_ignored_publications(db, [item])
+    save_processing_result(
+        db, item, Story(story, "Preview", "", 0, 1), contribution="original"
+    )
+    save_story_selection(
+        db,
+        StorySelection(story, "", (), 0.0, IGNORE_REASON),
+        number=1,
+        profile_key="v1",
+    )
+
+
+def _advert(db):
+    _ignore(db, _pending(db, 1, "Buy <our> course today"))
 
 
 def _off_topic(db):
@@ -194,13 +207,9 @@ def test_rejections_of_a_delete_source_stay_out_of_trash(db):
     save_source(db, Source("noisy", "telegram", "5678"))
     save_publication(db, Publication("noisy", "9", "Buy more", _NOW, None))
     (noisy,) = pending_publications(db, limit=1)
-    save_criterion_evaluation(
-        db, noisy, "rules", CriterionEvaluation("ignore", ("ad",))
-    )
-    suppress_ignored_publications(db, [noisy])
+    _ignore(db, noisy)
     kept = _pending(db, 2, "Buy this too")
-    save_criterion_evaluation(db, kept, "rules", CriterionEvaluation("ignore", ("ad",)))
-    suppress_ignored_publications(db, [kept])
+    _ignore(db, kept)
     config = replace(_CONFIG, sources={"noisy": {"rejected": "delete"}})
 
     # The older deleted rejection must not use up the batch limit.

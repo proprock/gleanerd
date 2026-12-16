@@ -337,7 +337,7 @@ def test_replay_counts_present_but_uninformative_correction_separately():
         "sample": {
             "story_id": "s",
             "processing_state": "processed",
-            "criteria_suppressed": 0,
+            "reason": None,
             "topic": "tech",
         }
     }

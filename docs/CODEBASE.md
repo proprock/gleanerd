@@ -69,8 +69,8 @@ and owns its own polling and recovery rules.
    story is always offered first.
 4. **Criteria.** Named criteria bound to a source are evaluated in one model
    request and cached per revision and rules version. A highlight wins over
-   ignore. In `apply` mode a confirmed ignore suppresses a new group only when
-   no candidate story exists. Inputs over 3,000 characters pass through.
+   ignore. The decisions are applied to the story at selection. Inputs over
+   3,000 characters pass through.
 5. **Comparison.** A new report that shares an identifier or link with one
    candidate and has identical labeled facts joins it without the model
    (`evidenced_repeat`). Otherwise the model labels the publication as repeat,
@@ -88,8 +88,9 @@ and owns its own polling and recovery rules.
    model-selected sentence range). A disallowed call or unusable reply falls
    back to the lead. `processing.announcement_max_chars` caps the length.
 7. **Selection.** A story is routed among the topics of the input folder of
-   its first post. Literal exclusions, inclusions and exceptions filter it
-   first; the local model may confirm a paraphrased exception. A fixed folder
+   its first post. A story whose every publication matched an ignore
+   criterion, and none a highlight, is rejected first. Literal exclusions,
+   inclusions and exceptions filter it next; the local model may confirm a paraphrased exception. A fixed folder
    sends it to its one topic, rejecting it without a `require` marker.
    Otherwise embeddings rank the folder's topics by description plus keyword
    weight; a clear lead decides, and the chat model picks a close call from
@@ -190,13 +191,13 @@ evidence.
 
 ## Decision journal
 
-SQLite triggers record skips, suppressions, repeats and story selections in
+SQLite triggers record skips, repeats and story selections in
 the same transaction as the outcome. Each row has a UTC time, original link,
 revision and text hash, story and rules identifiers, matched criteria, topic
 and reason, but no article text, prompt or model reply. `current_decisions`
 shows one row per publication: its current revision and the first selection
 that covered its story version. A criteria match differs from an applied
-ignore; only a suppression or a negative selection counts as a rejection.
+ignore; only a negative selection counts as a rejection.
 See [local review](../README.md#review-processing-decisions).
 
 ## Metrics and diagnostics

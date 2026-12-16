@@ -15,6 +15,7 @@ from tempfile import TemporaryDirectory
 from time import monotonic
 
 from gleanerd.config import Config, load_config
+from gleanerd.decisions import IGNORE_REASON
 from gleanerd.digest import build_digest_entries
 from gleanerd.metrics import observe_cycle
 from gleanerd.model import MAX_CANDIDATES, ModelClient, configured_model
@@ -189,8 +190,7 @@ def _observations(db: Connection) -> dict[str, dict]:
         """
         SELECT p.native_id, p.processing_state, p.processing_attempts,
                s.id AS story_id, s.topic, a.contribution, selection.reason,
-               criteria.decision AS criterion_decision,
-               coalesce(criteria.suppressed, 0) AS criteria_suppressed
+               criteria.decision AS criterion_decision
         FROM publications AS p
         LEFT JOIN story_sources AS a ON a.publication_id = p.id
         LEFT JOIN stories AS s ON s.id = a.story_id
@@ -256,8 +256,8 @@ def _summarize(
         ],
         "selection_decisions": dict(
             Counter(
-                "suppressed"
-                if state["criteria_suppressed"]
+                "ignored"
+                if state["reason"] == IGNORE_REASON
                 else "selected"
                 if state["topic"]
                 else "excluded"

@@ -147,9 +147,11 @@ highlight wins.
 
 `[processing].criteria_mode` is `off` (default), `observe` (record proposed
 decisions only) or `apply`. In `apply` mode a highlight raises delivery
-priority and a confirmed ignore suppresses a new item that has no candidate
-story. Inputs over 3,000 characters are not evaluated. Suppressed
-publications stay stored, and changing rules or models does not reopen them.
+priority. After comparison, a story whose every publication matched an ignore
+criterion is rejected at selection, unless one of them matched a highlight.
+A publication without a decision keeps its story. Inputs over 3,000
+characters are not evaluated. Changing rules or models does not reopen a
+decided selection.
 
 ### Model and selection
 
@@ -254,7 +256,7 @@ rejections can be found: `enabled` (false by default), `title` of the channel
 the listener creates in the output folder (`SPAM` by default), or `channel`
 for an existing one. Each rejected publication of the comparison window is
 sent once per revision with its text, source link and reason: `#ignore` with
-the matched criteria, or `#rejected` with the selection reason. Repeats,
+the publication's matched criteria for a story rejected by them, or `#rejected` with the selection reason. Repeats,
 skipped posts and posts kept in an uncertain topic are not rejections.
 The owner's reaction on a trash post answers "rightly rejected?": 👎 marks a
 false rejection, 👍 a right one. `--sync-reactions` (or an export) reads them,
@@ -453,7 +455,7 @@ uv run --offline --locked gleanerd --config .local/config.toml --decisions 100 -
 ```
 
 Outcomes: `accepted` (selected for a topic), `rejected` (profile exclusion or
-applied ignore), `duplicate` (attached to another story), `skipped` (no
+ignored story), `duplicate` (attached to another story), `skipped` (no
 text) and `pending`. The report also shows `comparison_failures` and
 `last_comparison_error`. After three invalid replies or timeouts on one
 revision, a publication becomes a separate story with contribution

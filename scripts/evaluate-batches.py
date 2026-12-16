@@ -10,6 +10,7 @@ from tempfile import TemporaryDirectory
 from time import monotonic
 
 from gleanerd.config import Config, CriterionAction, load_config
+from gleanerd.decisions import IGNORE_REASON
 from gleanerd.digest import build_digest_entries
 from gleanerd.export.telegram import render_topic_parts
 from gleanerd.metrics import observe_cycle
@@ -397,10 +398,11 @@ def _cycle_probe(client, live):
                         "SELECT publication_id FROM current_decisions WHERE outcome='accepted' ORDER BY publication_id"
                     )
                 ],
-                suppressed_ids=[
+                ignored_ids=[
                     row[0]
                     for row in db.execute(
-                        "SELECT publication_id FROM publication_criteria WHERE suppressed=1 ORDER BY publication_id"
+                        "SELECT publication_id FROM current_decisions WHERE reason=? ORDER BY publication_id",
+                        (IGNORE_REASON,),
                     )
                 ],
                 entries=len(entries),

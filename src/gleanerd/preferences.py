@@ -15,9 +15,14 @@ from gleanerd.config import (
     source_processing,
     topic_is_uncertain,
 )
+from gleanerd.decisions import IGNORE_REASON
 from gleanerd.metrics import count, observing_cycle, queue
 from gleanerd.model import ModelClient, ModelError, ModelSource, observe_model
-from gleanerd.processing.criteria import active_criteria_keys, story_has_highlight
+from gleanerd.processing.criteria import (
+    active_criteria_keys,
+    story_has_highlight,
+    story_is_ignored,
+)
 from gleanerd.signatures import Signatures
 from gleanerd.storage import (
     StorySelection,
@@ -362,16 +367,23 @@ def select_stories(
         first = first_story_update(db, story_id)
         folder = source_folder(config, first.source_id) if first else None
         profile = profiles.get(folder) or load_profile(config, folder)
-        highlighted = (
+        criteria = (
             config.criteria_mode == "apply"
             and bool(config.source_criteria)
             and client is not None
             and client.settings.local
-            and story_has_highlight(db, config, client, story_id)
         )
-        selection = _interest_gate(
-            db, config, client, story_id, excerpt, profile, highlighted=highlighted
-        )
+        highlighted = criteria and story_has_highlight(db, config, client, story_id)
+        if (
+            criteria
+            and not highlighted
+            and story_is_ignored(db, config, client, story_id)
+        ):
+            selection = StorySelection(story_id, None, (), 0.0, IGNORE_REASON)
+        else:
+            selection = _interest_gate(
+                db, config, client, story_id, excerpt, profile, highlighted=highlighted
+            )
         fixed, markers = (
             _fixed_route(config, first.source_id, folder) if first else (None, ())
         )

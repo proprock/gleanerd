@@ -3,6 +3,10 @@
 import json
 from sqlite3 import Connection
 
+# The selection reason of a story whose every publication matched an ignore
+# criterion. Each publication's matched names stay in its criteria record.
+IGNORE_REASON = "Matched ignore criteria."
+
 
 # A group of versions processed together shares its first selection. Use the
 # last answer for that selection (a late highlight can change it). Later
@@ -17,7 +21,7 @@ def prior_selection(number: str) -> str:
     """
 
 
-# A criterion match is advisory until suppression is actually committed.
+# A criterion match is advisory until the story's selection rejects it.
 # A repeat retains attribution but has no independent export decision.
 _CURRENT = f"""
 CREATE VIEW IF NOT EXISTS current_decisions AS
@@ -28,7 +32,6 @@ SELECT p.id AS publication_id, p.revision, p.text_hash, p.source_id, p.original_
        CASE
          WHEN p.processing_state = 'pending' THEN 'pending'
          WHEN p.skip_reason IS NOT NULL THEN 'skipped'
-         WHEN c.suppressed = 1 THEN 'rejected'
          WHEN a.contribution = 'repeat' THEN 'duplicate'
          WHEN old.id IS NOT NULL THEN old.outcome
          WHEN v.story_id IS NULL THEN 'pending'
@@ -38,7 +41,6 @@ SELECT p.id AS publication_id, p.revision, p.text_hash, p.source_id, p.original_
        CASE
          WHEN p.processing_state = 'pending' THEN 'awaiting_processing'
          WHEN p.skip_reason IS NOT NULL THEN p.skip_reason
-         WHEN c.suppressed = 1 THEN 'criteria_ignore'
          WHEN a.contribution = 'repeat' THEN 'repeat'
          WHEN old.id IS NOT NULL THEN old.reason
          WHEN v.story_id IS NULL THEN 'awaiting_selection'
@@ -106,12 +108,6 @@ _TRIGGERS = (
         "UPDATE OF processing_state ON publications",
         "NEW.skip_reason IS NOT NULL AND NEW.processing_state='processed' AND OLD.processing_state='pending'",
         "publication_id = NEW.id",
-    ),
-    (
-        "ignore",
-        "UPDATE OF suppressed ON publication_criteria",
-        "NEW.suppressed=1 AND OLD.suppressed=0",
-        "publication_id = NEW.publication_id",
     ),
 )
 

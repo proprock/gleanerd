@@ -20,8 +20,9 @@ the comparison that decides between them.
    With `keep_uncertain`, "none" goes to the folder's uncertain topic.
 3. **`[criteria]`** are named prompts that a folder, list or source binds as
    `highlight` or `ignore`. The chat model evaluates each publication once,
-   before comparison. An ignore suppresses the publication only when it has no
-   comparison candidate. A highlight overrides `[interests]` and raises
+   before comparison. At the pilot an ignore suppressed the publication only
+   when it had no comparison candidate; since L116 a story whose every
+   publication is ignored is rejected at selection. A highlight overrides `[interests]` and raises
    priority.
 
 ## Pilot evidence (December 2026, 1,527 story selections)
@@ -53,7 +54,7 @@ The failures have specific causes:
   and never matched.
 - **Half-applied ignore.** An ignore is read before comparison and again only
   on the uncertain route. A publication with any comparison candidate passes
-  (L116).
+  (fixed by L116).
 
 ## Option A: topics as sets of named criteria
 

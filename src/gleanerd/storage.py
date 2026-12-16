@@ -16,7 +16,7 @@ from gleanerd.publications import Publication
 
 # Bump when the schema changes. During development an older database is
 # recreated rather than migrated (see AGENTS.md).
-SCHEMA_VERSION = 36
+SCHEMA_VERSION = 37
 
 _TABLES = """
 CREATE TABLE IF NOT EXISTS sources (
@@ -105,8 +105,7 @@ CREATE TABLE IF NOT EXISTS publication_criteria (
     revision INTEGER NOT NULL,
     rules_key TEXT NOT NULL,
     decision TEXT NOT NULL CHECK (decision IN ('highlight', 'ignore', 'normal', 'uncertain')),
-    matched TEXT NOT NULL,
-    suppressed INTEGER NOT NULL DEFAULT 0 CHECK (suppressed IN (0, 1))
+    matched TEXT NOT NULL
 );
 
 -- Wall time of grouping one publication, model calls included; an exact
@@ -1017,8 +1016,7 @@ def save_criterion_evaluation(
             revision = excluded.revision,
             rules_key = excluded.rules_key,
             decision = excluded.decision,
-            matched = excluded.matched,
-            suppressed = 0
+            matched = excluded.matched
         WHERE publication_criteria.revision <> excluded.revision
            OR publication_criteria.rules_key <> excluded.rules_key
         """,
@@ -1030,38 +1028,6 @@ def save_criterion_evaluation(
             item.revision,
         ),
     )
-
-
-def suppress_ignored_publications(
-    db: sqlite3.Connection, items: Iterable[PendingPublication]
-) -> bool:
-    with write_transaction(db):
-        rows = [(item.id, item.revision) for item in items]
-        for row in rows:
-            if not db.execute(
-                """
-                SELECT 1 FROM publication_criteria AS evaluation
-                JOIN publications AS publication ON publication.id = evaluation.publication_id
-                WHERE publication.id = ? AND publication.revision = ?
-                  AND evaluation.revision = publication.revision
-                  AND evaluation.decision = 'ignore'
-                  AND publication.processing_state = 'pending'
-                  AND NOT EXISTS (
-                      SELECT 1 FROM story_sources WHERE publication_id = publication.id
-                  )
-                """,
-                row,
-            ).fetchone():
-                return False
-        db.executemany(
-            "UPDATE publications SET processing_state = 'processed' WHERE id = ? AND revision = ?",
-            rows,
-        )
-        db.executemany(
-            "UPDATE publication_criteria SET suppressed = 1 WHERE publication_id = ? AND revision = ?",
-            rows,
-        )
-    return True
 
 
 def invalidate_for_highlight(db: sqlite3.Connection, story_id: str) -> bool:
