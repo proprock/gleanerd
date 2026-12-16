@@ -81,7 +81,7 @@ class MtprotoSender:
             )
         requested = set(message_ids)
         readings = {
-            message.id: _own_reaction(message)
+            message.id: own_reaction(message)
             for message in fetched
             if isinstance(message, Message) and message.id in requested
         }
@@ -284,7 +284,7 @@ class MtprotoSender:
 _VARIATION_SELECTOR = "\ufe0f"
 
 
-def _own_reaction(message: Message) -> tuple[bool, str | None]:
+def own_reaction(message: Message) -> tuple[bool, str | None]:
     """Whether the reactions are readable, and the reader's latest one."""
     reactions = message.reactions
     if reactions is None:

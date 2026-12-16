@@ -265,15 +265,23 @@ session marks each channel with new news as unread, because posts sent through
 the reader's own account do not raise its unread counter. The test export does
 the same, and `--undo-test-digest` also removes its summary.
 
-The bot summary carries a «✅ Прочитано» button. The listener answers it (it
+The bot summary carries a «✅ Mark read» button. The listener answers it (it
 holds the reader session, so it must be running): the reader's press marks
-each Telegram source of the news sent to that channel read up to its newest
-original there, rejected posts in the trash channel included, then the button
-shows the time. Telegram marks a channel read only up to one message, as
-opening that original from its link would, so older posts of the same source
-sent to other channels are marked too. Only the reader's own account may
+each Telegram source of the news in that export read up to its newest original
+there, rejected posts in the trash channel included, then the button shows the
+time. Telegram marks a channel read only up to one message and never back, as
+opening that original from its link would: older posts of the same source,
+including those sent to other channels, are marked too, and pressing an older
+export after a newer one changes nothing. Only the reader's own account may
 press it; after a Telegram flood limit the remaining sources wait for the next
 press.
+
+With `delete_on_read = true` (false by default) the button reads
+«🗑 Read & delete» and is drawn red. After marking the sources read, the press
+saves the owner's reactions on the export, then deletes its messages, albums
+included, and last the summary with the button, so exports can be read and
+cleared in any order. The saved reactions still count as topic examples and in
+the rule review. After a Telegram limit the button stays for another press.
 
 Original albums and unprotected, non-expiring photos and documents are reused
 without downloading. The announcement and links become the caption (up to

@@ -23,9 +23,18 @@ _POLL_SECONDS = 25
 READ_CALLBACK = "read"
 
 
-def read_button(text: str = "✅ Прочитано") -> dict[str, object]:
-    """The summary's button that marks processed source posts read."""
-    return {"inline_keyboard": [[{"text": text, "callback_data": READ_CALLBACK}]]}
+def read_button(text: str | None = None, *, delete: bool = False) -> dict[str, object]:
+    """The summary's button: mark the export's sources read, and maybe delete it.
+
+    The deleting button asks Telegram to draw it red.
+    """
+    button: dict[str, object] = {
+        "text": text or ("🗑 Read & delete" if delete else "✅ Mark read"),
+        "callback_data": READ_CALLBACK,
+    }
+    if delete:
+        button["style"] = "danger"
+    return {"inline_keyboard": [[button]]}
 
 
 @dataclass(frozen=True)

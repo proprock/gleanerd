@@ -200,7 +200,7 @@ def record_finished_editions(
 
 
 def close_exports(
-    db: Connection, reader: UnreadMarker, bot: Sender | None
+    db: Connection, reader: UnreadMarker, bot: Sender | None, *, delete: bool = False
 ) -> tuple[int, ...]:
     """Send pending summaries, then mark each exported channel unread.
 
@@ -223,7 +223,9 @@ def close_exports(
             break
         try:
             message_id = (
-                bot.send(int(destination), html, reply_markup=read_button())
+                bot.send(
+                    int(destination), html, reply_markup=read_button(delete=delete)
+                )
                 if isinstance(bot, BotSender)
                 else bot.send(int(destination), html)
             )

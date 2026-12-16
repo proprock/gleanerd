@@ -1,6 +1,6 @@
 """Collect owner reactions on messages with a known article version."""
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from sqlite3 import Connection
@@ -155,35 +155,64 @@ def sync_reactions(
         ):
             failures += 1
             continue
-        with write_transaction(db):
-            for mid in ids:
-                db.execute(
-                    """
-                    UPDATE telegram_reaction_targets SET checked_at = ?
-                    WHERE destination = ? AND message_id = ? AND active = 1
-                    """,
-                    (timestamp, key, mid),
-                )
-                if mid not in readings:
-                    continue
-                checked += 1
-                new = readings[mid]
-                previous = db.execute(
-                    """
-                    SELECT reaction FROM telegram_reaction_observations
-                    WHERE destination = ? AND message_id = ? ORDER BY id DESC LIMIT 1
-                    """,
-                    (key, mid),
-                ).fetchone()
-                if new == (previous[0] if previous else None):
-                    continue
-                db.execute(
-                    """
-                    INSERT INTO telegram_reaction_observations
-                        (destination, message_id, observed_at, reaction)
-                    VALUES (?, ?, ?, ?)
-                    """,
-                    (key, mid, timestamp, new),
-                )
-                changed += 1
+        checked += sum(mid in readings for mid in ids)
+        changed += record_reactions(db, destination, ids, readings, timestamp)
     return ReactionSync(checked, changed, failures)
+
+
+def active_reaction_targets(
+    db: Connection, destination: Destination, ids: Sequence[int]
+) -> tuple[int, ...]:
+    """Those of ``ids`` whose owner reaction is still followed."""
+    return tuple(
+        mid
+        for mid in ids
+        if db.execute(
+            """SELECT 1 FROM telegram_reaction_targets
+            WHERE destination = ? AND message_id = ? AND active = 1""",
+            (str(destination), mid),
+        ).fetchone()
+    )
+
+
+def record_reactions(
+    db: Connection,
+    destination: Destination,
+    ids: Sequence[int],
+    readings: Mapping[int, str | None],
+    timestamp: str,
+) -> int:
+    """Store the reactions read for ``ids``; returns how many changed."""
+    key = str(destination)
+    changed = 0
+    with write_transaction(db):
+        for mid in ids:
+            db.execute(
+                """
+                UPDATE telegram_reaction_targets SET checked_at = ?
+                WHERE destination = ? AND message_id = ? AND active = 1
+                """,
+                (timestamp, key, mid),
+            )
+            if mid not in readings:
+                continue
+            new = readings[mid]
+            previous = db.execute(
+                """
+                SELECT reaction FROM telegram_reaction_observations
+                WHERE destination = ? AND message_id = ? ORDER BY id DESC LIMIT 1
+                """,
+                (key, mid),
+            ).fetchone()
+            if new == (previous[0] if previous else None):
+                continue
+            db.execute(
+                """
+                INSERT INTO telegram_reaction_observations
+                    (destination, message_id, observed_at, reaction)
+                VALUES (?, ?, ?, ?)
+                """,
+                (key, mid, timestamp, new),
+            )
+            changed += 1
+    return changed

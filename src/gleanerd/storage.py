@@ -14,7 +14,7 @@ from gleanerd.publications import Publication
 
 # Bump when the schema changes. During development an older database is
 # recreated rather than migrated (see AGENTS.md).
-SCHEMA_VERSION = 31
+SCHEMA_VERSION = 32
 
 _TABLES = """
 CREATE TABLE IF NOT EXISTS sources (
@@ -133,6 +133,8 @@ CREATE TABLE IF NOT EXISTS deliveries (
     status TEXT NOT NULL DEFAULT 'pending'
         CHECK (status IN ('pending', 'sending', 'sent', 'uncertain', 'rejected')),
     message_id INTEGER,
+    -- Every message of a sent part as a JSON array; an album has several.
+    message_ids TEXT,
     edition_key TEXT REFERENCES delivery_editions(edition_key),
     part_number INTEGER,
     topic TEXT,
@@ -208,6 +210,8 @@ CREATE TABLE IF NOT EXISTS channel_exports (
         CHECK (summary_status IN ('disabled', 'pending', 'sent', 'uncertain', 'rejected')),
     summary_message_id INTEGER,
     unread_at TEXT,
+    -- Set when the reader's button removed this export from its channel.
+    deleted_at TEXT,
     PRIMARY KEY (destination, export_key)
 );
 
@@ -1336,13 +1340,12 @@ def _as_utc(value: datetime | None) -> str | None:
 
 
 def read_mark_targets(
-    db: sqlite3.Connection, destination: str
+    db: sqlite3.Connection, destination: str, export_key: str
 ) -> dict[str, tuple[int, int]]:
-    """Telegram sources to mark read for news sent to one output channel.
+    """Telegram sources to mark read for one export to an output channel.
 
     Maps a source to its channel ID and the newest of its posts behind any
-    story or rejected publication sent to ``destination``, album members
-    included. Sources already marked that far are left out. Telegram marks a
+    story or rejected publication of that export, album members included. Sources already marked that far are left out. Telegram marks a
     channel read up to one post, as opening the newest original would.
     """
     rows = db.execute(
@@ -1354,12 +1357,14 @@ def read_mark_targets(
               ON d.destination = du.destination AND d.delivery_key = du.delivery_key
             JOIN story_sources ss ON ss.story_id = du.story_id
             WHERE d.destination = :destination AND d.status = 'sent'
+              AND d.edition_key = :export
             UNION
             SELECT dt.publication_id
             FROM delivery_trash dt
             JOIN deliveries d
               ON d.destination = dt.destination AND d.delivery_key = dt.delivery_key
             WHERE d.destination = :destination AND d.status = 'sent'
+              AND d.edition_key = :export
         ),
         posts AS (
             SELECT p.source_id, CAST(p.native_id AS INTEGER) AS message_id
@@ -1378,13 +1383,62 @@ def read_mark_targets(
         GROUP BY posts.source_id
         HAVING mark > 0 AND (max(r.message_id) IS NULL OR mark > max(r.message_id))
         """,
-        {"destination": destination},
+        {"destination": destination, "export": export_key},
     )
     return {
         source_id: (int(channel), int(mark))
         for source_id, channel, mark in rows
         if str(channel).isdecimal()
     }
+
+
+def summary_export(
+    db: sqlite3.Connection, destination: int, summary_message_id: int
+) -> str | None:
+    """The export whose summary is this message, unless it was deleted."""
+    row = db.execute(
+        """SELECT export_key FROM channel_exports
+        WHERE destination = ? AND summary_message_id = ? AND deleted_at IS NULL""",
+        (str(destination), summary_message_id),
+    ).fetchone()
+    return row[0] if row else None
+
+
+def export_message_ids(
+    db: sqlite3.Connection, destination: int, export_key: str
+) -> tuple[int, ...]:
+    """The output messages of one export, album members included."""
+    ids: set[int] = set()
+    for message_ids, message_id in db.execute(
+        """SELECT message_ids, message_id FROM deliveries
+        WHERE destination = ? AND edition_key = ? AND status = 'sent'""",
+        (str(destination), export_key),
+    ):
+        ids.update(json.loads(message_ids) if message_ids else ())
+        if message_id is not None:
+            ids.add(message_id)
+    return tuple(sorted(ids))
+
+
+def mark_export_deleted(
+    db: sqlite3.Connection,
+    destination: int,
+    export_key: str,
+    message_ids: Iterable[int],
+    deleted_at: str,
+) -> None:
+    """Record a removed export; its reactions stay, but are no longer read."""
+    with write_transaction(db):
+        db.execute(
+            """UPDATE channel_exports SET deleted_at = ?
+            WHERE destination = ? AND export_key = ?""",
+            (deleted_at, str(destination), export_key),
+        )
+        db.executemany(
+            """UPDATE telegram_reaction_targets SET active = 0
+            WHERE destination = ? AND message_id = ?""",
+            ((str(destination), mid) for mid in message_ids),
+        )
 
 
 def save_read_mark(

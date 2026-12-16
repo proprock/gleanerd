@@ -780,7 +780,7 @@ def _close_exports(
     if bot is None and config.export_summary:
         token = os.environ.get("GLEANERD_TELEGRAM_BOT_TOKEN")
         bot = BotSender(token) if token else None
-    return close_exports(db, reader, bot)
+    return close_exports(db, reader, bot, delete=config.delete_on_read)
 
 
 def _manual_edition_key(parts: Sequence[DigestPart]) -> str:
@@ -1047,7 +1047,13 @@ async def _watch(
         if token := os.environ.get("GLEANERD_TELEGRAM_BOT_TOKEN"):
             owner = await client.get_peer_id("me")
             button = tasks.create_task(
-                serve_read_button(client, db, BotSender(token), owner)
+                serve_read_button(
+                    client,
+                    db,
+                    BotSender(token),
+                    owner,
+                    delete=config.delete_on_read,
+                )
             )
         else:
             button = None

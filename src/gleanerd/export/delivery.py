@@ -364,7 +364,8 @@ def _finish(
     with write_transaction(db):
         db.execute(
             """
-            UPDATE deliveries SET status = ?, retry_at = ?, error = ?, message_id = ?
+            UPDATE deliveries
+            SET status = ?, retry_at = ?, error = ?, message_id = ?, message_ids = ?
             WHERE destination = ? AND delivery_key = ? AND status = 'sending'
             """,
             (
@@ -372,6 +373,7 @@ def _finish(
                 _timestamp(retry_at) if retry_at else None,
                 error,
                 message_ids[0] if message_ids else None,
+                json.dumps(list(message_ids)) if message_ids else None,
                 str(part.destination),
                 part.key,
             ),

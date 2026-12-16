@@ -56,6 +56,7 @@ def test_captioned_album_is_staged_with_its_article_and_confirms_once(tmp_path):
         stage_edition,
         with_attachments,
     )
+    from gleanerd.storage import export_message_ids
 
     media = {("1", 1): (-1000000001234, (11, 12))}
     calls = []
@@ -81,6 +82,7 @@ def test_captioned_album_is_staged_with_its_article_and_confirms_once(tmp_path):
         assert outcome.sent == 1
         assert outcome.rejected == outcome.uncertain == 0
         assert edition_deliveries(db, "fixture")[0].message_id == 801
+        assert export_message_ids(db, _CHANNEL, "fixture") == (801, 802)
         assert db.execute(
             "SELECT shown_at FROM story_updates WHERE story_id='1'"
         ).fetchone()[0]
