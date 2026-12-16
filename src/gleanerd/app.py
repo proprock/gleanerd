@@ -274,21 +274,22 @@ def _article_media(
 def _article_codes(
     db: Connection, updates: Sequence[tuple[str, StoryUpdate]], sender: Sender | None
 ) -> dict[StoryVersion, str]:
+    return {
+        (update.story_id, update.number): code
+        for _, update in updates
+        if (code := _article_code(db, update, sender))
+    }
+
+
+def _article_code(
+    db: Connection, update: StoryUpdate, sender: Sender | None
+) -> str | None:
     lookup = getattr(sender, "original_code", None)
     if lookup is None:
-        if updates:
-            raise ConfigError("The export sender cannot retrieve original code.")
-        return {}
-    blocks = {}
-    for _, update in updates:
-        version = (update.story_id, update.number)
-        if (
-            (original := telegram_story_message(db, *version))
-            and (code := lookup(*original))
-            and len(code) <= 1000
-        ):
-            blocks[version] = code
-    return blocks
+        raise ConfigError("The export sender cannot retrieve original code.")
+    original = telegram_story_message(db, update.story_id, update.number)
+    code = lookup(*original) if original else None
+    return code if code and len(code) <= 1000 else None
 
 
 def _pending_parts(
@@ -298,21 +299,27 @@ def _pending_parts(
     sender: Sender | None = None,
     now: datetime | None = None,
 ) -> list[DigestPart]:
-    updates = list(
-        selected_story_updates(
-            db, topics=tuple(config.destinations), limit=_PENDING_BATCH
-        )
-    )
-    media = {
-        (update.story_id, update.number): attachment
-        for _, update in updates
-        if (
-            attachment := _article_media(
+    updates = []
+    media = {}
+    code_blocks = {}
+    for routed_topic, update in selected_story_updates(
+        db, topics=tuple(config.destinations), limit=_PENDING_BATCH
+    ):
+        version = (update.story_id, update.number)
+        try:
+            attachment = _article_media(
                 db, update, sender=sender, single_media=config.single_media
             )
-        )
-    }
-    code_blocks = _article_codes(db, updates, sender) if config.include_code else {}
+            code = _article_code(db, update, sender) if config.include_code else None
+        except RetryDelivery:
+            # Telegram asked to wait: send what is ready, compose the rest later.
+            count("digest_preparation", deferred_by_wait=1)
+            break
+        updates.append((routed_topic, update))
+        if attachment:
+            media[version] = attachment
+        if code:
+            code_blocks[version] = code
     entries = describe_digest_entries(db, config, updates, client=None)
     parts = render_topic_parts(
         entries,

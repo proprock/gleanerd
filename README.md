@@ -246,6 +246,11 @@ false rejection, 👍 a right one. `--sync-reactions` (or an export) reads them,
 `--decisions --outcome rejected` shows them as `owner_reaction` and
 `owner_meaning`, and `--status` counts them, to tune the rules.
 
+While an export composes its parts it reads each story's source message for
+media and code. If Telegram asks to wait during that read, the export stops
+composing, sends the parts already composed and leaves the remaining stories
+for the next export.
+
 `summary` (true by default) makes the bot post a short summary below each
 nonempty export in every channel: publications decided, duplicates and
 rejections in the channel's topics since the previous export to that channel

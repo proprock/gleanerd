@@ -439,6 +439,85 @@ def test_normal_export_code_matches_preview_and_is_opt_in(tmp_path, monkeypatch)
     assert set(code_calls) == {(-1000000000123, 2)}
 
 
+def test_a_wait_while_composing_still_sends_and_defers_the_rest(tmp_path, monkeypatch):
+    from gleanerd.app import export_digest
+    from gleanerd.export.telegram import RetryDelivery
+
+    config_path = tmp_path / "config.toml"
+    config_path.write_text("""
+        [telegram.folders.news]
+        title = "News"
+        [sources.news]
+        kind = "rss"
+        url = "https://example.test/news"
+        enabled = false
+        processing = "disabled"
+        folder = "news"
+        [telegram.folders.news.topics.tech]
+        keywords = ["python"]
+        [export.telegram]
+        include_code = true
+        [telegram.folders.news.topics.tech.telegram]
+        channel = -1001234567890
+    """)
+    config = load_config(config_path)
+    now = datetime(2026, 12, 12, tzinfo=UTC)
+    with closing(open_database(tmp_path / "gleanerd.sqlite3")) as db:
+        save_source(db, Source("news", "telegram", "123", title="Fixture"))
+        for index in ("1", "2"):
+            text = f"Python test {index}"
+            save_publication(
+                db,
+                Publication(
+                    "news",
+                    index,
+                    text,
+                    now,
+                    original_url=f"https://t.me/fixture/{index}",
+                    has_media=False,
+                ),
+            )
+            (item,) = pending_publications(db, limit=1)
+            assert save_processing_result(
+                db,
+                item,
+                Story(index, text, "", 0, 1),
+                contribution="original",
+                record_update=True,
+            )
+        assert select_stories(db, config, client=None, limit=10) == 2
+
+    sent = []
+    waiting = [True]
+
+    class Sender:
+        def original_code(self, peer, mid):
+            calls.append(mid)
+            if waiting[0] and len(calls) == 2:
+                raise RetryDelivery("Telegram requested a wait.", retry_after=30)
+
+        def send(self, destination, html):
+            sent.append(html)
+            return len(sent)
+
+    calls = []
+
+    @contextmanager
+    def open_sender(data_dir, destinations):
+        yield Sender()
+
+    monkeypatch.setattr("gleanerd.app.open_mtproto_sender", open_sender)
+    assert export_digest(config, data_dir=tmp_path, clock=lambda: now).sent == 1
+    assert len(sent) == 1
+    waiting[0] = False
+    assert export_digest(config, data_dir=tmp_path, clock=lambda: now).sent == 1
+    assert len(sent) == 2
+    assert {"Python test 1", "Python test 2"} == {
+        next(t for t in ("Python test 1", "Python test 2") if t in html)
+        for html in sent
+    }
+
+
 def test_cli_exports_story_file_in_exact_order_with_debug_labels(tmp_path, monkeypatch):
     from gleanerd.app import main
 
