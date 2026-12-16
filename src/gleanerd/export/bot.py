@@ -165,9 +165,11 @@ class BotSender:
         ) as connection:
             try:
                 connection.connect()
-            except OSError, HTTPException:
+            except (OSError, HTTPException) as error:
+                # Only the class: the request path carries the bot token.
                 raise RetryDelivery(
-                    "Could not connect to Telegram before sending."
+                    f"Could not connect to Telegram before {method} "
+                    f"({type(error).__name__})."
                 ) from None
             try:
                 connection.request(
@@ -178,11 +180,14 @@ class BotSender:
                 )
                 response = connection.getresponse()
                 body = response.read(max_reply + 1)
-            except OSError, HTTPException:
+            except (OSError, HTTPException) as error:
                 raise UncertainDelivery(
-                    "Telegram confirmation was interrupted."
+                    f"Telegram confirmation of {method} was interrupted "
+                    f"({type(error).__name__})."
                 ) from None
-            return _response_result(response.status, body, max_reply)
+            return _response_result(
+                response.status, body, max_reply, method=method, secret=self._token
+            )
 
 
 def _button_press(update: object) -> ButtonPress | None:
@@ -216,14 +221,27 @@ def _positive_message_id(result: object) -> int | None:
     return message_id if type(message_id) is int and message_id > 0 else None
 
 
-def _response_result(status: int, body: bytes, max_reply: int = _MAX_REPLY) -> object:
+def _response_result(
+    status: int,
+    body: bytes,
+    max_reply: int = _MAX_REPLY,
+    *,
+    method: str = "request",
+    secret: str | None = None,
+) -> object:
     try:
         reply = json.loads(body) if len(body) <= max_reply else None
     except UnicodeError, ValueError:
         reply = None
+    description = ""
     if isinstance(reply, dict):
         if 200 <= status < 300 and reply.get("ok") is True:
             return reply.get("result")
+        if isinstance(reply.get("description"), str):
+            text = reply["description"][:200]
+            if secret:
+                text = text.replace(secret, "<token>")
+            description = f": {text}"
         if reply.get("ok") is False and reply.get("error_code") == status:
             if status == 429:
                 params = reply.get("parameters")
@@ -233,11 +251,20 @@ def _response_result(status: int, body: bytes, max_reply: int = _MAX_REPLY) -> o
                 retry_after = (
                     seconds if type(seconds) is int and 0 < seconds <= 2**31 - 1 else 0
                 )
-                raise RetryDelivery("Telegram rate limit.", retry_after=retry_after)
+                raise RetryDelivery(
+                    f"Telegram rate limit on {method}, retry after {retry_after} s.",
+                    retry_after=retry_after,
+                )
             if status in {401, 404}:
                 raise TelegramAuthenticationError(
-                    "Telegram rejected the bot credentials. Check GLEANERD_TELEGRAM_BOT_TOKEN."
+                    f"Telegram rejected the bot credentials on {method} "
+                    f"(HTTP {status}{description}). Check GLEANERD_TELEGRAM_BOT_TOKEN."
                 )
             if status in {400, 403}:
-                raise RejectDelivery(f"Telegram rejected the message (HTTP {status}).")
-    raise UncertainDelivery("Telegram returned no reliable delivery confirmation.")
+                raise RejectDelivery(
+                    f"Telegram rejected {method} (HTTP {status}{description})."
+                )
+    raise UncertainDelivery(
+        f"Telegram returned no reliable confirmation of {method} "
+        f"(HTTP {status}{description}, {len(body)} bytes)."
+    )

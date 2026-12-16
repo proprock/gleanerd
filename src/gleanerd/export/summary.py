@@ -263,8 +263,8 @@ def close_exports(
     for destination, export_key, html, first_id in pending:
         if bot is None:
             print(
-                "Export summary is waiting: set GLEANERD_TELEGRAM_BOT_TOKEN "
-                "or disable export.telegram.summary.",
+                f"{len(pending)} export summaries are waiting: set "
+                "GLEANERD_TELEGRAM_BOT_TOKEN or disable export.telegram.summary.",
                 file=sys.stderr,
             )
             break
@@ -282,11 +282,19 @@ def close_exports(
                 else bot.send(int(destination), html)
             )
         except (RetryDelivery, TelegramAuthenticationError) as error:
-            print(f"Export summary will be retried. {error}", file=sys.stderr)
+            print(
+                f"Export summary '{export_key}' for channel {destination} will be "
+                f"retried. {error}",
+                file=sys.stderr,
+            )
             break
         except (RejectDelivery, UncertainDelivery) as error:
             status = "rejected" if isinstance(error, RejectDelivery) else "uncertain"
-            print(f"Export summary {status}. {error}", file=sys.stderr)
+            print(
+                f"Export summary '{export_key}' for channel {destination} "
+                f"{status}. {error}",
+                file=sys.stderr,
+            )
             _set(db, destination, export_key, summary_status=status)
             continue
         _set(
@@ -307,7 +315,10 @@ def close_exports(
         try:
             reader.mark_unread(int(destination))
         except (RetryDelivery, RejectDelivery, UncertainDelivery) as error:
-            print(f"Unread mark will be retried. {error}", file=sys.stderr)
+            print(
+                f"Unread mark for channel {destination} will be retried. {error}",
+                file=sys.stderr,
+            )
             continue
         with write_transaction(db):
             db.execute(

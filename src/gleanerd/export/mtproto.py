@@ -30,6 +30,7 @@ from telethon.tl.types import (
 from telethon.utils import get_input_peer
 
 from gleanerd.config import ConfigError, Destination
+from gleanerd.diagnostics import describe
 from gleanerd.export.telegram import (
     RejectDelivery,
     RetryDelivery,
@@ -214,7 +215,7 @@ class MtprotoSender:
     def _destination(self, destination: Destination) -> Channel:
         if destination not in self._destinations:
             raise RejectDelivery(
-                "MTProto destination is outside the configured channels."
+                f"MTProto destination {destination} is outside the configured channels."
             )
         channel = self._output_channels.get(destination)
         if channel is None:
@@ -225,13 +226,17 @@ class MtprotoSender:
     def _channel(self, peer: Destination) -> Channel:
         try:
             channel = self._call(self._client.get_entity(peer), reading=True)
-        except ValueError:
+        except ValueError as error:
             raise RejectDelivery(
-                "MTProto could not resolve the Telegram channel."
+                f"MTProto could not resolve the Telegram channel {peer}: "
+                f"{describe(error)}."
             ) from None
         if not isinstance(channel, Channel) or not channel.broadcast or channel.left:
+            title = getattr(channel, "title", None)
             raise RejectDelivery(
-                "MTProto requires an accessible Telegram broadcast channel."
+                f"MTProto requires an accessible Telegram broadcast channel; "
+                f"{peer} ({title!r}) is {type(channel).__name__}"
+                f"{', left' if getattr(channel, 'left', False) else ''}."
             )
         return channel
 
@@ -254,31 +259,38 @@ class MtprotoSender:
         return channel, tuple(by_id.get(mid) for mid in message_ids)
 
     def _call[T](self, request: Awaitable[T], *, reading: bool = False) -> T:
+        operation = getattr(request, "__qualname__", type(request).__name__)
+        cause = "no reply"
         try:
             return self._runner.run(wait_for(request, timeout=_TIMEOUT))
         except FloodWaitError as error:
             raise RetryDelivery(
-                f"Telegram asked to wait {error.seconds} s.", retry_after=error.seconds
+                f"Telegram asked to wait {error.seconds} s ({operation}).",
+                retry_after=error.seconds,
             ) from None
         except RPCError as error:
+            cause = describe(error)
             if error.code == 401:
                 raise TelegramAuthenticationError(
-                    "Telegram rejected the MTProto user session."
+                    f"Telegram rejected the MTProto user session ({operation}: {cause})."
                 ) from None
             if isinstance(error.code, int) and 400 <= error.code < 500:
                 raise RejectDelivery(
-                    "Telegram rejected the MTProto operation."
+                    f"Telegram rejected the MTProto operation ({operation}: {cause})."
                 ) from None
             if reading:
                 raise RetryDelivery(
-                    "Telegram MTProto could not read the channel."
+                    f"Telegram MTProto could not read the channel ({operation}: {cause})."
                 ) from None
-        except OSError, EOFError:
+        except (OSError, EOFError) as error:
+            cause = describe(error)
             if reading:
                 raise RetryDelivery(
-                    "Telegram MTProto could not read the channel."
+                    f"Telegram MTProto could not read the channel ({operation}: {cause})."
                 ) from None
-        raise UncertainDelivery("Telegram did not confirm the MTProto operation.")
+        raise UncertainDelivery(
+            f"Telegram did not confirm the MTProto operation ({operation}: {cause})."
+        )
 
 
 _VARIATION_SELECTOR = "\ufe0f"
@@ -416,9 +428,10 @@ def _own_mtproto_sender(
                 closing(sqlite3.connect(session)) as snapshot,
             ):
                 reader.backup(snapshot)
-        except OSError, sqlite3.Error:
+        except (OSError, sqlite3.Error) as error:
             raise ConfigError(
-                "Could not read the Telegram user session for MTProto export."
+                "Could not read the Telegram user session for MTProto export: "
+                f"{type(error).__name__}."
             ) from None
 
         stack = AsyncExitStack()
@@ -433,7 +446,9 @@ def _own_mtproto_sender(
                     )
                 )
             except (TelegramSourceError, TimeoutError) as error:
-                message = str(error) or "Telegram MTProto connection timed out."
+                message = str(error) or (
+                    f"Telegram MTProto connection timed out after {_TIMEOUT} s."
+                )
                 raise ConfigError(message) from None
             yield MtprotoSender(runner, client, destinations)
         finally:

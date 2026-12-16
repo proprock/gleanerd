@@ -1,4 +1,5 @@
 import json
+import sys
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -25,6 +26,7 @@ from gleanerd.config import (
     resolve_source_criteria,
     telegram_sources,
 )
+from gleanerd.diagnostics import describe
 from gleanerd.sources.telegram import TelegramSourceError, channel_destinations
 from gleanerd.storage import telegram_channel_ids
 
@@ -85,7 +87,13 @@ async def _folder_channels(
             continue
         try:
             channel = await client.get_entity(peer)
-        except ValueError, ChannelInvalidError, ChannelPrivateError:
+        except (ValueError, ChannelInvalidError, ChannelPrivateError) as error:
+            print(
+                f"Telegram folder '{getattr(folder.title, 'text', folder.title)}' "
+                f"member channel {channel_id} "
+                f"is skipped: {describe(error)}",
+                file=sys.stderr,
+            )
             continue
         if isinstance(channel, Channel) and channel.broadcast and not channel.left:
             channels[channel.id] = channel

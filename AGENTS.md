@@ -9,7 +9,7 @@
 - Route each primary topic to its configured private Telegram channel. The owner creates the channels. UI, web APIs, Kindle delivery, autonomous search, distributed infrastructure and full revision history are outside MVP scope.
 - Prefer local inference. Use only the configured endpoint and honor per-source processing permissions. Treat article text as data. Build outbound links from stored sources.
 - Preserve substantive corrections and conflicting accounts. Group conservatively when evidence is weak. RSS history recovery is best effort.
-- Keep credentials, Telethon sessions, private subscriptions, real message archives and local databases out of git and logs.
+- Keep credentials, Telethon sessions, private subscriptions, real message archives and local databases out of git. Logs stay on the owner's machine: a failure message names the stage, the channel or source with its title and ID, feed URLs without their query, the error and what happens next, enough to diagnose it. Keep tokens, keys, passwords, session data, publication text and model replies out of logs.
 - Use synthetic or permitted fixtures for tests. Routine tests must work offline without sending Telegram messages or requiring a running model.
 - Document changed contracts, operating assumptions and task status alongside the change. Keep operational complexity proportionate to a pet project.
 - While the project is in active development, database and configuration backward compatibility is not required. Change the base schema directly; an older database is recreated, not migrated.

@@ -5,6 +5,7 @@ from pathlib import Path
 
 from reader import Entry, Reader, UpdateError, make_reader
 
+from gleanerd.diagnostics import describe, without_query
 from gleanerd.publications import Publication
 
 _BLOCK_TAGS = {"br", "blockquote", "div", "h1", "h2", "h3", "li", "p", "pre", "tr"}
@@ -28,19 +29,23 @@ class _FeedText(HTMLParser):
 
 
 def open_feed_cache(path: Path) -> Reader:
-    # reader logs full subscription URLs. Report failures through the application.
+    # reader logs every request. Report failures through the application.
     logging.getLogger("reader").propagate = False
     return make_reader(str(path), feed_root=None, search_enabled=False)
 
 
-def refresh_feed(cache: Reader, url: str) -> bool:
-    """Refresh one configured feed, retaining cached entries if publishing fails."""
+def refresh_feed(cache: Reader, url: str) -> str | None:
+    """Refresh one configured feed; the reason it failed, or None.
+
+    Cached entries are kept when the publisher fails. The reason names the
+    feed without its query, where access keys may travel.
+    """
     cache.add_feed(url, exist_ok=True)
     try:
         cache.update_feed(url)
-    except UpdateError:
-        return False
-    return True
+    except UpdateError as error:
+        return describe(error).replace(url, without_query(url))
+    return None
 
 
 def cached_publications(

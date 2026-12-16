@@ -1,13 +1,14 @@
 import json
 import os
 import re
+import sys
 from collections.abc import Generator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass, replace
 from ipaddress import ip_address
 from threading import Lock
 from typing import Any, Literal, Protocol
-from urllib.error import URLError
+from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
@@ -17,6 +18,7 @@ from gleanerd.config import (
     ConfigError,
     ProcessingPermission,
 )
+from gleanerd.diagnostics import describe, without_query
 from gleanerd.metrics import count, measure, model_failure
 from gleanerd.processing.diagnostics import record_grouping
 
@@ -161,20 +163,22 @@ def observe_model(stage: str) -> Generator[None]:
     with measure(stage):
         try:
             yield
-        except ModelTimeout:
-            model_failure(stage, "timeout")
-            raise
-        except ModelInputError:
-            model_failure(stage, "invalid_input")
-            raise
-        except ModelResponseError:
-            model_failure(stage, "invalid_response")
-            raise
-        except ModelPolicyError:
-            model_failure(stage, "policy")
-            raise
-        except ModelError:
-            model_failure(stage, "unavailable")
+        except ModelError as error:
+            match error:
+                case ModelTimeout():
+                    reason = "timeout"
+                case ModelInputError():
+                    reason = "invalid_input"
+                case ModelResponseError():
+                    reason = "invalid_response"
+                case ModelPolicyError():
+                    reason = "policy"
+                case _:
+                    reason = "unavailable"
+            model_failure(stage, reason)
+            print(
+                f"Model {stage} failed ({reason}): {describe(error)}", file=sys.stderr
+            )
             raise
 
 
@@ -613,6 +617,17 @@ class ModelClient:
         }
         if response_format is not None:
             payload["response_format"] = response_format
+        try:
+            return self._completion(stage, payload)
+        except ModelError as error:
+            ids = _publication_ids(data)
+            error.add_note(
+                f"model {self.settings.name}"
+                + (f", publications {', '.join(map(str, ids))}" if ids else "")
+            )
+            raise
+
+    def _completion(self, stage: str, payload: dict[str, object]) -> object:
         envelope = self._post(stage, "/chat/completions", payload)
         usage = envelope.get("usage") if isinstance(envelope, dict) else None
         if isinstance(usage, dict) and all(
@@ -629,7 +644,9 @@ class ModelClient:
             content = choice["message"]["content"]
             if choice.get("finish_reason") == "length":
                 raise ModelResponseError(
-                    "The model stopped at its response limit.", reason="size_limit"
+                    "The model stopped at its response limit of "
+                    f"{payload.get('max_tokens')} tokens.",
+                    reason="size_limit",
                 )
             if not isinstance(content, str):
                 raise TypeError
@@ -642,7 +659,10 @@ class ModelClient:
             return json.loads(content)
         except ValueError:
             raise ModelResponseError(
-                "The model returned malformed JSON.", reason="malformed_json"
+                # The reply may quote the publication, so only its shape is told.
+                f"The model returned malformed JSON ({len(content)} characters, "
+                f"first '{{' at {content.find('{')}).",
+                reason="malformed_json",
             ) from None
 
     def _post(
@@ -665,16 +685,32 @@ class ModelClient:
                 ) as response:
                     body = response.read(limit + 1)
             except TimeoutError:
-                raise ModelTimeout("The model request timed out.") from None
+                raise ModelTimeout(
+                    f"The model request {path} timed out after "
+                    f"{self.settings.timeout} s."
+                ) from None
+            except HTTPError as error:
+                detail = error.read(300).decode("utf-8", "replace").strip()
+                raise ModelError(
+                    f"The model endpoint {without_query(self.settings.endpoint)} "
+                    f"answered {path} with HTTP {error.code}: {detail}"
+                ) from None
             except URLError as error:
                 if isinstance(error.reason, TimeoutError):
-                    raise ModelTimeout("The model request timed out.") from None
+                    raise ModelTimeout(
+                        f"The model request {path} timed out after "
+                        f"{self.settings.timeout} s."
+                    ) from None
                 raise ModelError(
-                    "The configured model endpoint is unavailable."
+                    "The configured model endpoint "
+                    f"{without_query(self.settings.endpoint)} is unavailable "
+                    f"({describe(error.reason) if isinstance(error.reason, BaseException) else error.reason})."
                 ) from None
-            except OSError:
+            except OSError as error:
                 raise ModelError(
-                    "The configured model endpoint is unavailable."
+                    "The configured model endpoint "
+                    f"{without_query(self.settings.endpoint)} is unavailable "
+                    f"({describe(error)})."
                 ) from None
 
         if len(body) > limit:
@@ -687,6 +723,22 @@ class ModelClient:
             raise ModelResponseError(
                 "The model returned malformed JSON.", reason="malformed_json"
             ) from None
+
+
+def _publication_ids(data: object, limit: int = 8) -> list[int]:
+    """The publication IDs in a model request, for a log line."""
+    found: list[int] = []
+    stack = [data]
+    while stack and len(found) < limit:
+        item = stack.pop()
+        if isinstance(item, dict):
+            value = item.get("publication_id")
+            if type(value) is int and value not in found:
+                found.append(value)
+            stack.extend(reversed(list(item.values())))
+        elif isinstance(item, list | tuple):
+            stack.extend(reversed(item))
+    return found
 
 
 def _source_payload(source: ModelSource) -> dict[str, int | str]:

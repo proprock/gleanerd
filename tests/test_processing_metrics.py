@@ -246,6 +246,37 @@ def test_cycle_counts_invalid_comparison_and_preserves_pending(
         assert pending.publication.native_id == "2"
 
 
+def test_a_model_failure_is_logged_with_stage_model_and_publications(
+    cycle, monkeypatch
+):
+    path, run = cycle
+
+    class Endpoint:
+        def open(self, request, *, timeout):
+            envelope = {"choices": [{"message": {"content": "None</think> {bad"}}]}
+            return io.BytesIO(json.dumps(envelope).encode())
+
+    monkeypatch.setattr(app, "export_due_digest", lambda config: app.DispatchResult())
+    with closing(open_database(path)) as db:
+        save_publication(
+            db, Publication("news", "1", "The telescope observed ACME-314.", _NOW)
+        )
+        save_publication(
+            db, Publication("copies", "2", "The telescope corrected ACME-314.", _NOW)
+        )
+
+    _, output = run(Endpoint())
+    (line,) = [
+        line
+        for line in output.err.splitlines()
+        if line.startswith("Model model_comparison")
+    ]
+    assert "failed (invalid_response)" in line
+    assert "first '{' at 13" in line
+    assert line.endswith("[model fixture, publications 2, 1]")
+    assert "</think>" not in line
+
+
 def test_cycle_distinguishes_selection_and_digest_failures(cycle, monkeypatch):
     path, run = cycle
     now = _NOW
@@ -301,7 +332,9 @@ def test_cycle_distinguishes_selection_and_digest_failures(cycle, monkeypatch):
     assert "private malformed reply" not in output.err
 
 
-def test_cycle_logs_rss_output_without_logging_feed_urls(tmp_path, monkeypatch, capsys):
+def test_cycle_logs_an_unavailable_feed_without_its_query(
+    tmp_path, monkeypatch, capsys
+):
     monkeypatch.chdir(tmp_path)
     # The RSS adapter changes this process-wide flag. Restore it after this test.
     monkeypatch.setattr(logging.getLogger("reader"), "propagate", True)
@@ -338,8 +371,11 @@ def test_cycle_logs_rss_output_without_logging_feed_urls(tmp_path, monkeypatch, 
         "unavailable_feeds": 1,
     }
     assert event["counts"]["received"] == 1
-    assert "fixture-only" not in output.err
-    assert "example.org" not in output.err
+    assert (
+        "Feed 'down' (https://down.example.org/feed.xml) is unavailable" in output.err
+    )
+    assert "ConnectionError" in output.err
+    assert "token=" not in output.err
 
 
 def test_cycle_reports_both_queue_ages(cycle, monkeypatch):

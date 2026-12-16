@@ -132,7 +132,8 @@ def restore_reactions(
             TelegramAuthenticationError,
         ) as error:
             print(
-                f"Could not restore reactions on message {message_id}: {error}",
+                f"Could not restore reactions on message {message_id} in channel "
+                f"{destination}: {error}",
                 file=sys.stderr,
             )
             continue

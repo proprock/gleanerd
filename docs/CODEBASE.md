@@ -202,8 +202,13 @@ See [local review](../README.md#review-processing-decisions).
 ## Metrics and diagnostics
 
 Each cycle logs aggregate counters and timings by stage, described in
-[PILOT.md](PILOT.md#inspect-processing-milestones). Logs contain no message
-bodies. The opt-in grouping trace and the evaluation scripts are development
+[PILOT.md](PILOT.md#inspect-processing-milestones). Every failure line
+(`diagnostics.py`) says where it happened, the channel, source, export, part
+or publication IDs involved (with channel titles and feed URLs without their
+query), the error class, message and cause, and whether it is retried. A model
+failure names its stage, model and publications; a bot error names the Bot
+API method and Telegram's description with the token masked. Logs contain no
+tokens, session data, publication text or model replies. The opt-in grouping trace and the evaluation scripts are development
 tooling, described in [EVALUATE.md](EVALUATE.md).
 
 ## Operational scope

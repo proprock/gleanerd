@@ -7,6 +7,7 @@ from sqlite3 import Connection
 from typing import Protocol, runtime_checkable
 
 from gleanerd.config import ConfigError, Destination
+from gleanerd.diagnostics import describe
 from gleanerd.export.telegram import (
     RejectDelivery,
     RetryDelivery,
@@ -37,6 +38,9 @@ class ReactionSync:
     checked: int = 0
     changed: int = 0
     failed_channels: int = 0
+    # One entry per failed channel: its destination, the error and the
+    # number of messages that were to be read.
+    failures: tuple[tuple[Destination, str, int], ...] = ()
 
 
 def register_reaction_target(
@@ -127,7 +131,8 @@ def sync_reactions(
     *,
     now: datetime,
 ) -> ReactionSync:
-    checked = changed = failures = 0
+    checked = changed = 0
+    failures: list[tuple[Destination, str, int]] = []
     timestamp = now.astimezone(UTC).isoformat()
     for destination in dict.fromkeys(destinations):
         key = str(destination)
@@ -152,12 +157,12 @@ def sync_reactions(
             RejectDelivery,
             RetryDelivery,
             UncertainDelivery,
-        ):
-            failures += 1
+        ) as error:
+            failures.append((destination, describe(error), len(ids)))
             continue
         checked += sum(mid in readings for mid in ids)
         changed += record_reactions(db, destination, ids, readings, timestamp)
-    return ReactionSync(checked, changed, failures)
+    return ReactionSync(checked, changed, len(failures), tuple(failures))
 
 
 def active_reaction_targets(

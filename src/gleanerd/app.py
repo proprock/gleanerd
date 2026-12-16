@@ -29,6 +29,7 @@ from gleanerd.config import (
     telegram_sources,
 )
 from gleanerd.decisions import print_decisions
+from gleanerd.diagnostics import channel_label, describe, without_query
 from gleanerd.digest import (
     DigestEntry,
     build_digest_entries,
@@ -155,6 +156,8 @@ _SCHEDULE_CHECK_SECONDS = 60.0
 class CycleResult:
     received: int
     unavailable_feeds: tuple[str, ...] = ()
+    # Why each unavailable feed has no fresh items: an error or a retry wait.
+    feed_reasons: tuple[tuple[str, str], ...] = ()
     exact_repeats: int = 0
     processed: int = 0
     deferred: int = 0
@@ -217,28 +220,36 @@ def _import_feeds(
 ) -> CycleResult:
     received = 0
     unavailable_feeds = []
+    reasons: list[tuple[str, str]] = []
     with closing(open_feed_cache(data_dir / "feeds.sqlite3")) as cache:
         for source_id, url in feeds.items():
             save_source(db, Source(source_id, "rss", url))
             retry_at = source_retry_at(db, source_id)
             if retry_at is not None and clock() < retry_at:
                 unavailable_feeds.append(source_id)
-            elif refresh_feed(cache, url):
+                reasons.append(
+                    (
+                        source_id,
+                        f"waiting after an earlier failure until {retry_at:%Y-%m-%dT%H:%M:%S%z}",
+                    )
+                )
+            elif (reason := refresh_feed(cache, url)) is None:
                 record_fetch_success(db, source_id, clock())
             else:
                 unavailable_feeds.append(source_id)
+                reasons.append((source_id, reason))
                 record_fetch_failure(
                     db,
                     source_id,
                     kind="rss",
-                    error="Feed refresh failed.",
+                    error=f"Feed refresh failed: {reason}",
                     retry_at=clock() + _RETRY_DELAY,
                 )
 
             for publication in cached_publications(cache, source_id=source_id, url=url):
                 received += save_publication(db, publication)
 
-    return CycleResult(received, tuple(unavailable_feeds))
+    return CycleResult(received, tuple(unavailable_feeds), feed_reasons=tuple(reasons))
 
 
 def preview_digest(
@@ -316,8 +327,10 @@ def _story_extras(
             if sleep is None or not error.retry_after:
                 return None
             print(
-                f"Telegram asked to wait {error.retry_after} s; "
-                "composing goes on after it.",
+                f"Telegram asked to wait {error.retry_after} s while composing "
+                f"story {update.story_id} version {update.number} "
+                f"(publication {update.publication_id}); composing goes on after "
+                f"it. {describe(error)}",
                 file=sys.stderr,
             )
             sleep(error.retry_after)
@@ -777,9 +790,12 @@ def _run_export(
                         changed=result.changed,
                         failed_channels=result.failed_channels,
                     )
-                    if result.failed_channels:
+                    for destination, reason, pending in result.failures:
                         print(
-                            "Telegram reaction read failed for an output channel. It will be retried.",
+                            "Telegram reactions were not read in output channel "
+                            f"{channel_label(config, destination)} "
+                            f"({pending} messages); retried on the next export. "
+                            f"{reason}",
                             file=sys.stderr,
                         )
             except (
@@ -788,9 +804,10 @@ def _run_export(
                 RetryDelivery,
                 UncertainDelivery,
                 TelegramAuthenticationError,
-            ):
+            ) as error:
                 print(
-                    "Telegram reaction sync could not open the reader session. It will be retried.",
+                    "Telegram reaction sync could not open the reader session; "
+                    f"retried on the next export. {describe(error)}",
                     file=sys.stderr,
                 )
         if stage:
@@ -902,7 +919,11 @@ def run_telegram_command(
             int(bool(reactions.failed_channels)),
             f"Telegram reactions checked: {reactions.checked}. "
             f"Changes: {reactions.changed}. "
-            f"Failed channels: {reactions.failed_channels}.",
+            f"Failed channels: {reactions.failed_channels}."
+            + "".join(
+                f"\n{channel_label(config, destination)}: {reason}"
+                for destination, reason, _ in reactions.failures
+            ),
         )
     if command == "send_digest":
         delivery = export_digest(config, data_dir=data_dir)
@@ -951,7 +972,11 @@ def _telegram_command(
         database = data_dir / "gleanerd.sqlite3"
         with closing(open_database(database)) as db:
             request = submit_request(db, command, arguments)
-        print("Handed to the running Telegram listener; waiting.", file=sys.stderr)
+        print(
+            f"Handed '{command}' to the running Telegram listener as request "
+            f"{request}; waiting.",
+            file=sys.stderr,
+        )
         outcome = wait_for_request(
             database, request, alive=lambda: listener_running(data_dir)
         )
@@ -1024,7 +1049,11 @@ def _bot_username() -> str | None:
         UncertainDelivery,
         TelegramAuthenticationError,
     ) as error:
-        print(f"Service bot unavailable: {error}", file=sys.stderr)
+        print(
+            "Service bot unavailable; read buttons and channel admin setup wait "
+            f"for it. {describe(error)}",
+            file=sys.stderr,
+        )
         return None
 
 
@@ -1049,7 +1078,11 @@ async def _serve_telegram_requests(config: Config, data_dir: Path) -> None:
                     export_due_digest, exports, data_dir=data_dir
                 )
             except (ConfigError, TelegramAuthenticationError, RetryDelivery) as error:
-                print(f"Scheduled export will be retried: {error}", file=sys.stderr)
+                print(
+                    "Scheduled export will be retried in "
+                    f"{_SCHEDULE_CHECK_SECONDS} s. {describe(error)}",
+                    file=sys.stderr,
+                )
             else:
                 if result != DispatchResult():
                     print(_dispatch_line(result), flush=True)
@@ -1075,7 +1108,11 @@ async def _listen(
             )
         except (ConfigError, ValueError, RPCError, OSError) as error:
             # Reading news goes on; channels are created on a later start.
-            print(f"Output channels were not set up: {error}", file=sys.stderr)
+            print(
+                "Output channels were not set up; reading goes on and they are "
+                f"created on a later start. {describe(error)}",
+                file=sys.stderr,
+            )
         else:
             for note in notes:
                 print(note, flush=True)
@@ -1089,7 +1126,11 @@ async def _listen(
                     save_folder_sources(config, data_dir, {})
                     if not inputs:
                         raise
-                    print(error, file=sys.stderr)
+                    print(
+                        "Telegram folders were not read; configured sources go "
+                        f"on. {describe(error)}",
+                        file=sys.stderr,
+                    )
                     groups = {}
                 else:
                     save_folder_sources(config, data_dir, groups)
@@ -1459,9 +1500,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"Found {result.exact_repeats} exact repeats in the pending batch.")
     if result.processed or result.deferred:
         print(f"Processed {result.processed} publications. Deferred {result.deferred}.")
+    reasons = dict(result.feed_reasons)
     for source_id in result.unavailable_feeds:
+        settings = config.sources.get(source_id)
+        url = settings.get("url") if isinstance(settings, dict) else None
+        address = f" ({without_query(url)})" if isinstance(url, str) else ""
+        reason = reasons.get(source_id, "reason unknown")
         print(
-            f"Feed '{source_id}' is unavailable. Imported available cached items. See --status.",
+            f"Feed '{source_id}'{address} is unavailable: {reason}. Imported "
+            "available cached items.",
             file=sys.stderr,
         )
     if scheduled != DispatchResult():

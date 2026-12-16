@@ -382,8 +382,9 @@ def dispatch_pending(
                     retried += 1
                     break
                 print(
-                    f"Telegram asked to wait {error.retry_after} s; "
-                    "the export goes on after it.",
+                    f"Telegram asked to wait {error.retry_after} s sending part "
+                    f"'{part.key}' to channel {part.destination}; the export goes "
+                    f"on after it. {error}",
                     file=sys.stderr,
                 )
                 sleep(error.retry_after)
@@ -393,16 +394,26 @@ def dispatch_pending(
                 record_problem(
                     db,
                     "send_backoff",
-                    f"{error} Attempt {part.attempts + 1}, "
+                    f"Part '{part.key}': {error} Attempt {part.attempts + 1}, "
                     f"next try in {seconds // 60} min.",
                     occurred_at=clock(),
                     destination=int(part.destination),
                 )
         except RejectDelivery as error:
             _finish(db, part, "rejected", error=str(error))
+            print(
+                f"Part '{part.key}' for channel {part.destination} was rejected "
+                f"and will not be retried. {error}",
+                file=sys.stderr,
+            )
             rejected += 1
         except UncertainDelivery as error:
             _finish(db, part, "uncertain", error=str(error))
+            print(
+                f"Part '{part.key}' for channel {part.destination} may or may not "
+                f"have been sent; check the channel. {error}",
+                file=sys.stderr,
+            )
             uncertain += 1
         else:
             _finish(

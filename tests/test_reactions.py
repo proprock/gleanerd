@@ -203,3 +203,34 @@ def test_test_export_waits_for_repeated_pauses_and_resends_the_part(
                 "SELECT message_ids FROM telegram_test_parts ORDER BY part_number"
             )
         ] == [[41], [44]]
+
+
+def test_failed_reaction_read_names_the_channel_and_its_reason(tmp_path):
+    from gleanerd.reactions import sync_reactions
+
+    class Reader:
+        def read_reactions(self, destination, ids):
+            raise RetryDelivery(
+                "Telegram MTProto could not read the channel "
+                "(get_messages: ChannelPrivateError)."
+            )
+
+    with closing(open_database(tmp_path / "test.sqlite3")) as db:
+        part = DigestPart(
+            "news.tech",
+            DESTINATION,
+            "News",
+            4,
+            (story(db, "first"),),
+            (DESTINATION, (11, 12)),
+        )
+        assert stage_edition(db, "edition", [part], now=NOW)
+        assert dispatch_pending(db, Sender(), clock=lambda: NOW).sent == 1
+        result = sync_reactions(db, (DESTINATION,), Reader(), now=NOW)
+
+    assert result.failed_channels == 1
+    ((destination, reason, pending),) = result.failures
+    assert destination == DESTINATION
+    assert pending == 2
+    assert reason.startswith("RetryDelivery: ")
+    assert "ChannelPrivateError" in reason

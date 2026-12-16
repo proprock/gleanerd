@@ -1514,7 +1514,8 @@ def record_problem(
     destination: int | None = None,
 ) -> None:
     """Journal a problem for the owner; it is also printed to the log."""
-    print(f"Problem ({kind}): {message}", file=sys.stderr)
+    where = f" in channel {destination}" if destination is not None else ""
+    print(f"Problem ({kind}){where}: {message}", file=sys.stderr)
     db.execute(
         """INSERT INTO problems (occurred_at, destination, kind, message)
         VALUES (?, ?, ?, ?)""",
