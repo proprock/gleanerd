@@ -274,7 +274,8 @@ def test_digest_keeps_telegram_reference_when_original_is_not_ingested(tmp_path)
         assert part.html.index("https://t.me/c/100/3") < part.html.index(
             "https://t.me/news_channel/9"
         )
-        assert ">Telegram original: " in part.html
+        assert part.html.startswith("Telegram original\n")
+        assert ">@news_channel (forward): " in part.html
 
 
 def test_permission_change_preserves_settled_semantic_answer(tmp_path):
@@ -493,7 +494,15 @@ def test_telegram_links_use_channel_title_or_public_name(tmp_path, title, url, l
     (link,) = entry.source_links
     assert (link.channel_label, link.url) == (label, url)
     (part,) = render_topic_parts([entry], _CONFIG.destinations)
-    shown = f"{label}: {_RUSSIAN.splitlines()[0].strip()}"
+    # The source heads the message; the post link needs no name of its own.
+    public = url.startswith("https://t.me/example_linux/")
+    header = (
+        f'<a href="https://t.me/example_linux">{escape(label)}</a>'
+        if public
+        else escape(label)
+    )
+    assert part.html.startswith(header + "\n")
+    shown = _RUSSIAN.splitlines()[0].strip()
     assert f'<a href="{url}">{escape(shown)}</a>' in part.html
 
 
@@ -522,13 +531,11 @@ def test_preview_preserves_saved_announcement_when_config_changes(tmp_path):
         )
         select_stories(db, config, client=None, limit=1)
     (first,) = preview_telegram(config, data_dir=tmp_path)
-    assert first.html.startswith(_RUSSIAN[:17].rstrip() + "…")
-    assert "Old channel title" in first.html
+    assert first.html.startswith("Old channel title\n" + _RUSSIAN[:17].rstrip() + "…")
 
     longer = replace(config, announcement_max_chars=256)
     (second,) = preview_telegram(longer, data_dir=tmp_path)
-    assert second.html.startswith(_RUSSIAN[:17].rstrip() + "…")
-    assert "Old channel title" in second.html
+    assert second.html.startswith("Old channel title\n" + _RUSSIAN[:17].rstrip() + "…")
 
     with closing(open_database(database)) as db:
         save_source(db, Source("news", "telegram", "123", title="New channel title"))

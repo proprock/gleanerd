@@ -216,13 +216,19 @@ owner-only temporary copy of its session. The account needs permission to post
 in each destination, and to delete posts for test undo. The Telegram bot
 does not publish news.
 
-Source links form a numbered list below the news. Each is labeled
-`Channel: first sentence of the post` in its original wording; a line break
-ends the sentence, and `link_title_length` (120 characters by default) caps
-it. A wrongly attached source is thus visible without opening it. When a
-message has no room for every label, links keep the channel name or a bare
-`link` label, so no link that fits is dropped; earlier links get headlines
-first. Links are ordered by publication time, so the
+A message holds the news of one source. Its first line names that source and
+links to it: `https://t.me/<username>` for a public channel, the site root for
+a web source, plain text for a private channel. Within one export of a topic,
+each source's news is kept together, in the order of its first news.
+
+Source links follow each news item, one per line. Each is labeled with the
+first sentence of the post in its original wording; a line break ends the
+sentence, and `link_title_length` (120 characters by default) caps it. A link
+to another source (a repeat or retelling) keeps that source's name:
+`Channel: first sentence`. A wrongly attached source is thus visible without
+opening it. When a message has no room for every label, links keep the
+channel name or a bare `link` label, so no link that fits is dropped; earlier
+links get headlines first. Links are ordered by publication time, so the
 earliest source comes first; copies are not marked.
 
 `[export.telegram]` options, all false by default:

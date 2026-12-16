@@ -1123,9 +1123,10 @@ def test_confirmed_ignores_only_skip_standalone_items_and_highlights_route(
         clock=lambda: _NOW_criteria_application,
         sender=Sender(),
     )
-    assert result.sent == 1
-    ((destination, html),) = sent
-    assert destination == _DESTINATION
+    # One message per source, in the order of each source's first news.
+    assert result.sent == len(sent) == 3
+    assert {destination for destination, _ in sent} == {_DESTINATION}
+    html = "\n".join(text for _, text in sent)
     assert ordinary.original_url in html
     assert ignored.original_url not in html
     assert html.index(highlighted.original_url) < html.index(ordinary.original_url)

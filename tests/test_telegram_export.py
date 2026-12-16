@@ -518,6 +518,79 @@ def test_long_link_labels_fall_back_instead_of_dropping_links():
     entry = DigestEntry("s", 1, "tech", "Story.", None, "original", "channel1", links)
     html, _ = _render_entry(entry, max_units=230)
     for index in range(1, 9):
-        assert f'{index}. <a href="https://example.org/{index}">Channel {index}' in html
+        assert f'<a href="https://example.org/{index}">Channel {index}' in html
     assert "Channel 1: Post 1" in html
     assert "Channel 8: Post 8" not in html
+
+
+def _sourced(story, source, url, *, more=()):
+    """An entry from ``source``, with optional later links ``(source, url)``."""
+    first = SourceLink(1, source, url, "original", source.title(), headline=story)
+    links = [
+        SourceLink(
+            2 + n, other, link, "repeat", other.title(), headline=f"{story} again"
+        )
+        for n, (other, link) in enumerate(more)
+    ]
+    return DigestEntry(
+        story, 1, "tech", f"{story}.", None, "original", source, (first, *links)
+    )
+
+
+def test_a_message_holds_one_sources_news_under_a_link_to_it():
+    entries = [
+        _sourced("One", "satire", "https://t.me/example_satire/1"),
+        _sourced("Two", "wire", "https://news.example.org/a/2"),
+        _sourced("Three", "satire", "https://t.me/example_satire/3"),
+    ]
+
+    first, second = render_topic_parts(entries, {"tech": -100})
+
+    assert first.updates == (("One", 1), ("Three", 1))
+    assert first.html == (
+        '<a href="https://t.me/example_satire">Satire</a>\n'
+        'One.\n\n<a href="https://t.me/example_satire/1">One</a>\n\n'
+        'Three.\n\n<a href="https://t.me/example_satire/3">Three</a>'
+    )
+    assert second.html.startswith(
+        '<a href="https://news.example.org/">Wire</a>\nTwo.\n\n'
+    )
+
+
+def test_links_from_other_sources_keep_their_names_and_no_numbers():
+    entry = _sourced(
+        "One",
+        "satire",
+        "https://t.me/example_satire/1",
+        more=[("wire", "https://news.example.org/a/9")],
+    )
+
+    (part,) = render_topic_parts([entry], {"tech": -100})
+
+    assert part.html.endswith(
+        '<a href="https://t.me/example_satire/1">One</a>\n'
+        '<a href="https://news.example.org/a/9">Wire: One again</a>'
+    )
+    assert "1. " not in part.html
+
+
+def test_a_private_channel_is_named_without_a_link():
+    (part,) = render_topic_parts(
+        [_sourced("One", "closed", "https://t.me/c/123/1")], {"tech": -100}
+    )
+
+    assert part.html.startswith("Closed\nOne.")
+
+
+def test_the_source_line_fits_inside_an_album_caption():
+    entry = replace(
+        _sourced("One", "satire", "https://t.me/example_satire/1"),
+        description="word " * 400,
+    )
+
+    (part,) = render_topic_parts(
+        [entry], {"tech": -100}, album_versions=frozenset({("One", 1)})
+    )
+
+    assert part.html.startswith('<a href="https://t.me/example_satire">Satire</a>\n')
+    assert part.text_units <= 1024
