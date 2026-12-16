@@ -254,20 +254,15 @@ false rejection, 👍 a right one. `--sync-reactions` (or an export) reads them,
 
 One export run composes at most `batch_size` stories (100 by default) and
 sends at most that many messages; the rest waits for the next run. When
-Telegram asks to wait, the run stops: the limit covers the whole account, so
-the message is retried exactly when Telegram allows and the others keep their
-turn. Failures without a stated wait are retried after a pause that grows with
+Telegram asks to wait, while sending or while reading source posts, the run
+waits exactly that long and goes on; only an unrecoverable error stops it.
+The command prints the total wait. Failures without a stated wait are retried after a pause that grows with
 each attempt, up to an hour.
 Such a retry is a problem for the owner: it is printed to the log and
 journaled. With `report_problems = true` (false by default) the next summary
 of that channel lists the problems not yet shown under «Problems», grouped by
 kind with the latest message; a problem without a channel goes to the next
 summary of any channel.
-
-While an export composes its parts it reads each story's source message for
-media and code. If Telegram asks to wait during that read, the export stops
-composing, sends the parts already composed and leaves the remaining stories
-for the next export.
 
 `summary` (true by default) makes the bot post a short summary below each
 nonempty export in every channel: publications decided, duplicates and

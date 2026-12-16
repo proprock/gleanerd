@@ -992,3 +992,33 @@ def test_a_failure_without_a_stated_wait_backs_off(tmp_path):
         ).fetchall()
         assert (destination, kind) == (str(_CHANNEL), "send_backoff")
         assert message.endswith("Attempt 3, next try in 4 min.")
+
+
+def test_a_running_export_waits_as_telegram_asks_and_goes_on(tmp_path):
+    from gleanerd.export.delivery import dispatch_pending, stage_edition
+    from gleanerd.export.telegram import RetryDelivery
+
+    now = _NOW
+    sent = []
+    waits = []
+
+    class FakeSender:
+        def send(self, destination, html):
+            if not waits:
+                raise RetryDelivery("Telegram asked to wait 28 s.", retry_after=28)
+            sent.append(html)
+            return 600 + len(sent)
+
+    def wait(seconds):
+        nonlocal now
+        waits.append(seconds)
+        now += timedelta(seconds=seconds)
+
+    with closing(open_database(tmp_path / "test.sqlite3")) as db:
+        _seed(db, 2)
+        assert stage_edition(db, "fixture", _parts(2), now=_NOW)
+        outcome = dispatch_pending(db, FakeSender(), clock=lambda: now, sleep=wait)
+
+    assert waits == [28]
+    assert sent == ["Part 1", "Part 2"]
+    assert (outcome.sent, outcome.retried, outcome.wait) == (2, 0, 28)

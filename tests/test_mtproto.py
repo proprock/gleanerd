@@ -439,7 +439,9 @@ def test_normal_export_code_matches_preview_and_is_opt_in(tmp_path, monkeypatch)
     assert set(code_calls) == {(-1000000000123, 2)}
 
 
-def test_a_wait_while_composing_still_sends_and_defers_the_rest(tmp_path, monkeypatch):
+def test_a_wait_while_composing_is_waited_out_and_composing_goes_on(
+    tmp_path, monkeypatch
+):
     from gleanerd.app import export_digest
     from gleanerd.export.telegram import RetryDelivery
 
@@ -507,15 +509,16 @@ def test_a_wait_while_composing_still_sends_and_defers_the_rest(tmp_path, monkey
         yield Sender()
 
     monkeypatch.setattr("gleanerd.app.open_mtproto_sender", open_sender)
-    assert export_digest(config, data_dir=tmp_path, clock=lambda: now).sent == 1
-    assert len(sent) == 1
-    waiting[0] = False
-    assert export_digest(config, data_dir=tmp_path, clock=lambda: now).sent == 1
-    assert len(sent) == 2
-    assert {"Python test 1", "Python test 2"} == {
-        next(t for t in ("Python test 1", "Python test 2") if t in html)
-        for html in sent
-    }
+    waits = []
+    result = export_digest(
+        config, data_dir=tmp_path, clock=lambda: now, sleep=waits.append
+    )
+    # Composing waited as Telegram asked, read the same story again and went
+    # on; both stories of the one source share a message.
+    assert waits == [30]
+    assert calls[1] == calls[2]
+    assert result.sent == len(sent) == 1
+    assert "Python test 1" in sent[0] and "Python test 2" in sent[0]
 
 
 def test_cli_exports_story_file_in_exact_order_with_debug_labels(tmp_path, monkeypatch):

@@ -1,4 +1,5 @@
 import json
+import sys
 from collections.abc import Callable, Generator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
@@ -325,15 +326,17 @@ def dispatch_pending(
     clock: Callable[[], datetime],
     limit: int = 100,
     after_summaries: bool = False,
+    sleep: Callable[[float], None] | None = None,
 ) -> DispatchResult:
-    """Drain ready parts while holding the exclusive export lock.
+    """Drain up to ``limit`` ready parts while holding the exclusive export lock.
 
-    A Telegram wait limits the whole account, so the run stops there and the
-    part is retried exactly when Telegram allows. Failures without a stated
-    wait back off longer with each attempt.
+    A Telegram wait limits the whole account: with ``sleep`` the run waits
+    exactly as long as Telegram asks and goes on with the same part; without
+    it the run stops there and the part waits for a later run. Failures
+    without a stated wait back off longer with each attempt.
     """
-    sent = retried = uncertain = rejected = wait = 0
-    for _ in range(limit):
+    sent = retried = uncertain = rejected = wait = handled = 0
+    while handled < limit:
         with write_transaction(db):
             row = _next_delivery(db, clock(), after_summaries=after_summaries)
             if row is None:
@@ -373,10 +376,19 @@ def dispatch_pending(
             seconds = error.retry_after or min(60 * 2 ** min(part.attempts, 6), 3600)
             retry_at = clock() + timedelta(seconds=seconds)
             _finish(db, part, "pending", error=str(error), retry_at=retry_at)
-            retried += 1
             if error.retry_after:
-                wait = error.retry_after
-                break
+                wait += error.retry_after
+                if sleep is None:
+                    retried += 1
+                    break
+                print(
+                    f"Telegram asked to wait {error.retry_after} s; "
+                    "the export goes on after it.",
+                    file=sys.stderr,
+                )
+                sleep(error.retry_after)
+                continue
+            retried += 1
             with write_transaction(db):
                 record_problem(
                     db,
@@ -403,6 +415,7 @@ def dispatch_pending(
             )
             sent += 1
             rejected += media_error is not None
+        handled += 1
     return DispatchResult(sent, retried, uncertain, rejected, wait)
 
 

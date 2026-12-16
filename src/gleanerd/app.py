@@ -3,6 +3,7 @@ import asyncio
 import json
 import os
 import sys
+import time
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
@@ -292,13 +293,46 @@ def _article_code(
     return code if code and len(code) <= 1000 else None
 
 
+def _story_extras(
+    db: Connection,
+    config: Config,
+    update: StoryUpdate,
+    sender: Sender | None,
+    sleep: Callable[[float], None] | None,
+) -> tuple[tuple[int, tuple[int, ...]] | None, str | None] | None:
+    """A story's source media and code; None when composing must stop here."""
+    while True:
+        try:
+            return (
+                _article_media(
+                    db, update, sender=sender, single_media=config.single_media
+                ),
+                _article_code(db, update, sender) if config.include_code else None,
+            )
+        except RetryDelivery as error:
+            if sleep is None or not error.retry_after:
+                return None
+            print(
+                f"Telegram asked to wait {error.retry_after} s; "
+                "composing goes on after it.",
+                file=sys.stderr,
+            )
+            sleep(error.retry_after)
+
+
 def _pending_parts(
     db: Connection,
     config: Config,
     *,
     sender: Sender | None = None,
     now: datetime | None = None,
+    sleep: Callable[[float], None] | None = None,
 ) -> list[DigestPart]:
+    """Compose up to a batch of stories, reading their source posts.
+
+    When Telegram asks to wait, ``sleep`` waits as told and composing goes
+    on; without it (a preview) composing stops and the rest waits.
+    """
     updates = []
     media = {}
     code_blocks = {}
@@ -306,15 +340,12 @@ def _pending_parts(
         db, topics=tuple(config.destinations), limit=config.export_batch
     ):
         version = (update.story_id, update.number)
-        try:
-            attachment = _article_media(
-                db, update, sender=sender, single_media=config.single_media
-            )
-            code = _article_code(db, update, sender) if config.include_code else None
-        except RetryDelivery:
+        found = _story_extras(db, config, update, sender, sleep)
+        if found is None:
             # Telegram asked to wait: send what is ready, compose the rest later.
             count("digest_preparation", deferred_by_wait=1)
             break
+        attachment, code = found
         updates.append((routed_topic, update))
         if attachment:
             media[version] = attachment
@@ -395,8 +426,12 @@ def export_digest(
     clock: Callable[[], datetime] = _utc_now,
     sender: Sender | None = None,
     bot: Sender | None = None,
+    sleep: Callable[[float], None] = time.sleep,
 ) -> DispatchResult:
-    return _run_export(config, data_dir, clock, sender, bot, scheduled=False)
+    """Export pending news, waiting through Telegram's pause requests."""
+    return _run_export(
+        config, data_dir, clock, sender, bot, scheduled=False, sleep=sleep
+    )
 
 
 def export_test_digest(
@@ -649,12 +684,17 @@ def export_due_digest(
     clock: Callable[[], datetime] = _utc_now,
     sender: Sender | None = None,
     bot: Sender | None = None,
+    sleep: Callable[[float], None] = time.sleep,
 ) -> DispatchResult:
     if config.telegram_mode == "stream":
-        return _run_export(config, data_dir, clock, sender, bot, scheduled=False)
+        return _run_export(
+            config, data_dir, clock, sender, bot, scheduled=False, sleep=sleep
+        )
     if config.export_schedule is None:
         return DispatchResult()
-    return _run_export(config, data_dir, clock, sender, bot, scheduled=True)
+    return _run_export(
+        config, data_dir, clock, sender, bot, scheduled=True, sleep=sleep
+    )
 
 
 def collect_telegram_reactions(
@@ -686,6 +726,7 @@ def _run_export(
     bot: Sender | None,
     *,
     scheduled: bool,
+    sleep: Callable[[float], None],
 ) -> DispatchResult:
     database = data_dir / "gleanerd.sqlite3"
     if not database.exists():
@@ -744,7 +785,7 @@ def _run_export(
                 )
         if stage:
             with measure("digest_preparation"):
-                parts = _pending_parts(db, config, sender=sender, now=now)
+                parts = _pending_parts(db, config, sender=sender, now=now, sleep=sleep)
                 if parts:
                     stage_edition(
                         db, slot or _manual_edition_key(parts), parts, now=now
@@ -758,9 +799,7 @@ def _run_export(
         for round_number in range(2):
             ready = ready_to_send(db, clock(), after_summaries=held)
             handled = result.sent + result.retried + result.uncertain + result.rejected
-            if round_number and (
-                not ready or result.wait or handled >= config.export_batch
-            ):
+            if round_number and (not ready or handled >= config.export_batch):
                 break
             if ready:
                 if sender is None:
@@ -773,6 +812,7 @@ def _run_export(
                     clock=clock,
                     limit=config.export_batch - handled,
                     after_summaries=held,
+                    sleep=sleep,
                 )
             record_finished_editions(
                 db,
@@ -821,7 +861,7 @@ def _dispatch_line(result: DispatchResult) -> str:
     return (
         f"Telegram parts sent {result.sent}, awaiting retry {result.retried}, "
         f"uncertain {result.uncertain}, rejected {result.rejected}."
-        + (f" Telegram asked to wait {result.wait} s." if result.wait else "")
+        + (f" Telegram waits: {result.wait} s." if result.wait else "")
     )
 
 

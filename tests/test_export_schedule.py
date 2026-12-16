@@ -492,9 +492,13 @@ def test_stream_routes_two_batches_once_across_retry_and_empty_cycle(tmp_path):
             sent.append((destination, html))
             return len(sent)
 
+    def wait(seconds):
+        nonlocal now
+        now += timedelta(seconds=seconds)
+
     def cycle():
         return export_due_digest(
-            config, data_dir=tmp_path, clock=lambda: now, sender=Sender()
+            config, data_dir=tmp_path, clock=lambda: now, sender=Sender(), sleep=wait
         )
 
     def batch(*terms):
@@ -518,13 +522,15 @@ def test_stream_routes_two_batches_once_across_retry_and_empty_cycle(tmp_path):
             assert select_stories(db, config, client=None, limit=10) == len(terms)
 
     batch(("first", "The telescope detected a comet."))
-    assert cycle().retried == 1
+    # The export waits as Telegram asks, then sends the same part.
+    first = cycle()
+    assert (first.sent, first.retried, first.wait) == (1, 0, 90)
+    assert attempts[0] in sent
     now += timedelta(minutes=2)
     batch(
         ("second", "A new airline launched."), ("third", "The football season opens.")
     )
-    assert cycle().sent == 3
-    assert attempts[0] in sent
+    assert cycle().sent == 2
     now += timedelta(minutes=2)
     assert cycle().sent == 0
     assert len(attempts) == 4
@@ -605,8 +611,13 @@ def test_stream_export_routes_each_article_once_after_retry(tmp_path):
             return len(attempts)
 
     for _ in range(3):
+        # The clock stands still while waiting, so the part goes next run.
         export_due_digest(
-            config, data_dir=tmp_path, clock=lambda now=now: now, sender=Sender()
+            config,
+            data_dir=tmp_path,
+            clock=lambda now=now: now,
+            sender=Sender(),
+            sleep=lambda seconds: None,
         )
         now += timedelta(minutes=2)
     sent = attempts[1:]
