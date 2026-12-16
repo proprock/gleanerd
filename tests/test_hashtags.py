@@ -9,7 +9,7 @@ from gleanerd.storage import Source, open_database, save_source, source_tags
 @pytest.mark.parametrize(
     ("name", "tag"),
     [
-        ("Код Орлова | Новости IT", "КодОрлова"),
+        ("Код Орлова | Новости IT", "КодОрловаНовости"),
         ("Rust is fun", "RustIsFun"),
         ("🔥 AI news", "AINews"),
         ("Блог", "Блог"),
