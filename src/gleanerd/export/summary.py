@@ -10,6 +10,7 @@ unread; its buttons link to the first news message and mark the export read.
 import sys
 from collections.abc import Mapping
 from datetime import UTC, datetime
+from html import escape
 from sqlite3 import Connection
 from typing import Protocol, runtime_checkable
 
@@ -22,7 +23,7 @@ from gleanerd.export.telegram import (
     TelegramAuthenticationError,
     UncertainDelivery,
 )
-from gleanerd.storage import write_transaction
+from gleanerd.storage import claim_problems, write_transaction
 
 
 @runtime_checkable
@@ -46,6 +47,7 @@ def summary_html(
     *,
     now: datetime,
     exported: int,
+    problems: bool = False,
 ) -> str:
     """Count decisions since the previous export to this channel.
 
@@ -100,9 +102,19 @@ def summary_html(
             f"{_duration(total_ms / processed)} each, longest {_duration(longest_ms)}"
         )
     text = "\n".join(lines)
+    if problems and (found := claim_problems(db, int(destination), reported_at=now)):
+        text += "\n\n<b>Problems</b>\n" + "\n".join(
+            escape(
+                f"{_PROBLEMS.get(kind, kind)} ×{count}. Last: {message}", quote=False
+            )
+            for kind, count, message in found
+        )
     if topics is not None:
         text += "\n\n" + _unread_line(db, destination)
     return text
+
+
+_PROBLEMS = {"send_backoff": "Sending retried with a growing pause"}
 
 
 def _unread_line(db: Connection, destination: Destination) -> str:
@@ -151,10 +163,13 @@ def record_export(
     exported: int,
     first_message_id: int,
     summary: bool,
+    problems: bool = False,
 ) -> None:
     """Journal a finished export once, before any summary or mark is sent."""
     html = (
-        summary_html(db, destination, topics, now=now, exported=exported)
+        summary_html(
+            db, destination, topics, now=now, exported=exported, problems=problems
+        )
         if summary
         else None
     )
@@ -180,8 +195,12 @@ def record_finished_editions(
     *,
     now: datetime,
     summary: bool,
+    problems: bool = False,
 ) -> None:
-    """Journal each edition whose parts for a channel are all settled."""
+    """Journal each edition whose parts for a channel are all settled.
+
+    With ``problems`` each summary also reports the problems not yet shown.
+    """
     rows = db.execute(
         """
         SELECT d.edition_key, d.destination,
@@ -218,6 +237,7 @@ def record_finished_editions(
                 exported=exported,
                 first_message_id=first_id,
                 summary=summary,
+                problems=problems,
             )
 
 

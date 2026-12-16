@@ -775,7 +775,11 @@ def _run_export(
                     after_summaries=held,
                 )
             record_finished_editions(
-                db, config.destinations, now=clock(), summary=config.export_summary
+                db,
+                config.destinations,
+                now=clock(),
+                summary=config.export_summary,
+                problems=config.report_problems,
             )
             if has_open_exports(db):
                 if sender is None:

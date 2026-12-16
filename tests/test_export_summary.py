@@ -335,3 +335,45 @@ def test_batch_size_caps_the_parts_sent_per_export(tmp_path):
     assert _export(tmp_path, config, reader, bot).sent == 1
     assert _export(tmp_path, config, reader, bot).sent == 1
     assert reader.sent == ["one", "two"]
+
+
+def _problem(tmp_path, message, destination=None):
+    from gleanerd.storage import record_problem
+
+    with closing(open_database(tmp_path / "gleanerd.sqlite3")) as db:
+        record_problem(
+            db, "send_backoff", message, occurred_at=NOW, destination=destination
+        )
+        db.commit()
+
+
+def test_problems_appear_once_in_their_channels_next_summary(tmp_path):
+    config = _config(tmp_path, "report_problems = true")
+    reader, bot = Reader(), Bot()
+    _problem(tmp_path, "Elsewhere.", destination=-1009)
+    _problem(tmp_path, "Could not connect.", destination=DESTINATION)
+    _problem(tmp_path, "Could not connect again.", destination=DESTINATION)
+    _problem(tmp_path, "Unscoped.")
+    _stage(tmp_path, "first", ["one"])
+    _export(tmp_path, config, reader, bot)
+    _stage(tmp_path, "second", ["two"])
+    _export(tmp_path, config, reader, bot)
+
+    first, second = (html for _, html in bot.sent)
+    assert (
+        "<b>Problems</b>\nSending retried with a growing pause ×3. Last: Unscoped.\n"
+    ) in first
+    assert "Elsewhere." not in first
+    assert first.index("Problems") < first.index("Unread:")
+    assert "Problems" not in second
+
+
+def test_problems_stay_out_of_summaries_by_default(tmp_path):
+    config = _config(tmp_path)
+    reader, bot = Reader(), Bot()
+    _problem(tmp_path, "Could not connect.", destination=DESTINATION)
+    _stage(tmp_path, "first", ["one"])
+    _export(tmp_path, config, reader, bot)
+
+    ((_, html),) = bot.sent
+    assert "Problems" not in html

@@ -952,6 +952,8 @@ def test_a_telegram_wait_is_retried_exactly_then_and_stops_the_run(tmp_path):
 
         assert (outcome.retried, outcome.wait) == (1, 30)
         assert attempts == ["Part 1"]
+        # A wait Telegram states is not a problem for the owner.
+        assert db.execute("SELECT count(*) FROM problems").fetchone()[0] == 0
         rows = db.execute(
             "SELECT status, retry_at FROM deliveries ORDER BY part_number"
         ).fetchall()
@@ -985,3 +987,8 @@ def test_a_failure_without_a_stated_wait_backs_off(tmp_path):
         assert db.execute("SELECT retry_at FROM deliveries").fetchone()[0] == (
             _NOW + timedelta(seconds=240)
         ).isoformat(timespec="microseconds")
+        ((destination, kind, message),) = db.execute(
+            "SELECT destination, kind, message FROM problems"
+        ).fetchall()
+        assert (destination, kind) == (str(_CHANNEL), "send_backoff")
+        assert message.endswith("Attempt 3, next try in 4 min.")

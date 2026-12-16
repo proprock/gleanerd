@@ -258,6 +258,11 @@ Telegram asks to wait, the run stops: the limit covers the whole account, so
 the message is retried exactly when Telegram allows and the others keep their
 turn. Failures without a stated wait are retried after a pause that grows with
 each attempt, up to an hour.
+Such a retry is a problem for the owner: it is printed to the log and
+journaled. With `report_problems = true` (false by default) the next summary
+of that channel lists the problems not yet shown under «Problems», grouped by
+kind with the latest message; a problem without a channel goes to the next
+summary of any channel.
 
 While an export composes its parts it reads each story's source message for
 media and code. If Telegram asks to wait during that read, the export stops

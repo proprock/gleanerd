@@ -18,7 +18,7 @@ from gleanerd.export.telegram import (
     UncertainDelivery,
 )
 from gleanerd.reactions import register_reaction_target, register_rejected_target
-from gleanerd.storage import write_transaction
+from gleanerd.storage import record_problem, write_transaction
 
 
 @dataclass(frozen=True)
@@ -377,6 +377,15 @@ def dispatch_pending(
             if error.retry_after:
                 wait = error.retry_after
                 break
+            with write_transaction(db):
+                record_problem(
+                    db,
+                    "send_backoff",
+                    f"{error} Attempt {part.attempts + 1}, "
+                    f"next try in {seconds // 60} min.",
+                    occurred_at=clock(),
+                    destination=int(part.destination),
+                )
         except RejectDelivery as error:
             _finish(db, part, "rejected", error=str(error))
             rejected += 1

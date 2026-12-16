@@ -141,6 +141,9 @@ delete_on_read = false
 # Stories composed into messages and messages sent per export run; the rest
 # waits for the next run.
 batch_size = 100
+# Add problems since the previous summary, such as sends retried with a
+# growing pause, to the bot summary.
+report_problems = false
 # Source link text: "Channel: first sentence of the post", cut to this many characters.
 link_title_length = 120
 # Set to "stream" to send each nonempty cycle. Remove export.schedule first.

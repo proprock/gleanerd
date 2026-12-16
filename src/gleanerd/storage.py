@@ -1,5 +1,6 @@
 import json
 import sqlite3
+import sys
 from collections.abc import Callable, Generator, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
@@ -14,7 +15,7 @@ from gleanerd.publications import Publication
 
 # Bump when the schema changes. During development an older database is
 # recreated rather than migrated (see AGENTS.md).
-SCHEMA_VERSION = 33
+SCHEMA_VERSION = 34
 
 _TABLES = """
 CREATE TABLE IF NOT EXISTS sources (
@@ -217,6 +218,18 @@ CREATE TABLE IF NOT EXISTS channel_exports (
     -- Set when the reader's button removed this export from its channel.
     deleted_at TEXT,
     PRIMARY KEY (destination, export_key)
+);
+
+-- Operational problems for the owner, such as retries with growing pauses.
+-- A problem of one output channel goes to that channel's next summary; one
+-- without a channel goes to the next summary of any channel.
+CREATE TABLE IF NOT EXISTS problems (
+    id INTEGER PRIMARY KEY,
+    occurred_at TEXT NOT NULL,
+    destination TEXT,
+    kind TEXT NOT NULL,
+    message TEXT NOT NULL,
+    reported_at TEXT
 );
 
 CREATE TABLE IF NOT EXISTS telegram_test_parts (
@@ -1457,6 +1470,55 @@ def mark_export_deleted(
             WHERE destination = ? AND message_id = ?""",
             ((str(destination), mid) for mid in message_ids),
         )
+
+
+def record_problem(
+    db: sqlite3.Connection,
+    kind: str,
+    message: str,
+    *,
+    occurred_at: datetime,
+    destination: int | None = None,
+) -> None:
+    """Journal a problem for the owner; it is also printed to the log."""
+    print(f"Problem ({kind}): {message}", file=sys.stderr)
+    db.execute(
+        """INSERT INTO problems (occurred_at, destination, kind, message)
+        VALUES (?, ?, ?, ?)""",
+        (
+            occurred_at.astimezone(UTC).isoformat(),
+            None if destination is None else str(destination),
+            kind,
+            message,
+        ),
+    )
+
+
+def claim_problems(
+    db: sqlite3.Connection, destination: int, *, reported_at: datetime
+) -> list[tuple[str, int, str]]:
+    """Unreported problems for a channel's summary, grouped by kind.
+
+    Returns ``(kind, count, latest message)`` and marks them reported.
+    """
+    key = str(destination)
+    rows = db.execute(
+        """SELECT kind, count(*), (
+               SELECT message FROM problems q
+               WHERE q.kind = p.kind AND q.reported_at IS NULL
+                 AND (q.destination IS NULL OR q.destination = ?)
+               ORDER BY q.id DESC LIMIT 1)
+        FROM problems p
+        WHERE reported_at IS NULL AND (destination IS NULL OR destination = ?)
+        GROUP BY kind ORDER BY min(id)""",
+        (key, key),
+    ).fetchall()
+    db.execute(
+        """UPDATE problems SET reported_at = ?
+        WHERE reported_at IS NULL AND (destination IS NULL OR destination = ?)""",
+        (reported_at.astimezone(UTC).isoformat(), key),
+    )
+    return [(kind, count, message) for kind, count, message in rows]
 
 
 def save_read_mark(

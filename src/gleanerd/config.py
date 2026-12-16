@@ -192,6 +192,7 @@ class Config:
     telegram_debug: bool = False
     export_summary: bool = True
     delete_on_read: bool = False
+    report_problems: bool = False
     # Stories composed and Telegram parts sent per export run.
     export_batch: int = 100
     link_title_length: int = 120
@@ -258,6 +259,9 @@ def load_config(path: Path) -> Config:
         raise ConfigError(
             "export.telegram.batch_size must be an integer from 1 to 1000."
         )
+    report_problems = telegram.get("report_problems", False)
+    if not isinstance(report_problems, bool):
+        raise ConfigError("export.telegram.report_problems must be a boolean.")
     delete_on_read = telegram.get("delete_on_read", False)
     if not isinstance(delete_on_read, bool):
         raise ConfigError("export.telegram.delete_on_read must be a boolean.")
@@ -373,6 +377,7 @@ def load_config(path: Path) -> Config:
         telegram_debug=telegram_debug,
         export_summary=export_summary,
         delete_on_read=delete_on_read,
+        report_problems=report_problems,
         export_batch=export_batch,
         link_title_length=link_title_length,
         telegram_folders=folders,
