@@ -928,3 +928,60 @@ def test_repeat_before_send_is_included_after_preview(tmp_path):
     )
     assert "example.org/first" in sender.sent[0]
     assert "example.org/repeat" in sender.sent[0]
+
+
+def test_a_telegram_wait_is_retried_exactly_then_and_stops_the_run(tmp_path):
+    from gleanerd.export.delivery import (
+        dispatch_pending,
+        stage_edition,
+    )
+    from gleanerd.export.telegram import RetryDelivery
+
+    attempts = []
+
+    class FakeSender:
+        def send(self, destination, html):
+            attempts.append(html)
+            raise RetryDelivery("Telegram asked to wait 30 s.", retry_after=30)
+
+    with closing(open_database(tmp_path / "test.sqlite3")) as db:
+        _seed(db, 2)
+        assert stage_edition(db, "fixture", _parts(2), now=_NOW)
+        db.execute("UPDATE deliveries SET attempts = 6")
+        outcome = dispatch_pending(db, FakeSender(), clock=lambda: _NOW)
+
+        assert (outcome.retried, outcome.wait) == (1, 30)
+        assert attempts == ["Part 1"]
+        rows = db.execute(
+            "SELECT status, retry_at FROM deliveries ORDER BY part_number"
+        ).fetchall()
+        assert [tuple(row) for row in rows] == [
+            (
+                "pending",
+                (_NOW + timedelta(seconds=30)).isoformat(timespec="microseconds"),
+            ),
+            ("pending", None),
+        ]
+
+
+def test_a_failure_without_a_stated_wait_backs_off(tmp_path):
+    from gleanerd.export.delivery import (
+        dispatch_pending,
+        stage_edition,
+    )
+    from gleanerd.export.telegram import RetryDelivery
+
+    class FakeSender:
+        def send(self, destination, html):
+            raise RetryDelivery("Could not connect to Telegram before sending.")
+
+    with closing(open_database(tmp_path / "test.sqlite3")) as db:
+        _seed(db, 1)
+        assert stage_edition(db, "fixture", _parts(1), now=_NOW)
+        db.execute("UPDATE deliveries SET attempts = 2")
+        outcome = dispatch_pending(db, FakeSender(), clock=lambda: _NOW)
+
+        assert (outcome.retried, outcome.wait) == (1, 0)
+        assert db.execute("SELECT retry_at FROM deliveries").fetchone()[0] == (
+            _NOW + timedelta(seconds=240)
+        ).isoformat(timespec="microseconds")

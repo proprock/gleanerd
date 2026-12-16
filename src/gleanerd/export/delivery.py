@@ -39,6 +39,8 @@ class DispatchResult:
     retried: int = 0
     uncertain: int = 0
     rejected: int = 0
+    # Seconds Telegram asked to wait; the run stopped there.
+    wait: int = 0
 
     def __add__(self, other: DispatchResult) -> DispatchResult:
         return DispatchResult(
@@ -46,6 +48,7 @@ class DispatchResult:
             self.retried + other.retried,
             self.uncertain + other.uncertain,
             self.rejected + other.rejected,
+            max(self.wait, other.wait),
         )
 
 
@@ -323,8 +326,13 @@ def dispatch_pending(
     limit: int = 100,
     after_summaries: bool = False,
 ) -> DispatchResult:
-    """Drain ready parts while holding the exclusive export lock."""
-    sent = retried = uncertain = rejected = 0
+    """Drain ready parts while holding the exclusive export lock.
+
+    A Telegram wait limits the whole account, so the run stops there and the
+    part is retried exactly when Telegram allows. Failures without a stated
+    wait back off longer with each attempt.
+    """
+    sent = retried = uncertain = rejected = wait = 0
     for _ in range(limit):
         with write_transaction(db):
             row = _next_delivery(db, clock(), after_summaries=after_summaries)
@@ -362,10 +370,13 @@ def dispatch_pending(
             _finish(db, part, "pending", error=str(error))
             raise ConfigError(str(error)) from None
         except RetryDelivery as error:
-            seconds = min(60 * 2 ** min(part.attempts, 6), 3600)
-            retry_at = clock() + timedelta(seconds=max(seconds, error.retry_after))
+            seconds = error.retry_after or min(60 * 2 ** min(part.attempts, 6), 3600)
+            retry_at = clock() + timedelta(seconds=seconds)
             _finish(db, part, "pending", error=str(error), retry_at=retry_at)
             retried += 1
+            if error.retry_after:
+                wait = error.retry_after
+                break
         except RejectDelivery as error:
             _finish(db, part, "rejected", error=str(error))
             rejected += 1
@@ -383,7 +394,7 @@ def dispatch_pending(
             )
             sent += 1
             rejected += media_error is not None
-    return DispatchResult(sent, retried, uncertain, rejected)
+    return DispatchResult(sent, retried, uncertain, rejected, wait)
 
 
 def _finish(

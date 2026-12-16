@@ -252,6 +252,13 @@ false rejection, 👍 a right one. `--sync-reactions` (or an export) reads them,
 `--decisions --outcome rejected` shows them as `owner_reaction` and
 `owner_meaning`, and `--status` counts them, to tune the rules.
 
+One export run composes at most `batch_size` stories (100 by default) and
+sends at most that many messages; the rest waits for the next run. When
+Telegram asks to wait, the run stops: the limit covers the whole account, so
+the message is retried exactly when Telegram allows and the others keep their
+turn. Failures without a stated wait are retried after a pause that grows with
+each attempt, up to an hour.
+
 While an export composes its parts it reads each story's source message for
 media and code. If Telegram asks to wait during that read, the export stops
 composing, sends the parts already composed and leaves the remaining stories

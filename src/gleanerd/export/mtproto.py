@@ -258,7 +258,7 @@ class MtprotoSender:
             return self._runner.run(wait_for(request, timeout=_TIMEOUT))
         except FloodWaitError as error:
             raise RetryDelivery(
-                "Telegram requested an MTProto wait.", retry_after=error.seconds
+                f"Telegram asked to wait {error.seconds} s.", retry_after=error.seconds
             ) from None
         except RPCError as error:
             if error.code == 401:

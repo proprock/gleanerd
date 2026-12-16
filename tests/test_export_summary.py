@@ -324,3 +324,14 @@ def test_a_read_export_no_longer_counts_as_unread(tmp_path):
     _export(tmp_path, config, reader, bot)
 
     assert bot.sent[1][1].endswith("Unread: 1 of 3 (1 batch)")
+
+
+def test_batch_size_caps_the_parts_sent_per_export(tmp_path):
+    config = _config(tmp_path, "batch_size = 1")
+    _stage(tmp_path, "first", ["one", "two"])
+    reader, bot = Reader(), Bot()
+
+    assert config.export_batch == 1
+    assert _export(tmp_path, config, reader, bot).sent == 1
+    assert _export(tmp_path, config, reader, bot).sent == 1
+    assert reader.sent == ["one", "two"]

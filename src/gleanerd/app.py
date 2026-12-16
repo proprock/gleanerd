@@ -303,7 +303,7 @@ def _pending_parts(
     media = {}
     code_blocks = {}
     for routed_topic, update in selected_story_updates(
-        db, topics=tuple(config.destinations), limit=_PENDING_BATCH
+        db, topics=tuple(config.destinations), limit=config.export_batch
     ):
         version = (update.story_id, update.number)
         try:
@@ -328,7 +328,7 @@ def _pending_parts(
         code_blocks=code_blocks,
         debug=config.telegram_debug,
     )
-    rejected = trash_parts(db, config, now=now or _utc_now(), limit=_PENDING_BATCH)
+    rejected = trash_parts(db, config, now=now or _utc_now(), limit=config.export_batch)
     trash = {"rejected": len(rejected)} if config.trash else {}
     count("digest_preparation", entries=len(entries), parts=len(parts), **trash)
     return [*with_attachments(media, parts), *rejected]
@@ -757,7 +757,10 @@ def _run_export(
         )
         for round_number in range(2):
             ready = ready_to_send(db, clock(), after_summaries=held)
-            if round_number and not ready:
+            handled = result.sent + result.retried + result.uncertain + result.rejected
+            if round_number and (
+                not ready or result.wait or handled >= config.export_batch
+            ):
                 break
             if ready:
                 if sender is None:
@@ -765,7 +768,11 @@ def _run_export(
                         open_mtproto_sender(data_dir, destinations)
                     )
                 result = result + dispatch_pending(
-                    db, sender, clock=clock, after_summaries=held
+                    db,
+                    sender,
+                    clock=clock,
+                    limit=config.export_batch - handled,
+                    after_summaries=held,
                 )
             record_finished_editions(
                 db, config.destinations, now=clock(), summary=config.export_summary
@@ -810,6 +817,7 @@ def _dispatch_line(result: DispatchResult) -> str:
     return (
         f"Telegram parts sent {result.sent}, awaiting retry {result.retried}, "
         f"uncertain {result.uncertain}, rejected {result.rejected}."
+        + (f" Telegram asked to wait {result.wait} s." if result.wait else "")
     )
 
 
