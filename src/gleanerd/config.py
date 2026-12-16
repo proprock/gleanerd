@@ -628,6 +628,8 @@ def _source_route(
         isinstance(marker, str) and marker.strip() for marker in require
     ):
         raise ConfigError(f"{label} requires require as nonempty strings.")
+    if settings.get("rejected", "trash") not in ("trash", "delete"):
+        raise ConfigError(f'{label} requires rejected as "trash" or "delete".')
     topic = settings.get("topic")
     if topic is None:
         return

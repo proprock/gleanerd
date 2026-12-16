@@ -188,3 +188,33 @@ def test_an_owner_reaction_on_a_trash_post_marks_its_rejection(db, capsys):
     print_decisions(db, limit=5, outcome="rejected", publication_id=None, history=False)
     (line,) = capsys.readouterr().out.splitlines()
     assert '"owner_reaction": "👎"' in line and '"owner_meaning": "no"' in line
+
+
+def test_rejections_of_a_delete_source_stay_out_of_trash(db):
+    save_source(db, Source("noisy", "telegram", "5678"))
+    save_publication(db, Publication("noisy", "9", "Buy more", _NOW, None))
+    (noisy,) = pending_publications(db, limit=1)
+    save_criterion_evaluation(
+        db, noisy, "rules", CriterionEvaluation("ignore", ("ad",))
+    )
+    suppress_ignored_publications(db, [noisy])
+    kept = _pending(db, 2, "Buy this too")
+    save_criterion_evaluation(db, kept, "rules", CriterionEvaluation("ignore", ("ad",)))
+    suppress_ignored_publications(db, [kept])
+    config = replace(_CONFIG, sources={"noisy": {"rejected": "delete"}})
+
+    # The older deleted rejection must not use up the batch limit.
+    (part,) = trash_parts(db, config, now=_NOW, limit=1)
+
+    assert part.rejected == ((kept.id, 1),)
+
+
+@pytest.mark.parametrize("value", ["'drop'", "true"])
+def test_unknown_rejected_destination_is_a_config_error(tmp_path, value):
+    path = tmp_path / "config.toml"
+    path.write_text(
+        "[sources.inbox]\nkind = 'telegram'\nchannel = -1001234567890\n"
+        f"rejected = {value}\n"
+    )
+    with pytest.raises(ConfigError, match='rejected as "trash" or "delete"'):
+        load_config(path)

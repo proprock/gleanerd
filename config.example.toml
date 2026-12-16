@@ -18,7 +18,8 @@ folder = "news"
 
 # A source may route itself, overriding its folder: topic (a topic of its
 # folder) receives all its posts without topic choice; require lists markers a
-# post must contain (case-insensitive), else it is rejected.
+# post must contain (case-insensitive), else it is rejected. rejected = "delete"
+# keeps the source's rejected posts out of the trash channel (default "trash").
 [sources.example_telegram]
 kind = "telegram"
 channel = "example_input"

@@ -125,6 +125,9 @@ topic = "technology"
 require = ["Digest of the hour"]
 ```
 
+A source with `rejected = "delete"` keeps its rejected posts out of the trash
+channel; their decisions stay stored. The default is `rejected = "trash"`.
+
 Topics belong to an input folder. A story is routed among the topics of the
 folder of its first post; `[interests]` applies to every folder. A topic is
 known as `<folder>.<topic>` (here `tech.opensource`), so each folder may have
