@@ -389,6 +389,29 @@ def test_default_announcement_stops_at_first_paragraph(tmp_path):
 
 
 @pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        (
+            "ТЕЛЕСКОП 2\n\nТелескоп снял комету.\n\nПодробности.",
+            "Телескоп снял комету.",
+        ),
+        ("ТЕЛЕСКОП 2", "ТЕЛЕСКОП 2"),
+        ("Телескоп снял. Смотрите.\n\nПодробности.", "Телескоп снял. Смотрите."),
+    ],
+)
+def test_title_line_already_shown_as_link_label_is_not_the_announcement(
+    tmp_path, body, expected
+):
+    from gleanerd.digest import build_digest_entries
+
+    with closing(open_database(tmp_path / "db")) as db:
+        _store(db, [("ru", body, "ru", "original")], config=_CONFIG)
+        select_stories(db, _CONFIG, client=None, limit=1)
+        (entry,) = build_digest_entries(db, _CONFIG, client=None)
+    assert entry.description == expected
+
+
+@pytest.mark.parametrize(
     ("mode", "reply", "expected"),
     [
         ("lead", None, "A telescope found a…"),
@@ -397,7 +420,7 @@ def test_default_announcement_stops_at_first_paragraph(tmp_path):
             {"publication_ids": [1], "text": "Observatory discovery."},
             "Observatory discove…",
         ),
-        ("excerpt", {"publication_id": 1, "start": 2, "end": 2}, "Data followed."),
+        ("excerpt", {"publication_id": 1, "start": 3, "end": 3}, "Data followed."),
         (
             "summary",
             {"publication_ids": [2], "text": "Unattributed."},
@@ -432,7 +455,14 @@ def test_announcement_modes_respect_limit_and_fall_back(
     with closing(open_database(tmp_path / "db")) as db:
         _store(
             db,
-            [("en", "A telescope found a planet.\n\nData followed.", "en", "original")],
+            [
+                (
+                    "en",
+                    "A telescope found a planet. It is large.\n\nData followed.",
+                    "en",
+                    "original",
+                )
+            ],
             config=config,
             client=client,
         )

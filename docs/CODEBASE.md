@@ -82,7 +82,8 @@ and owns its own polling and recovery rules.
    three, the publication starts a separate story (`comparison_fallback`).
    Other model errors leave the publication pending.
 6. **Announcement.** Each new version stores an announcement chosen by
-   `processing.announcement_mode`: `lead` (first paragraph, default),
+   `processing.announcement_mode`: `lead` (first paragraph, or the second when the first only repeats the
+   link label, such as a title line; default),
    `summary` (model-written in the original language) or `excerpt` (a
    model-selected sentence range). A disallowed call or unusable reply falls
    back to the lead. `processing.announcement_max_chars` caps the length.

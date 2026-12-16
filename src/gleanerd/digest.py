@@ -159,7 +159,13 @@ def prepare_announcement(
 ) -> str:
     """Prepare an announcement once, before the story update is stored."""
     limit = config.announcement_max_chars
-    lead = _PARAGRAPH_BREAK.split(update.excerpt.strip(), maxsplit=1)[0]
+    paragraphs = _PARAGRAPH_BREAK.split(update.excerpt.strip())
+    lead = paragraphs[0]
+    # A title line is already the link's label; the next paragraph says more.
+    if len(paragraphs) > 1 and " ".join(lead.split()) == headline(
+        update.excerpt, config.link_title_length
+    ):
+        lead = paragraphs[1]
     lead = _limit_announcement(comparison_key(_RAW_URL.sub("", lead)), limit)
     if config.announcement_mode == "lead" or client is None:
         return lead

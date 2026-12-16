@@ -114,7 +114,7 @@ candidate_limit = 5
 # The embedding lead over the next topic that decides without the chat model;
 # otherwise the model picks one of the three closest topics or none.
 # topic_margin = 0.03
-# Choose the first paragraph ("lead"), a model-written "summary", or model-selected original sentences ("excerpt").
+# Choose the first paragraph ("lead"; the second if the first is only the link's title line), a model-written "summary", or model-selected original sentences ("excerpt").
 announcement_mode = "lead"
 # Maximum characters in the announcement, including any truncation ellipsis. Set an integer from 1 to 1200.
 announcement_max_chars = 256
