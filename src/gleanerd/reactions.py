@@ -1,6 +1,6 @@
 """Collect owner reactions on messages with a known article version."""
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from sqlite3 import Connection
@@ -41,6 +41,8 @@ class ReactionSync:
     # One entry per failed channel: its destination, the error and the
     # number of messages that were to be read.
     failures: tuple[tuple[Destination, str, int], ...] = ()
+    # Channels left for the next run after Telegram asked for a long wait.
+    deferred_channels: int = 0
 
 
 def register_reaction_target(
@@ -124,17 +126,31 @@ def has_reaction_targets(db: Connection, destinations: Sequence[Destination]) ->
     )
 
 
+# Telegram's waits are account-wide: a wait this short is waited out, a longer
+# one ends the run and leaves the remaining channels for the next export.
+MAX_REACTION_WAIT = 60
+
+
 def sync_reactions(
     db: Connection,
     destinations: Sequence[Destination],
     reader: ReactionReader,
     *,
     now: datetime,
+    sleep: Callable[[float], None] | None = None,
 ) -> ReactionSync:
+    """Read the owner's reactions channel by channel.
+
+    With ``sleep`` a Telegram wait of up to MAX_REACTION_WAIT seconds is
+    waited out and the same channel is read again; a longer wait, or any wait
+    without ``sleep``, stops the run so the other channels are not asked in
+    vain.
+    """
     checked = changed = 0
     failures: list[tuple[Destination, str, int]] = []
     timestamp = now.astimezone(UTC).isoformat()
-    for destination in dict.fromkeys(destinations):
+    channels = list(dict.fromkeys(destinations))
+    for position, destination in enumerate(channels):
         key = str(destination)
         ids = tuple(
             row[0]
@@ -149,16 +165,41 @@ def sync_reactions(
         )
         if not ids:
             continue
-        try:
-            readings = reader.read_reactions(destination, ids)
-        except (
-            ConfigError,
-            TelegramAuthenticationError,
-            RejectDelivery,
-            RetryDelivery,
-            UncertainDelivery,
-        ) as error:
-            failures.append((destination, describe(error), len(ids)))
+        waited = False
+        while True:
+            try:
+                readings = reader.read_reactions(destination, ids)
+            except RetryDelivery as error:
+                wait = error.retry_after
+                if (
+                    wait
+                    and sleep is not None
+                    and not waited
+                    and wait <= MAX_REACTION_WAIT
+                ):
+                    sleep(wait)
+                    waited = True
+                    continue
+                failures.append((destination, describe(error), len(ids)))
+                if wait:
+                    return ReactionSync(
+                        checked,
+                        changed,
+                        len(failures),
+                        tuple(failures),
+                        deferred_channels=len(channels) - position - 1,
+                    )
+                readings = None
+            except (
+                ConfigError,
+                TelegramAuthenticationError,
+                RejectDelivery,
+                UncertainDelivery,
+            ) as error:
+                failures.append((destination, describe(error), len(ids)))
+                readings = None
+            break
+        if readings is None:
             continue
         checked += sum(mid in readings for mid in ids)
         changed += record_reactions(db, destination, ids, readings, timestamp)

@@ -735,7 +735,9 @@ def collect_telegram_reactions(
     with export_lock(data_dir), closing(open_database(database)) as db:
         if has_reaction_targets(db, destinations):
             with open_mtproto_sender(data_dir, destinations) as reader:
-                result = sync_reactions(db, destinations, reader, now=clock())
+                result = sync_reactions(
+                    db, destinations, reader, now=clock(), sleep=time.sleep
+                )
         if reaction_memory is not None:
             record_reactions(db, reaction_memory)
         return result
@@ -783,13 +785,22 @@ def _run_export(
                         open_mtproto_sender(data_dir, destinations)
                     )
                 if isinstance(sender, ReactionReader):
-                    result = sync_reactions(db, destinations, sender, now=now)
+                    result = sync_reactions(
+                        db, destinations, sender, now=now, sleep=sleep
+                    )
                     count(
                         "telegram_reactions",
                         checked=result.checked,
                         changed=result.changed,
                         failed_channels=result.failed_channels,
                     )
+                    if result.deferred_channels:
+                        print(
+                            "Telegram reactions: Telegram asked for a long wait; "
+                            f"{result.deferred_channels} more output channels "
+                            "are read on the next export.",
+                            file=sys.stderr,
+                        )
                     for destination, reason, pending in result.failures:
                         print(
                             "Telegram reactions were not read in output channel "

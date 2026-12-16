@@ -113,9 +113,19 @@ async def delete_export(
         channel = await client.get_input_entity(destination)
         if followed := active_reaction_targets(db, destination, ids):
             fetched = await client.get_messages(channel, ids=list(followed))
+            if not isinstance(fetched, list):
+                # Deleting now would lose the owner's reactions for good.
+                print(
+                    f"Export '{export_key}' in channel {destination} was not "
+                    f"deleted: Telegram returned {type(fetched).__name__} instead "
+                    f"of its {len(followed)} messages, so the owner's reactions "
+                    "could not be saved. The button stays for another press.",
+                    file=sys.stderr,
+                )
+                return False
             readings = {
                 message.id: reaction
-                for message in (fetched if isinstance(fetched, list) else ())
+                for message in fetched
                 if isinstance(message, Message)
                 for readable, reaction in (own_reaction(message),)
                 if readable

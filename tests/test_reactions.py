@@ -234,3 +234,58 @@ def test_failed_reaction_read_names_the_channel_and_its_reason(tmp_path):
     assert pending == 2
     assert reason.startswith("RetryDelivery: ")
     assert "ChannelPrivateError" in reason
+
+
+def _sent_part(db, destination, name):
+    part = DigestPart(
+        "news.tech", destination, "News", 4, (story(db, name),), (destination, (11, 12))
+    )
+    assert stage_edition(db, name, [part], now=NOW)
+    assert dispatch_pending(db, Sender(), clock=lambda: NOW).sent == 1
+
+
+def test_a_short_telegram_wait_is_waited_out_and_the_channel_read_again(tmp_path):
+    from gleanerd.reactions import sync_reactions
+
+    class Reader:
+        def __init__(self):
+            self.calls = 0
+
+        def read_reactions(self, destination, ids):
+            self.calls += 1
+            if self.calls == 1:
+                raise RetryDelivery("Telegram asked to wait 15 s.", retry_after=15)
+            return {31: "👍"}
+
+    waits = []
+    with closing(open_database(tmp_path / "test.sqlite3")) as db:
+        _sent_part(db, DESTINATION, "first")
+        result = sync_reactions(
+            db, (DESTINATION,), Reader(), now=NOW, sleep=waits.append
+        )
+
+    assert waits == [15]
+    assert (result.changed, result.failed_channels) == (1, 0)
+
+
+def test_a_long_telegram_wait_leaves_the_other_channels_for_later(tmp_path):
+    from gleanerd.reactions import sync_reactions
+
+    other = DESTINATION - 1
+    asked = []
+
+    class Reader:
+        def read_reactions(self, destination, ids):
+            asked.append(destination)
+            raise RetryDelivery("Telegram asked to wait 600 s.", retry_after=600)
+
+    waits = []
+    with closing(open_database(tmp_path / "test.sqlite3")) as db:
+        _sent_part(db, DESTINATION, "first")
+        _sent_part(db, other, "second")
+        result = sync_reactions(
+            db, (DESTINATION, other), Reader(), now=NOW, sleep=waits.append
+        )
+
+    assert (asked, waits) == ([DESTINATION], [])
+    assert (result.failed_channels, result.deferred_channels) == (1, 1)

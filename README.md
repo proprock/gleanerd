@@ -259,7 +259,9 @@ skipped posts and posts kept in an uncertain topic are not rejections.
 The owner's reaction on a trash post answers "rightly rejected?": 👎 marks a
 false rejection, 👍 a right one. `--sync-reactions` (or an export) reads them,
 `--decisions --outcome rejected` shows them as `owner_reaction` and
-`owner_meaning`, and `--status` counts them, to tune the rules.
+`owner_meaning`, and `--status` counts them, to tune the rules. Reactions
+are read channel by channel: a Telegram wait of up to a minute is waited out,
+a longer one leaves the remaining channels for the next export.
 
 One export run composes at most `batch_size` stories (100 by default) and
 sends at most that many messages; the rest waits for the next run. When
@@ -307,7 +309,8 @@ With `delete_on_read = true` (false by default) the action reads
 «🗑 Read & delete» and is drawn red. A press only asks for confirmation:
 «⚠️ Confirm delete» within 30 seconds goes on, «Cancel» or a later
 confirmation restores the buttons. After marking the sources read, the
-confirmed press saves the owner's reactions on the export, then deletes its messages, albums
+confirmed press saves the owner's reactions on the export, then deletes its messages (if
+Telegram does not return them, nothing is deleted and the reactions are kept), albums
 included, and last the summary with the button, so exports can be read and
 cleared in any order. The saved reactions still count as topic examples and in
 the rule review. After a Telegram limit the button stays for another press.
