@@ -173,17 +173,31 @@ overall accuracy is an upper bound.
 | Ignore decision | 17 | 8 | 6 | 4 |
 | **Total** | **81** | **41** | **33** | **13** |
 
-Upper bounds over the whole sample: baseline 113 of 153 (74%), A1 105 of
-153 (69%). Six labels accepted both decisions.
+Six labels accepted both decisions. The strata are not proportional to
+volume, so accuracy is computed per stratum (agreements plus correct
+disagreements) and weighted by the stratum's pool in the pilot: 900
+embedding-decided, 133 chat-decided, 18 uncertain and 85 ignore items.
+
+| Stratum | Pool | Baseline | A1 |
+| --- | --- | --- | --- |
+| Embedding-decided | 900 | 38/60 (63%) | 46/60 (77%) |
+| Chat-decided | 133 | 37/45 (82%) | 22/45 (49%) |
+| Uncertain | 18 | 17/18 | 18/18 |
+| Ignore decision | 85 | 21/30 (70%) | 19/30 (63%) |
+| **Weighted by volume** | 1,136 | **about 67%** | **about 73%** |
+
+At pilot volume A1 beats the current pipeline, because the embedding-only
+path is the weakest: wrong about a third of the time on about 60% of the
+stream. Head to head, the current chat fallback beats A1 (82% against 49%).
 
 - **A1 abstains too often.** No criterion matched 66 of 153 items, and they
   went to the uncertain topic. In the chat-decided stratum this lost 28
   stories that the baseline had placed correctly in most cases. A
   description turned into "mainly about" is a stricter test than choosing
   the closest topic.
-- **The embedding lead is often wrong when the chat model disagrees.** In
-  the embedding stratum, A1 was right in 17 of 31 disagreements and the
-  baseline in 9. Most baseline errors were a general topic, usually the
+- **The embedding lead is the main defect.** In the embedding stratum, A1's
+  chat request was right in 17 of 31 disagreements and the embedding lead
+  in 9. Most baseline errors were a general topic, usually the
   front-line topic, chosen for news the owner placed in a neighboring topic
   such as weapons and armies.
 - **Ignore criteria miss and over-match.** A1 dropped about half of the baseline's
@@ -199,19 +213,25 @@ Upper bounds over the whole sample: baseline 113 of 153 (74%), A1 105 of
 
 ## Recommendation
 
-Do not replace topics with criteria (option A). Adopt option B with the
-measured fixes:
+The main finding is that embedding-only routing is the weakest path:
+whichever variant sends more stories to the chat model wins. Option A as
+tested is not adopted. It is about five times slower per request, abstains
+on 66 of 153 items and dilutes ignore criteria, and the current chat
+fallback beat it head to head. The recommendation is option B, in which
+the chat model decides most stories:
 
-1. Remove `[interests]`; it decided nothing in the pilot.
-2. Apply ignore criteria to a story after comparison (L116), in their own
-   request so that topic criteria do not dilute them.
-3. Show the chat model every topic of the folder, ask for the reason before
+1. Show the chat model every topic of the folder, ask for the reason before
    the topic and keep "none" for the uncertain topic.
-4. Re-measure `topic_margin`: the chat model beat the embedding lead in the
-   disagreements, so fewer embedding-only decisions may pay for the extra
-   requests.
-5. Revise criterion wording separately: fundraising and subscription
-   appeals as promotion, weapons and army news outside routine front
-   reports.
+2. Send most or all non-fixed stories to it: raise `topic_margin` or drop the
+   embedding-only decision, and measure the cost per cycle.
+3. Apply ignore criteria to a story after comparison (L116), in their own
+   request so that topic criteria do not dilute them.
+4. Remove `[interests]`; it decided nothing in the pilot.
+
+Option B is an inference from these results and was not measured. A
+check costs about 60 requests on the embedding stratum. Only items where B
+differs from both earlier decisions need new labels.
+
+Criterion wording is revised separately (L118).
 
 The owner agrees on the option before implementation starts.
