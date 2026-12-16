@@ -118,7 +118,9 @@ treated as data.
 
 Russian and English publications are processed in their original language.
 A digest entry keeps the language of its supporting publication. For the
-first version, an unambiguous upstream Telegram post is linked first; copies
+first version, an unambiguous upstream Telegram post is linked first, named by
+the origin channel title its forward carried (`forward_title`) when that
+channel is not a source; copies
 and forwards remain as attribution. Updates and corrections lead with their
 own source. Links are built from stored sources and labeled with the stored
 channel title, the public username, or a generic Telegram label. Each

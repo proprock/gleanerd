@@ -191,11 +191,14 @@ def publication_from_message(
         return None
 
     original = channel.username or f"c/{channel.id}"
-    forward_reference = None
+    forward_reference = forward_title = None
     if forward and isinstance(forward.from_id, PeerChannel) and forward.channel_post:
         forward_reference = (
             f"https://t.me/c/{forward.from_id.channel_id}/{forward.channel_post}"
         )
+        # Telegram sends the origin channel with the message, even unsubscribed.
+        origin = getattr(getattr(message, "forward", None), "chat", None)
+        forward_title = (getattr(origin, "title", None) or "").strip() or None
 
     return Publication(
         source_id=source_id,
@@ -205,6 +208,7 @@ def publication_from_message(
         published_at=message.date,
         original_url=f"https://t.me/{original}/{message.id}",
         forward_reference=forward_reference,
+        forward_title=forward_title,
         source_updated_at=message.edit_date or message.date,
         album=album,
         has_media=album is not None

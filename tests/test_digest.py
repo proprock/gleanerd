@@ -234,7 +234,13 @@ def test_digest_leads_with_the_telegram_original_even_when_copy_is_ingested_firs
         assert "(copy)" not in part.html
 
 
-def test_digest_keeps_telegram_reference_when_original_is_not_ingested(tmp_path):
+@pytest.mark.parametrize(
+    ("forward_title", "label"),
+    [(None, "Telegram original"), ("Иван Петров", "Иван Петров")],
+)
+def test_digest_keeps_telegram_reference_when_original_is_not_ingested(
+    tmp_path, forward_title, label
+):
     from gleanerd.digest import build_digest_entries
     from gleanerd.export.telegram import render_topic_parts
 
@@ -250,6 +256,7 @@ def test_digest_keeps_telegram_reference_when_original_is_not_ingested(tmp_path)
                 _NOW,
                 original_url="https://t.me/news_channel/9",
                 forward_reference="https://t.me/c/100/3",
+                forward_title=forward_title,
                 published_at=_NOW,
             ),
         )
@@ -274,7 +281,8 @@ def test_digest_keeps_telegram_reference_when_original_is_not_ingested(tmp_path)
         assert part.html.index("https://t.me/c/100/3") < part.html.index(
             "https://t.me/news_channel/9"
         )
-        assert part.html.startswith("Telegram original\n")
+        # The origin is named by the title its forward carried, if any.
+        assert part.html.startswith(f"{label}\n")
         assert ">@news_channel (forward): " in part.html
 
 

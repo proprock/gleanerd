@@ -16,7 +16,7 @@ from gleanerd.publications import Publication
 
 # Bump when the schema changes. During development an older database is
 # recreated rather than migrated (see AGENTS.md).
-SCHEMA_VERSION = 35
+SCHEMA_VERSION = 36
 
 _TABLES = """
 CREATE TABLE IF NOT EXISTS sources (
@@ -50,6 +50,7 @@ CREATE TABLE IF NOT EXISTS publications (
     processing_state TEXT NOT NULL DEFAULT 'pending'
         CHECK (processing_state IN ('pending', 'processed')),
     has_media INTEGER CHECK (has_media IN (0, 1)),
+    forward_title TEXT,
     UNIQUE (source_id, native_id)
 );
 
@@ -809,8 +810,9 @@ def save_publication(db: sqlite3.Connection, publication: Publication) -> bool:
         f"""
         INSERT INTO publications (
             source_id, native_id, original_url, published_at, retrieved_at,
-            text, text_hash, language, forward_reference, source_updated_at, has_media
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            text, text_hash, language, forward_reference, source_updated_at, has_media,
+            forward_title
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT (source_id, native_id) DO UPDATE SET
             original_url = excluded.original_url,
             published_at = excluded.published_at,
@@ -819,6 +821,7 @@ def save_publication(db: sqlite3.Connection, publication: Publication) -> bool:
             text_hash = excluded.text_hash,
             language = excluded.language,
             forward_reference = excluded.forward_reference,
+            forward_title = excluded.forward_title,
             source_updated_at = excluded.source_updated_at,
             has_media = excluded.has_media,
             revision = publications.revision + 1,
@@ -841,6 +844,7 @@ def save_publication(db: sqlite3.Connection, publication: Publication) -> bool:
             publication.forward_reference,
             updated_at,
             publication.has_media,
+            publication.forward_title,
         ),
     ).rowcount
     if not written and updated_at is not None:
@@ -964,6 +968,7 @@ def _publication(row: sqlite3.Row) -> Publication:
         retrieved_at=datetime.fromisoformat(row["retrieved_at"]),
         language=row["language"],
         forward_reference=row["forward_reference"],
+        forward_title=row["forward_title"],
         source_updated_at=_parse_time(row["source_updated_at"]),
         has_media=None if row["has_media"] is None else bool(row["has_media"]),
     )

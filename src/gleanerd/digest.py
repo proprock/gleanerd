@@ -310,11 +310,23 @@ def _telegram_original(
         if item.publication.forward_reference == reference
         and item.publication.published_at is not None
     ]
+    # A forward knows its origin channel's title, even when that channel is
+    # not a source.
+    origin_title = next(
+        (
+            item.publication.forward_title
+            for item, _ in sources
+            if item.publication.forward_reference == reference
+            and item.publication.forward_title
+        ),
+        None,
+    )
     return SourceLink(
         forwarded.id,
         "Telegram original",
         reference,
         "original",
+        origin_title,
         published_at=min(forwarded_at, default=None),
         headline=headline(forwarded.publication.text, config.link_title_length),
     )
