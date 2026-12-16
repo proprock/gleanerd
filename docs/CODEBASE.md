@@ -120,7 +120,10 @@ A digest entry keeps the language of its supporting publication. For the
 first version, an unambiguous upstream Telegram post is linked first; copies
 and forwards remain as attribution. Updates and corrections lead with their
 own source. Links are built from stored sources and labeled with the stored
-channel title, the public username, or a generic Telegram label.
+channel title, the public username, or a generic Telegram label. Each
+source has a stored hashtag (`sources.tag`, see `gleanerd.hashtags`) shown
+after its name in the message's source line; topics sharing a channel add
+their own hashtag there.
 
 ## Telegram export
 

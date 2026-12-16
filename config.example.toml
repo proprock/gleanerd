@@ -61,7 +61,7 @@ processing = "local"
 
 # A topic is known as <folder>.<topic>. It names its Telegram channel, or
 # the listener creates a channel named by its title. Several topics may share
-# a channel. The description (default: the title) is compared with each post;
+# a channel; their posts then carry the topic's hashtag. The description (default: the title) is compared with each post;
 # keywords raise a topic's score by processing.keyword_weight.
 [telegram.folders.news.topics.technology]
 title = "News.Technology"

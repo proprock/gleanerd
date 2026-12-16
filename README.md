@@ -218,8 +218,14 @@ does not publish news.
 
 A message holds the news of one source. Its first line names that source and
 links to it: `https://t.me/<username>` for a public channel, the site root for
-a web source, plain text for a private channel. Within one export of a topic,
-each source's news is kept together, in the order of its first news.
+a web source, plain text for a private channel. An em space and the source's
+hashtag follow, so the reader can tap it to see that source's news. A new
+source gets its tag from the first two words of its name (a third if short),
+each capitalized: «Код Орлова | Новости IT» becomes `#КодОрлова`. The tag is
+kept when the channel is renamed; `--set-source-tag SOURCE TAG` changes it.
+When several topics share a channel, the topic's hashtag (from its title or
+key) follows after another em space. Within one export of a topic, each
+source's news is kept together, in the order of its first news.
 
 Source links follow each news item, one per line. Each is labeled with the
 first sentence of the post in its original wording; a line break ends the
@@ -330,7 +336,8 @@ All commands take `--config .local/config.toml`.
 | `--listen-telegram` | Run the Telegram listener |
 | `--telegram-page-size N` | With `--listen-telegram`: posts per history request |
 | `--telegram-initial-history N` | With `--listen-telegram`: overrides `initial_history` for one run |
-| `--status` | Source health, pending counts, rejected and uncertain deliveries |
+| `--status` | Source health and hashtags, pending counts, rejected and uncertain deliveries |
+| `--set-source-tag SOURCE TAG` | Rename a source's hashtag (source keys as `--status` lists them) |
 | `--preview-digest` | Show destinations and HTML of the next edition without reserving |
 | `--send-digest` | Publish selected entries now |
 | `--test-send-digest TOPIC` | Reversible test export to a topic's channel |

@@ -76,6 +76,7 @@ from gleanerd.export.telegram import (
     TelegramAuthenticationError,
     UncertainDelivery,
     render_topic_parts,
+    shared_topic_tags,
 )
 from gleanerd.export.test_run import (
     TestRunSender,
@@ -86,6 +87,7 @@ from gleanerd.export.test_run import (
 )
 from gleanerd.export.test_selection import read_story_versions, resolve_story_versions
 from gleanerd.export.trash import trash_parts
+from gleanerd.hashtags import normalize_tag
 from gleanerd.listener_requests import (
     ListenerBusyError,
     RequestOutcome,
@@ -135,6 +137,7 @@ from gleanerd.storage import (
     save_publication,
     save_source,
     selected_story_updates,
+    set_source_tag,
     source_health,
     source_retry_at,
     standalone_media_candidate,
@@ -363,6 +366,7 @@ def _pending_parts(
         album_versions=frozenset(media),
         code_blocks=code_blocks,
         debug=config.telegram_debug,
+        topic_tags=shared_topic_tags(config),
     )
     rejected = trash_parts(db, config, now=now or _utc_now(), limit=config.export_batch)
     trash = {"rejected": len(rejected)} if config.trash else {}
@@ -559,6 +563,7 @@ def export_test_digest(
                 album_versions=frozenset(media),
                 code_blocks=code_blocks,
                 debug=config.telegram_debug,
+                topic_tags=shared_topic_tags(config),
             )
         ]
         result = send_test_parts(
@@ -973,7 +978,8 @@ def _print_status() -> None:
             if item.last_successful_fetch
             else "never"
         )
-        line = f"{item.id} ({item.kind}): pending {item.pending}, last successful fetch {last_fetch}"
+        tag = f" #{item.tag}" if item.tag else ""
+        line = f"{item.id} ({item.kind}){tag}: pending {item.pending}, last successful fetch {last_fetch}"
         if item.error:
             line += f", {item.error}"
         if item.retry_at:
@@ -1209,6 +1215,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="Print Telegram destinations and rendered digest parts.",
     )
     mode.add_argument(
+        "--set-source-tag",
+        nargs=2,
+        metavar=("SOURCE", "TAG"),
+        help="Rename the hashtag of a source key listed by --status.",
+    )
+    mode.add_argument(
         "--sync-reactions",
         action="store_true",
         help="Read and save owner reactions without publishing any messages.",
@@ -1341,6 +1353,18 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     try:
         config = apply_topic_channels(load_config(args.config), Path(".local"))
+        if args.set_source_tag is not None:
+            source_id, tag = args.set_source_tag
+            database = Path(".local/gleanerd.sqlite3")
+            if not database.is_file():
+                parser.error(f"No database at {database}; run a cycle first.")
+            try:
+                with closing(open_database(database)) as db:
+                    set_source_tag(db, source_id, normalize_tag(tag))
+            except ValueError as error:
+                parser.error(str(error))
+            print(f"Source '{source_id}' is now tagged #{normalize_tag(tag)}.")
+            return 0
         if args.decisions is not None:
             database = Path(".local/gleanerd.sqlite3")
             if database.is_file():

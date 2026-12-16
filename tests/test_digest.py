@@ -463,14 +463,16 @@ def test_rejects_invalid_announcement_settings(tmp_path, setting):
 
 
 @pytest.mark.parametrize(
-    ("title", "url", "label"),
+    ("title", "url", "label", "tag"),
     [
-        ("Новости <Linux>", "https://t.me/c/123/1", "Новости <Linux>"),
-        (None, "https://t.me/example_linux/1", "@example_linux"),
-        (None, "https://t.me/c/123/1", "Telegram"),
+        ("Новости <Linux>", "https://t.me/c/123/1", "Новости <Linux>", "НовостиLinux"),
+        (None, "https://t.me/example_linux/1", "@example_linux", "Telegram123"),
+        (None, "https://t.me/c/123/1", "Telegram", "Telegram123"),
     ],
 )
-def test_telegram_links_use_channel_title_or_public_name(tmp_path, title, url, label):
+def test_telegram_links_use_channel_title_or_public_name(
+    tmp_path, title, url, label, tag
+):
     from html import escape
 
     from gleanerd.digest import build_digest_entries
@@ -501,7 +503,8 @@ def test_telegram_links_use_channel_title_or_public_name(tmp_path, title, url, l
         if public
         else escape(label)
     )
-    assert part.html.startswith(header + "\n")
+    # Its hashtag follows: from the title, else from the source key.
+    assert part.html.startswith(f"{header}\u2003#{tag}\n")
     shown = _RUSSIAN.splitlines()[0].strip()
     assert f'<a href="{url}">{escape(shown)}</a>' in part.html
 
@@ -531,17 +534,20 @@ def test_preview_preserves_saved_announcement_when_config_changes(tmp_path):
         )
         select_stories(db, config, client=None, limit=1)
     (first,) = preview_telegram(config, data_dir=tmp_path)
-    assert first.html.startswith("Old channel title\n" + _RUSSIAN[:17].rstrip() + "…")
+    header = "Old channel title\u2003#OldChannelTitle\n"
+    assert first.html.startswith(header + _RUSSIAN[:17].rstrip() + "…")
 
     longer = replace(config, announcement_max_chars=256)
     (second,) = preview_telegram(longer, data_dir=tmp_path)
-    assert second.html.startswith("Old channel title\n" + _RUSSIAN[:17].rstrip() + "…")
+    assert second.html.startswith(header + _RUSSIAN[:17].rstrip() + "…")
 
     with closing(open_database(database)) as db:
         save_source(db, Source("news", "telegram", "123", title="New channel title"))
     (third,) = preview_telegram(longer, data_dir=tmp_path)
     assert "New channel title" in third.html
     assert "Old channel title" not in third.html
+    # A renamed channel keeps its saved hashtag.
+    assert "New channel title\u2003#OldChannelTitle\n" in third.html
 
 
 def test_announcement_is_saved_with_original_excerpt(tmp_path):
