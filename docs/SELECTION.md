@@ -180,11 +180,11 @@ embedding-decided, 133 chat-decided, 18 uncertain and 85 ignore items.
 
 | Stratum | Pool | Baseline | A1 |
 | --- | --- | --- | --- |
-| Embedding-decided | 900 | 38/60 (63%) | 46/60 (77%) |
+| Embedding-decided | 900 | 37/60 (62%) | 45/60 (75%) |
 | Chat-decided | 133 | 37/45 (82%) | 22/45 (49%) |
 | Uncertain | 18 | 17/18 | 18/18 |
 | Ignore decision | 85 | 21/30 (70%) | 19/30 (63%) |
-| **Weighted by volume** | 1,136 | **about 67%** | **about 73%** |
+| **Weighted by volume** | 1,136 | **about 65%** | **about 72%** |
 
 At pilot volume A1 beats the current pipeline, because the embedding-only
 path is the weakest: wrong about a third of the time on about 60% of the
@@ -211,27 +211,52 @@ stream. Head to head, the current chat fallback beats A1 (82% against 49%).
   directly. Humor in the politics folder needs a trial replay before a topic
   is added.
 
+## Option B check
+
+The current topic request, with every folder topic and the reason before the
+topic, ran on the 60 embedding-decided items: 5.4 s per request on average,
+13 s at most, no errors. It never answered "none". It changed seven
+answers on which the embedding lead and A1 had agreed; the owner labeled
+them. The earlier decision was right in four of them, B in one, and both
+were acceptable in two. Two items whose answer is ignore are left out
+because B decides ignore separately.
+
+| Embedding-decided items (58) | Right |
+| --- | --- |
+| Embedding lead (current) | 37 (64%) |
+| B: chat request with every topic | 39 (67%) |
+| A1: criteria request | 45 (78%) |
+
+Most of B's 19 errors force a neighboring topic where the owner chose the
+uncertain topic or a daily-life topic. The owner called several labels in
+this set close or equivalent, so differences of two or three items are
+within labeling noise.
+
+With the chat-decided stratum unchanged, B would reach about 68% weighted
+by volume, against about 65% now and about 72% for A1. Sending every story
+to the chat model costs about 125 extra requests a day in the pilot, about
+11 minutes of inference, for about three points.
+
 ## Recommendation
 
-The main finding is that embedding-only routing is the weakest path:
-whichever variant sends more stories to the chat model wins. Option A as
-tested is not adopted. It is about five times slower per request, abstains
-on 66 of 153 items and dilutes ignore criteria, and the current chat
-fallback beat it head to head. The recommendation is option B, in which
-the chat model decides most stories:
+No selection mechanism clearly wins at the pilot's labeling precision.
+Option A is about seven points better by volume but five times slower per
+request, abstains on 66 of 153 items, dilutes ignore criteria and loses to
+the current chat fallback head to head. Option B gains about three points
+for 125 extra requests a day and never chooses the uncertain topic. Neither
+justifies replacing topic routing now.
 
-1. Show the chat model every topic of the folder, ask for the reason before
-   the topic and keep "none" for the uncertain topic.
-2. Send most or all non-fixed stories to it: raise `topic_margin` or drop the
-   embedding-only decision, and measure the cost per cycle.
-3. Apply ignore criteria to a story after comparison (L116), in their own
+Adopt the changes the comparison supports regardless of the option:
+
+1. Apply ignore criteria to a story after comparison (L116), in their own
    request so that topic criteria do not dilute them.
-4. Remove `[interests]`; it decided nothing in the pilot.
+2. Remove `[interests]`; it decided nothing in the pilot.
+3. Revise criterion wording (L118).
+4. Ask for the reason before the topic in the existing chat request.
 
-Option B is an inference from these results and was not measured. A
-check costs about 60 requests on the embedding stratum. Only items where B
-differs from both earlier decisions need new labels.
-
-Criterion wording is revised separately (L118).
+A further trial may combine A's semantic check with B's closed choice: every
+topic of the folder plus an explicit "uncertain" answer. It should run on
+labels collected through the L117 questionnaire, after hard items are left
+out.
 
 The owner agrees on the option before implementation starts.
