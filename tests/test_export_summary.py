@@ -173,7 +173,9 @@ def test_next_summary_counts_only_since_the_previous_export(tmp_path):
     )
 
     assert "Input: 1" in bot.sent[0][1]
-    assert "Input: 0" in bot.sent[1][1]
+    # Nothing came in since the first export, so the line is left out.
+    assert "Input:" not in bot.sent[1][1]
+    assert "Duplicates:" not in bot.sent[0][1]
     assert bot.sent[1][1].endswith("Unread: 2 of 2 (2 batches)")
     assert reader.marked == [DESTINATION, DESTINATION]
 

@@ -89,12 +89,16 @@ def summary_html(
           AND julianday(finished_at) <= julianday(?)""",
         window,
     ).fetchone()
-    lines = [
-        "<b>Export summary</b>",
-        f"Input: {counts.get('input', 0)}",
-        f"Duplicates: {counts.get('duplicate', 0)}",
-        f"Rejected: {counts.get('rejected', 0)}",
-        f"Exported: {exported}",
+    # A zero count says nothing; only lines with content are printed.
+    lines = ["<b>Export summary</b>"] + [
+        f"{label}: {value}"
+        for label, value in (
+            ("Input", counts.get("input", 0)),
+            ("Duplicates", counts.get("duplicate", 0)),
+            ("Rejected", counts.get("rejected", 0)),
+            ("Exported", exported),
+        )
+        if value
     ]
     if processed:
         lines.append(

@@ -220,8 +220,8 @@ A message holds the news of one source. Its first line names that source and
 links to it: `https://t.me/<username>` for a public channel, the site root for
 a web source, plain text for a private channel. An em space and the source's
 hashtag follow, so the reader can tap it to see that source's news. A new
-source gets its tag from the first two words of its name (a third if short),
-each capitalized: «Код Орлова | Новости IT» becomes `#КодОрлова`. The tag is
+source gets its tag from the first three words of its name, each
+capitalized: «Код Орлова | Новости IT» becomes `#КодОрловаНовости`. The tag is
 kept when the channel is renamed; `--set-source-tag SOURCE TAG` changes it.
 When several topics share a channel, the topic's hashtag (from its title or
 key) follows after another em space. Within one export of a topic, each
@@ -273,7 +273,8 @@ summary of any channel.
 `summary` (true by default) makes the bot post a short summary below each
 nonempty export in every channel: publications decided, duplicates and
 rejections in the channel's topics since the previous export to that channel
-(a test export counts every topic), news exported to it, grouping time for
+(a test export counts every topic) and news exported to it, each line only
+when nonzero; grouping time for
 publications processed in the same window (all topics: total, average and
 longest, model calls included) and, after a blank line, how much of the channel
 is unread: `Unread: 6 of 450 (2 batches)` counts the news messages of exports
