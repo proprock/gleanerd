@@ -4,12 +4,14 @@ The press under one export's summary marks each source of the news in that
 export read up to its newest original, as opening that original from its link
 would. Telegram marks a channel read up to one message and never back, so
 pressing an older export after a newer one changes nothing. With
-``delete_on_read`` the press then removes the export's messages, its summary
-and the button, after saving the owner's reactions on them.
+``delete_on_read`` the press asks for confirmation, then removes the export's
+messages, its summary and the buttons, after saving the owner's reactions.
 """
 
 import asyncio
 import sys
+import time
+from collections.abc import Callable
 from datetime import UTC, datetime
 from sqlite3 import Connection
 
@@ -19,8 +21,16 @@ from telethon.tl.custom import Message
 from telethon.tl.functions.channels import ReadHistoryRequest
 from telethon.tl.types import PeerChannel
 
-from gleanerd.export.bot import READ_CALLBACK, BotSender
+from gleanerd.export.bot import (
+    CANCEL_CALLBACK,
+    CONFIRM_PREFIX,
+    READ_CALLBACK,
+    BotSender,
+    ButtonPress,
+    summary_keyboard,
+)
 from gleanerd.export.mtproto import own_reaction
+from gleanerd.export.summary import message_link
 from gleanerd.export.telegram import (
     RejectDelivery,
     RetryDelivery,
@@ -31,6 +41,7 @@ from gleanerd.reactions import active_reaction_targets, record_reactions
 from gleanerd.storage import (
     export_message_ids,
     mark_export_deleted,
+    mark_export_read,
     read_mark_targets,
     save_read_mark,
     summary_export,
@@ -42,6 +53,8 @@ _BOT_ERRORS = (
     UncertainDelivery,
     TelegramAuthenticationError,
 )
+# How long a «Confirm delete» stays valid, in seconds.
+CONFIRM_SECONDS = 30
 # Telegram deletes at most this many channel messages per request.
 _DELETE_CHUNK = 100
 
@@ -115,8 +128,15 @@ async def serve_read_button(
     owner_id: int,
     *,
     delete: bool = False,
+    clock: Callable[[], float] = time.time,
 ) -> None:
-    """Answer the summary button until cancelled; only the reader may press it."""
+    """Answer the summary buttons until cancelled; only the reader may press them.
+
+    Without ``delete`` a press marks the export read. With it the press asks
+    for confirmation first: «Confirm delete» within the confirmation window
+    marks the export read and deletes it, «Cancel» or a late confirmation
+    restores the buttons.
+    """
     offset: int | None = None
     while True:
         try:
@@ -127,38 +147,80 @@ async def serve_read_button(
             continue
         for press in presses:
             offset = press.update_id + 1
-            if not press.callback_id or press.data != READ_CALLBACK:
-                continue
-            if press.user_id != owner_id:
-                await _quietly(bot.answer, press.callback_id, "Only the owner can.")
-                continue
-            export_key = (
-                summary_export(db, press.chat_id, press.message_id)
-                if press.chat_id is not None and press.message_id is not None
-                else None
-            )
-            if export_key is None or press.chat_id is None or press.message_id is None:
-                await _quietly(bot.answer, press.callback_id, "Unknown export.")
-                continue
-            marked, left = await mark_sources_read(
-                client, db, press.chat_id, export_key
-            )
-            note = f"Sources marked read: {marked}."
-            if left:
-                note += f" {left} left: press again later."
-            elif delete:
-                deleted = await delete_export(
-                    client, db, press.chat_id, export_key, press.message_id
-                )
-                note += (
-                    " Export deleted."
-                    if deleted
-                    else " Not deleted: press again later."
-                )
-            await _quietly(bot.answer, press.callback_id, note)
-            if not delete:
-                label = f"✅ Read {datetime.now().astimezone():%H:%M}"
-                await _quietly(bot.relabel, press.chat_id, press.message_id, label)
+            if press.callback_id and _is_summary_button(press.data):
+                await _answer_press(client, db, bot, owner_id, press, delete, clock)
+
+
+def _is_summary_button(data: str) -> bool:
+    return data in (READ_CALLBACK, CANCEL_CALLBACK) or data.startswith(CONFIRM_PREFIX)
+
+
+async def _answer_press(
+    client: TelegramClient,
+    db: Connection,
+    bot: BotSender,
+    owner_id: int,
+    press: ButtonPress,
+    delete: bool,
+    clock: Callable[[], float],
+) -> None:
+    if press.user_id != owner_id:
+        await _quietly(bot.answer, press.callback_id, "Only the owner can.")
+        return
+    chat, message = press.chat_id, press.message_id
+    found = (
+        summary_export(db, chat, message)
+        if chat is not None and message is not None
+        else None
+    )
+    if found is None or chat is None or message is None:
+        await _quietly(bot.answer, press.callback_id, "Unknown export.")
+        return
+    export_key, first_id = found
+    first_news = message_link(chat, first_id) if first_id else None
+    buttons = summary_keyboard(first_news, delete=delete)
+    if press.data == CANCEL_CALLBACK:
+        await _quietly(bot.set_keyboard, chat, message, buttons)
+        await _quietly(bot.answer, press.callback_id, "Cancelled.")
+        return
+    if delete and press.data == READ_CALLBACK:
+        confirm = summary_keyboard(first_news, confirm_stamp=int(clock()))
+        await _quietly(bot.set_keyboard, chat, message, confirm)
+        await _quietly(bot.answer, press.callback_id, "Confirm to delete this export.")
+        return
+    if press.data.startswith(CONFIRM_PREFIX):
+        stamp = press.data.removeprefix(CONFIRM_PREFIX)
+        if (
+            not delete
+            or not stamp.isdecimal()
+            or clock() - int(stamp) > CONFIRM_SECONDS
+        ):
+            await _quietly(bot.set_keyboard, chat, message, buttons)
+            await _quietly(bot.answer, press.callback_id, "Expired: press again.")
+            return
+    marked, left = await mark_sources_read(client, db, chat, export_key)
+    note = f"Sources marked read: {marked}."
+    if left:
+        note += f" {left} left: press again later."
+        if delete:
+            await _quietly(bot.set_keyboard, chat, message, buttons)
+        await _quietly(bot.answer, press.callback_id, note)
+        return
+    mark_export_read(db, chat, export_key, datetime.now(UTC).isoformat())
+    if not delete:
+        label = f"✅ Read {datetime.now().astimezone():%H:%M}"
+        await _quietly(
+            bot.set_keyboard,
+            chat,
+            message,
+            summary_keyboard(first_news, read_label=label),
+        )
+    elif await delete_export(client, db, chat, export_key, message):
+        note += " Export deleted."
+    else:
+        note += " Not deleted: press again later."
+        await _quietly(bot.set_keyboard, chat, message, buttons)
+    await _quietly(bot.answer, press.callback_id, note)
 
 
 async def _quietly(call, *args) -> None:

@@ -21,20 +21,46 @@ _MAX_POLL_REPLY = 1 << 20
 # A long poll holds the connection open this long before Telegram answers.
 _POLL_SECONDS = 25
 READ_CALLBACK = "read"
+CONFIRM_PREFIX = "confirm:"
+CANCEL_CALLBACK = "cancel"
 
 
-def read_button(text: str | None = None, *, delete: bool = False) -> dict[str, object]:
-    """The summary's button: mark the export's sources read, and maybe delete it.
+def summary_keyboard(
+    first_news: str | None,
+    *,
+    delete: bool = False,
+    read_label: str | None = None,
+    confirm_stamp: int | None = None,
+) -> dict[str, object]:
+    """The buttons under an export summary.
 
-    The deleting button asks Telegram to draw it red.
+    A link to the export's first news, then the action: «Mark read», or with
+    ``delete`` a red «Read & delete». ``confirm_stamp`` shows the confirmation
+    step of a delete instead; ``read_label`` replaces the action after a press.
     """
-    button: dict[str, object] = {
-        "text": text or ("🗑 Read & delete" if delete else "✅ Mark read"),
+    if confirm_stamp is not None:
+        return {
+            "inline_keyboard": [
+                [
+                    {
+                        "text": "⚠️ Confirm delete",
+                        "callback_data": f"{CONFIRM_PREFIX}{confirm_stamp}",
+                        "style": "danger",
+                    },
+                    {"text": "Cancel", "callback_data": CANCEL_CALLBACK},
+                ]
+            ]
+        }
+    action: dict[str, object] = {
+        "text": read_label or ("🗑 Read & delete" if delete else "✅ Mark read"),
         "callback_data": READ_CALLBACK,
     }
-    if delete:
-        button["style"] = "danger"
-    return {"inline_keyboard": [[button]]}
+    if delete and read_label is None:
+        action["style"] = "danger"
+    row: list[dict[str, object]] = []
+    if first_news:
+        row.append({"text": "⬆ First news", "url": first_news})
+    return {"inline_keyboard": [[*row, action]]}
 
 
 @dataclass(frozen=True)
@@ -117,14 +143,12 @@ class BotSender:
             "answerCallbackQuery", {"callback_query_id": callback_id, "text": text}
         )
 
-    def relabel(self, chat_id: int, message_id: int, text: str) -> None:
+    def set_keyboard(
+        self, chat_id: int, message_id: int, keyboard: dict[str, object]
+    ) -> None:
         self._request(
             "editMessageReplyMarkup",
-            {
-                "chat_id": chat_id,
-                "message_id": message_id,
-                "reply_markup": read_button(text),
-            },
+            {"chat_id": chat_id, "message_id": message_id, "reply_markup": keyboard},
         )
 
     def _request(

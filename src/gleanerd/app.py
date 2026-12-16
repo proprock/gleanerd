@@ -750,21 +750,32 @@ def _run_export(
                         db, slot or _manual_edition_key(parts), parts, now=now
                     )
         result = DispatchResult()
-        if ready_to_send(db, clock()):
-            if sender is None:
-                sender = stack.enter_context(
-                    open_mtproto_sender(data_dir, destinations)
-                )
-            result = dispatch_pending(db, sender, clock=clock)
-        record_finished_editions(
-            db, config.destinations, now=clock(), summary=config.export_summary
+        # With a bot to send summaries, a new export to a channel waits for the
+        # previous summary; held parts go in the second round, once it is sent.
+        held = config.export_summary and (
+            bot is not None or bool(os.environ.get("GLEANERD_TELEGRAM_BOT_TOKEN"))
         )
-        if has_open_exports(db):
-            if sender is None:
-                sender = stack.enter_context(
-                    open_mtproto_sender(data_dir, destinations)
+        for round_number in range(2):
+            ready = ready_to_send(db, clock(), after_summaries=held)
+            if round_number and not ready:
+                break
+            if ready:
+                if sender is None:
+                    sender = stack.enter_context(
+                        open_mtproto_sender(data_dir, destinations)
+                    )
+                result = result + dispatch_pending(
+                    db, sender, clock=clock, after_summaries=held
                 )
-            _close_exports(db, config, sender, bot)
+            record_finished_editions(
+                db, config.destinations, now=clock(), summary=config.export_summary
+            )
+            if has_open_exports(db):
+                if sender is None:
+                    sender = stack.enter_context(
+                        open_mtproto_sender(data_dir, destinations)
+                    )
+                _close_exports(db, config, sender, bot)
         return replace(
             result,
             uncertain=result.uncertain + recovered,

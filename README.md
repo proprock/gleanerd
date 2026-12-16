@@ -256,8 +256,11 @@ nonempty export in every channel: publications decided, duplicates and
 rejections in the channel's topics since the previous export to that channel
 (a test export counts every topic), news exported to it, grouping time for
 publications processed in the same window (all topics: total, average and
-longest, model calls included) and, after a blank line, a link to the first
-exported news message. A publication counts once it has a decision, so a
+longest, model calls included) and, after a blank line, how much of the channel
+is unread: `Unread: 6 of 450 (2 batches)` counts the news messages of exports
+not yet marked read, this one included, of all sent to the channel. A new
+export to a channel waits until the previous export's summary is posted, so
+each summary stays below its own news. A publication counts once it has a decision, so a
 received publication still waiting for processing appears in a later summary. It needs
 `GLEANERD_TELEGRAM_BOT_TOKEN` and the bot as a channel admin; without the token
 the summary waits and is retried. Independently of this option, the reader
@@ -265,7 +268,8 @@ session marks each channel with new news as unread, because posts sent through
 the reader's own account do not raise its unread counter. The test export does
 the same, and `--undo-test-digest` also removes its summary.
 
-The bot summary carries a «✅ Mark read» button. The listener answers it (it
+Below the summary are two buttons: «⬆ First news» opens the export's first
+news message, and «✅ Mark read». The listener answers it (it
 holds the reader session, so it must be running): the reader's press marks
 each Telegram source of the news in that export read up to its newest original
 there, rejected posts in the trash channel included, then the button shows the
@@ -276,9 +280,11 @@ export after a newer one changes nothing. Only the reader's own account may
 press it; after a Telegram flood limit the remaining sources wait for the next
 press.
 
-With `delete_on_read = true` (false by default) the button reads
-«🗑 Read & delete» and is drawn red. After marking the sources read, the press
-saves the owner's reactions on the export, then deletes its messages, albums
+With `delete_on_read = true` (false by default) the action reads
+«🗑 Read & delete» and is drawn red. A press only asks for confirmation:
+«⚠️ Confirm delete» within 30 seconds goes on, «Cancel» or a later
+confirmation restores the buttons. After marking the sources read, the
+confirmed press saves the owner's reactions on the export, then deletes its messages, albums
 included, and last the summary with the button, so exports can be read and
 cleared in any order. The saved reactions still count as topic examples and in
 the rule review. After a Telegram limit the button stays for another press.

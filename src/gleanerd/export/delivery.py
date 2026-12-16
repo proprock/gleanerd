@@ -40,6 +40,14 @@ class DispatchResult:
     uncertain: int = 0
     rejected: int = 0
 
+    def __add__(self, other: DispatchResult) -> DispatchResult:
+        return DispatchResult(
+            self.sent + other.sent,
+            self.retried + other.retried,
+            self.uncertain + other.uncertain,
+            self.rejected + other.rejected,
+        )
+
 
 @contextmanager
 def export_lock(data_dir: Path) -> Generator[None]:
@@ -231,7 +239,14 @@ def delivery_status(db: Connection) -> tuple[dict[str, int], list[Delivery]]:
     return counts, issues
 
 
-def _next_delivery(db: Connection, now: datetime) -> Row | None:
+def _next_delivery(
+    db: Connection, now: datetime, *, after_summaries: bool = False
+) -> Row | None:
+    """The next part to send, in order per channel.
+
+    With ``after_summaries`` a new export to a channel also waits until the
+    previous export's summary is in place, so a summary stays below its news.
+    """
     return db.execute(
         """
         SELECT part.rowid, part.* FROM deliveries AS part
@@ -242,14 +257,29 @@ def _next_delivery(db: Connection, now: datetime) -> Row | None:
               WHERE earlier.destination = part.destination AND earlier.rowid < part.rowid
                 AND earlier.edition_key IS NOT NULL AND earlier.status IN ('pending', 'sending')
           )
+          AND NOT (? AND EXISTS (
+              SELECT 1 FROM deliveries AS earlier
+              WHERE earlier.destination = part.destination AND earlier.rowid < part.rowid
+                AND earlier.edition_key IS NOT NULL
+                AND earlier.edition_key != part.edition_key
+                AND earlier.status = 'sent'
+                AND NOT EXISTS (
+                    SELECT 1 FROM channel_exports AS closed
+                    WHERE closed.destination = earlier.destination
+                      AND closed.export_key = earlier.edition_key
+                      AND closed.summary_status != 'pending'
+                )
+          ))
         ORDER BY part.rowid LIMIT 1
         """,
-        (_timestamp(now),),
+        (_timestamp(now), after_summaries),
     ).fetchone()
 
 
-def ready_to_send(db: Connection, now: datetime) -> bool:
-    return _next_delivery(db, now) is not None
+def ready_to_send(
+    db: Connection, now: datetime, *, after_summaries: bool = False
+) -> bool:
+    return _next_delivery(db, now, after_summaries=after_summaries) is not None
 
 
 def check_album_copyable(
@@ -286,13 +316,18 @@ def send_captioned_part(
 
 
 def dispatch_pending(
-    db: Connection, sender: Sender, *, clock: Callable[[], datetime], limit: int = 100
+    db: Connection,
+    sender: Sender,
+    *,
+    clock: Callable[[], datetime],
+    limit: int = 100,
+    after_summaries: bool = False,
 ) -> DispatchResult:
     """Drain ready parts while holding the exclusive export lock."""
     sent = retried = uncertain = rejected = 0
     for _ in range(limit):
         with write_transaction(db):
-            row = _next_delivery(db, clock())
+            row = _next_delivery(db, clock(), after_summaries=after_summaries)
             if row is None:
                 break
             db.execute(

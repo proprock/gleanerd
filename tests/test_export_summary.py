@@ -124,7 +124,12 @@ def test_export_posts_one_summary_below_news_and_marks_channel_unread(tmp_path):
     assert "Duplicates: 1" in html
     assert "Rejected: 1" in html
     assert "Exported: 2" in html
-    assert 'href="https://t.me/c/1234567890/101"' in html
+    assert html.endswith("\n\nUnread: 2 of 2 (1 batch)")
+    with closing(open_database(tmp_path / "gleanerd.sqlite3")) as db:
+        assert (
+            db.execute("SELECT first_message_id FROM channel_exports").fetchone()[0]
+            == 101
+        )
     assert reader.marked == [DESTINATION]
 
     _export(tmp_path, config, reader, bot)
@@ -152,7 +157,7 @@ def test_topics_sharing_a_channel_get_one_summary(tmp_path):
     assert destination == DESTINATION
     assert "Input: 2" in html
     assert "Exported: 2" in html
-    assert html.count("First news") == 1
+    assert html.count("Unread:") == 1
     assert reader.marked == [DESTINATION]
 
 
@@ -169,7 +174,7 @@ def test_next_summary_counts_only_since_the_previous_export(tmp_path):
 
     assert "Input: 1" in bot.sent[0][1]
     assert "Input: 0" in bot.sent[1][1]
-    assert 'href="https://t.me/c/1234567890/102"' in bot.sent[1][1]
+    assert bot.sent[1][1].endswith("Unread: 2 of 2 (2 batches)")
     assert reader.marked == [DESTINATION, DESTINATION]
 
 
@@ -268,7 +273,7 @@ def test_test_export_summary_is_undone_with_its_news(tmp_path, monkeypatch):
         assert db.execute("SELECT count(*) FROM channel_exports").fetchone()[0] == 0
 
 
-def test_summary_reports_processing_time_and_sets_the_link_apart(tmp_path):
+def test_summary_reports_processing_time_and_sets_the_unread_line_apart(tmp_path):
     config = _config(tmp_path)
     _stage(tmp_path, "first", ["one", "two"])
     with closing(open_database(tmp_path / "gleanerd.sqlite3")) as db:
@@ -280,4 +285,42 @@ def test_summary_reports_processing_time_and_sets_the_link_apart(tmp_path):
     _export(tmp_path, config, reader, bot)
     ((_, html),) = bot.sent
     assert "Processing: 2 publications in 1 min 5 s, 32.5 s each, longest 40 s" in html
-    assert '\n\n<a href="https://t.me/c/1234567890/101">' in html
+    assert "longest 40 s\n\nUnread: 2 of 2 (1 batch)" in html
+
+
+def test_a_late_summary_stays_above_the_next_exports_news(tmp_path):
+    config = _config(tmp_path)
+    order = []
+
+    class OrderedReader(Reader):
+        def send(self, destination, html):
+            order.append(html)
+            return super().send(destination, html)
+
+    class OrderedBot(Bot):
+        def send(self, destination, html):
+            message_id = super().send(destination, html)
+            order.append(f"summary {message_id}")
+            return message_id
+
+    reader, bot = OrderedReader(), OrderedBot([RetryDelivery("fixture")])
+    _stage(tmp_path, "first", ["one"])
+    _export(tmp_path, config, reader, bot)
+    _stage(tmp_path, "second", ["two"])
+    _export(tmp_path, config, reader, bot)
+
+    assert order == ["one", "summary 901", "two", "summary 902"]
+
+
+def test_a_read_export_no_longer_counts_as_unread(tmp_path):
+    config = _config(tmp_path)
+    reader, bot = Reader(), Bot()
+    _stage(tmp_path, "first", ["one", "two"])
+    _export(tmp_path, config, reader, bot)
+    with closing(open_database(tmp_path / "gleanerd.sqlite3")) as db:
+        db.execute("UPDATE channel_exports SET read_at = 'now'")
+        db.commit()
+    _stage(tmp_path, "second", ["three"])
+    _export(tmp_path, config, reader, bot)
+
+    assert bot.sent[1][1].endswith("Unread: 1 of 3 (1 batch)")

@@ -17,7 +17,7 @@ from telethon.tl.types import (
     ReactionEmoji,
 )
 
-from gleanerd.export.bot import BotSender, ButtonPress, read_button
+from gleanerd.export.bot import BotSender, ButtonPress, summary_keyboard
 from gleanerd.publications import Publication
 from gleanerd.reactions import register_reaction_target
 from gleanerd.sources.telegram_read import mark_sources_read, serve_read_button
@@ -45,7 +45,7 @@ def db(tmp_path):
         yield db
 
 
-_CHANNEL = -100
+_CHANNEL = -100777
 
 
 def _export(db, key, summary_id, channel=_CHANNEL):
@@ -56,9 +56,9 @@ def _export(db, key, summary_id, channel=_CHANNEL):
     )
     db.execute(
         """INSERT INTO channel_exports (destination, export_key, finished_at,
-            summary_status, summary_message_id, unread_at)
-        VALUES (?, ?, ?, 'sent', ?, ?)""",
-        (str(channel), key, _NOW.isoformat(), summary_id, _NOW.isoformat()),
+            summary_status, summary_message_id, first_message_id, unread_at)
+        VALUES (?, ?, ?, 'sent', ?, ?, ?)""",
+        (str(channel), key, _NOW.isoformat(), summary_id, 1, _NOW.isoformat()),
     )
 
 
@@ -197,7 +197,7 @@ class _Bot(BotSender):
         super().__init__(_TOKEN)
         self.presses = presses
         self.answers = []
-        self.labels = []
+        self.keyboards = []
 
     def button_presses(self, offset):
         if not self.presses:
@@ -207,17 +207,48 @@ class _Bot(BotSender):
     def answer(self, callback_id, text):
         self.answers.append((callback_id, text))
 
-    def relabel(self, chat_id, message_id, text):
-        self.labels.append((chat_id, message_id, text))
+    def set_keyboard(self, chat_id, message_id, keyboard):
+        self.keyboards.append((chat_id, message_id, keyboard))
 
 
-def _serve(db, reader, presses, *, delete):
-    bot = _Bot([ButtonPress(n, f"q{n}", 42, "read", _CHANNEL, m) for n, m in presses])
+_CLOCK = 1_000_000
+
+
+def _serve(db, reader, presses, *, delete, clock=_CLOCK):
+    """Press ``(data, summary)`` buttons; a bare summary is a confirmed delete."""
+    steps = []
+    for item in presses:
+        if isinstance(item, int):
+            steps += (
+                [("read", item), (f"confirm:{_CLOCK}", item)]
+                if delete
+                else [("read", item)]
+            )
+        else:
+            steps.append(item)
+    bot = _Bot(
+        [
+            ButtonPress(n, f"q{n}", 42, data, _CHANNEL, m)
+            for n, (data, m) in enumerate(steps, 1)
+        ]
+    )
     with pytest.raises(asyncio.CancelledError):
         asyncio.run(
-            serve_read_button(cast(TelegramClient, reader), db, bot, 42, delete=delete)
+            serve_read_button(
+                cast(TelegramClient, reader),
+                db,
+                bot,
+                42,
+                delete=delete,
+                clock=lambda: clock,
+            )
         )
     return bot
+
+
+def _results(bot):
+    """Answers other than the confirmation prompts."""
+    return [text for _, text in bot.answers if text != "Confirm to delete this export."]
 
 
 def test_only_the_owners_press_marks_its_export_read(db):
@@ -242,8 +273,12 @@ def test_only_the_owners_press_marks_its_export_read(db):
         ("owner", "Sources marked read: 1."),
         ("lost", "Unknown export."),
     ]
-    ((chat, message, label),) = bot.labels
-    assert (chat, message) == (_CHANNEL, 5) and label.startswith("✅ Read ")
+    ((chat, message, keyboard),) = bot.keyboards
+    (row,) = keyboard["inline_keyboard"]
+    assert (chat, message) == (_CHANNEL, 5)
+    assert row[0] == {"text": "⬆ First news", "url": "https://t.me/c/777/1"}
+    assert row[1]["text"].startswith("✅ Read ") and "style" not in row[1]
+    assert db.execute("SELECT read_at FROM channel_exports").fetchone()[0]
 
 
 def _three_exports(db):
@@ -268,22 +303,21 @@ def test_each_press_deletes_only_its_own_export(db, order):
     exports = _three_exports(db)
     reader = _Reader()
 
-    bot = _serve(db, reader, [(n, m) for n, m in enumerate(order, 1)], delete=True)
+    bot = _serve(db, reader, list(order), delete=True)
 
     assert reader.deleted == [
         step
         for summary in order
         for step in ((_CHANNEL, exports[summary]), (_CHANNEL, (summary,)))
     ]
-    assert all(text.endswith(" Export deleted.") for _, text in bot.answers)
-    assert len(bot.answers) == 3
+    assert len(_results(bot)) == 3
+    assert all(text.endswith(" Export deleted.") for text in _results(bot))
     # Telegram keeps the newest mark per source, whatever the press order.
     marks = {}
     for channel, mark in reader.read:
         assert mark > marks.get(channel, 0)
         marks[channel] = mark
     assert marks == {1001: 30, 1002: 8}
-    assert bot.labels == []
     assert all(summary_export(db, _CHANNEL, summary) is None for summary in exports)
 
 
@@ -291,18 +325,18 @@ def test_pressing_an_older_export_marks_only_its_own_originals(db):
     _three_exports(db)
     reader = _Reader()
 
-    _serve(db, reader, [(1, 11)], delete=True)
+    _serve(db, reader, [11], delete=True)
 
     assert sorted(reader.read) == [(1001, 10), (1002, 4)]
-    assert summary_export(db, _CHANNEL, 21) == "e2"
-    assert summary_export(db, _CHANNEL, 31) == "e3"
+    assert summary_export(db, _CHANNEL, 21) == ("e2", 1)
+    assert summary_export(db, _CHANNEL, 31) == ("e3", 1)
 
 
 def test_the_owners_reactions_are_saved_before_the_export_is_deleted(db):
     _three_exports(db)
     reader = _Reader(reactions={12: "👍", 2: "👎"})
 
-    _serve(db, reader, [(1, 21)], delete=True)
+    _serve(db, reader, [21], delete=True)
 
     rows = db.execute(
         """SELECT o.message_id, o.reaction, t.active FROM telegram_reaction_observations o
@@ -321,9 +355,9 @@ def test_a_wait_while_deleting_keeps_the_button_for_another_press(db):
     _three_exports(db)
     reader = _Reader(flood_deletes=1)
 
-    bot = _serve(db, reader, [(1, 21), (2, 21)], delete=True)
+    bot = _serve(db, reader, [21, 21], delete=True)
 
-    assert [text for _, text in bot.answers] == [
+    assert _results(bot) == [
         "Sources marked read: 1. Not deleted: press again later.",
         "Sources marked read: 0. Export deleted.",
     ]
@@ -335,10 +369,44 @@ def test_without_delete_on_read_nothing_is_deleted(db):
     _three_exports(db)
     reader = _Reader()
 
-    _serve(db, reader, [(1, 21)], delete=False)
+    _serve(db, reader, [21], delete=False)
 
     assert reader.deleted == []
-    assert summary_export(db, _CHANNEL, 21) == "e2"
+    assert summary_export(db, _CHANNEL, 21) == ("e2", 1)
+
+
+def test_a_delete_press_only_asks_for_confirmation(db):
+    _three_exports(db)
+    reader = _Reader()
+
+    bot = _serve(db, reader, [("read", 21)], delete=True)
+
+    assert reader.read == [] and reader.deleted == []
+    ((_, message, keyboard),) = bot.keyboards
+    assert message == 21
+    assert keyboard == summary_keyboard(None, confirm_stamp=_CLOCK)
+
+
+def test_cancel_restores_the_buttons_and_keeps_the_export(db):
+    _three_exports(db)
+    reader = _Reader()
+
+    bot = _serve(db, reader, [("read", 21), ("cancel", 21)], delete=True)
+
+    assert reader.read == [] and reader.deleted == []
+    assert bot.keyboards[-1][2] == summary_keyboard("https://t.me/c/777/1", delete=True)
+    assert _results(bot) == ["Cancelled."]
+
+
+def test_a_late_confirmation_deletes_nothing(db):
+    _three_exports(db)
+    reader = _Reader()
+
+    bot = _serve(db, reader, [21], delete=True, clock=_CLOCK + 31)
+
+    assert reader.read == [] and reader.deleted == []
+    assert _results(bot) == ["Expired: press again."]
+    assert summary_export(db, _CHANNEL, 21) == ("e2", 1)
 
 
 def test_bot_requests_carry_the_button_and_parse_presses(monkeypatch):
@@ -364,8 +432,8 @@ def test_bot_requests_carry_the_button_and_parse_presses(monkeypatch):
     monkeypatch.setattr(BotSender, "_request", request)
     bot = BotSender(_TOKEN)
 
-    assert bot.send(-100, "Summary", reply_markup=read_button()) == 3
-    assert calls[0][1]["reply_markup"] == read_button()
+    assert bot.send(-100, "Summary", reply_markup=summary_keyboard(None)) == 3
+    assert calls[0][1]["reply_markup"] == summary_keyboard(None)
     first, second = bot.button_presses(None)
     method, data, max_reply = calls[1]
     assert method == "getUpdates" and data["limit"] == 20
@@ -374,7 +442,7 @@ def test_bot_requests_carry_the_button_and_parse_presses(monkeypatch):
     assert second.update_id == 9 and not second.callback_id
 
 
-def test_a_bot_summary_carries_the_read_button(db, monkeypatch):
+def test_a_bot_summary_carries_the_link_and_read_buttons(db, monkeypatch):
     from gleanerd.export.summary import close_exports
 
     sent = []
@@ -386,24 +454,26 @@ def test_a_bot_summary_carries_the_read_button(db, monkeypatch):
     monkeypatch.setattr(BotSender, "_request", request)
     db.execute(
         """INSERT INTO channel_exports
-        (destination, export_key, finished_at, summary_html, summary_status, unread_at)
-        VALUES ('-100', 'k', '2026-12-15', 'Summary', 'pending', '2026-12-15')"""
+        (destination, export_key, finished_at, summary_html, summary_status,
+         first_message_id, unread_at)
+        VALUES ('-100123', 'k', '2026-12-15', 'Summary', 'pending', 5, '2026-12-15')"""
     )
 
     class Reader:
         def mark_unread(self, destination):
             raise AssertionError("The channel was already marked unread")
 
-    assert close_exports(db, Reader(), BotSender(_TOKEN)) == (7,)
-    assert sent[0]["reply_markup"] == read_button()
-    assert read_button()["inline_keyboard"] == [
+    assert close_exports(db, Reader(), BotSender(_TOKEN), delete=True) == (7,)
+    assert sent[0]["reply_markup"] == {
+        "inline_keyboard": [
+            [
+                {"text": "⬆ First news", "url": "https://t.me/c/123/5"},
+                {"text": "🗑 Read & delete", "callback_data": "read", "style": "danger"},
+            ]
+        ]
+    }
+    assert summary_keyboard(None)["inline_keyboard"] == [
         [{"text": "✅ Mark read", "callback_data": "read"}]
-    ]
-
-
-def test_the_deleting_button_is_red_and_says_so():
-    assert read_button(delete=True)["inline_keyboard"] == [
-        [{"text": "🗑 Read & delete", "callback_data": "read", "style": "danger"}]
     ]
 
 

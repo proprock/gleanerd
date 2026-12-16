@@ -14,7 +14,7 @@ from gleanerd.publications import Publication
 
 # Bump when the schema changes. During development an older database is
 # recreated rather than migrated (see AGENTS.md).
-SCHEMA_VERSION = 32
+SCHEMA_VERSION = 33
 
 _TABLES = """
 CREATE TABLE IF NOT EXISTS sources (
@@ -209,7 +209,11 @@ CREATE TABLE IF NOT EXISTS channel_exports (
     summary_status TEXT NOT NULL
         CHECK (summary_status IN ('disabled', 'pending', 'sent', 'uncertain', 'rejected')),
     summary_message_id INTEGER,
+    -- The export's first news message, for the summary's link button.
+    first_message_id INTEGER,
     unread_at TEXT,
+    -- Set when the reader's button marked this export read.
+    read_at TEXT,
     -- Set when the reader's button removed this export from its channel.
     deleted_at TEXT,
     PRIMARY KEY (destination, export_key)
@@ -1394,14 +1398,28 @@ def read_mark_targets(
 
 def summary_export(
     db: sqlite3.Connection, destination: int, summary_message_id: int
-) -> str | None:
-    """The export whose summary is this message, unless it was deleted."""
+) -> tuple[str, int | None] | None:
+    """The export whose summary is this message, with its first news message.
+
+    None once the export was deleted.
+    """
     row = db.execute(
-        """SELECT export_key FROM channel_exports
+        """SELECT export_key, first_message_id FROM channel_exports
         WHERE destination = ? AND summary_message_id = ? AND deleted_at IS NULL""",
         (str(destination), summary_message_id),
     ).fetchone()
-    return row[0] if row else None
+    return (row[0], row[1]) if row else None
+
+
+def mark_export_read(
+    db: sqlite3.Connection, destination: int, export_key: str, read_at: str
+) -> None:
+    with write_transaction(db):
+        db.execute(
+            """UPDATE channel_exports SET read_at = coalesce(read_at, ?)
+            WHERE destination = ? AND export_key = ?""",
+            (read_at, str(destination), export_key),
+        )
 
 
 def export_message_ids(
