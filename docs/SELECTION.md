@@ -1,6 +1,6 @@
 # Selection design (S10)
 
-Status: draft for the owner's decision. Nothing here is implemented yet.
+Status: accepted on 16 December 2026. Topic routing stays; the option-independent fixes are L116, L118 and S12.
 
 Selection decides whether a story is delivered and to which topic of its
 input folder. Today three mechanisms do this, and they overlap. This document
@@ -259,4 +259,4 @@ topic of the folder plus an explicit "uncertain" answer. It should run on
 labels collected through the L117 questionnaire, after hard items are left
 out.
 
-The owner agrees on the option before implementation starts.
+The owner accepted this recommendation.
