@@ -336,9 +336,14 @@ def _pending_parts(
     updates = []
     media = {}
     code_blocks = {}
-    for routed_topic, update in selected_story_updates(
-        db, topics=tuple(config.destinations), limit=config.export_batch
-    ):
+    # Read the batch first: waiting for Telegram with an open cursor would hold
+    # the database's read lock and fail the listener's writes.
+    selected = list(
+        selected_story_updates(
+            db, topics=tuple(config.destinations), limit=config.export_batch
+        )
+    )
+    for routed_topic, update in selected:
         version = (update.story_id, update.number)
         found = _story_extras(db, config, update, sender, sleep)
         if found is None:

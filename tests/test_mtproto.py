@@ -495,7 +495,7 @@ def test_a_wait_while_composing_is_waited_out_and_composing_goes_on(
     class Sender:
         def original_code(self, peer, mid):
             calls.append(mid)
-            if waiting[0] and len(calls) == 2:
+            if waiting[0] and len(calls) == 1:
                 raise RetryDelivery("Telegram requested a wait.", retry_after=30)
 
         def send(self, destination, html):
@@ -510,13 +510,24 @@ def test_a_wait_while_composing_is_waited_out_and_composing_goes_on(
 
     monkeypatch.setattr("gleanerd.app.open_mtproto_sender", open_sender)
     waits = []
-    result = export_digest(
-        config, data_dir=tmp_path, clock=lambda: now, sleep=waits.append
-    )
+
+    def wait(seconds):
+        # The listener keeps writing while an export waits for Telegram.
+        waits.append(seconds)
+        with closing(
+            sqlite3.connect(tmp_path / "gleanerd.sqlite3", timeout=0.1)
+        ) as other:
+            other.execute(
+                "INSERT INTO problems (occurred_at, kind, message) "
+                "VALUES ('now', 'fixture', 'A listener write.')"
+            )
+            other.commit()
+
+    result = export_digest(config, data_dir=tmp_path, clock=lambda: now, sleep=wait)
     # Composing waited as Telegram asked, read the same story again and went
     # on; both stories of the one source share a message.
     assert waits == [30]
-    assert calls[1] == calls[2]
+    assert calls[0] == calls[1]
     assert result.sent == len(sent) == 1
     assert "Python test 1" in sent[0] and "Python test 2" in sent[0]
 
