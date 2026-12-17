@@ -30,7 +30,8 @@ model endpoint. Scheduled and operator-initiated runs use the same functions.
 | `sources/telegram_read.py` | Read button: marks an export's originals read and may delete the export |
 | `listener_requests.py` | Listener lock and Telegram commands handed to the running listener |
 | `reactions.py` | Reader reactions on delivered posts |
-| `export/channels.py` | Creation of missing topic output channels |
+| `export/channels.py` | Creation of missing topic output channels and the labeling channel |
+| `export/labeling.py` | Labeling questionnaires: answer options, publication and journal |
 | `export/trash.py` | Rejected publications for the trash channel |
 | `metrics.py` | Per-cycle counters and timings |
 | `config.py` | TOML configuration and validation; expands `[rss.lists]` files into RSS sources |

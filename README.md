@@ -220,6 +220,13 @@ In the same folder the listener also creates the labeling channel
 «Разметка» for the owner's questionnaires (L117). It allows one reaction per
 post from 👍 (the shown decision is right), 👎 (it is wrong) and 🤔 (skip a
 hard case); a reply with a number names the right answer instead.
+The assistant prepares a questionnaire from `scripts/label-candidates.py` and
+publishes it with `--label-export FILE`: a JSON list of items with `kind`
+(`question` or `assistant`), `story_id`, `number`, `answer` and `reason`. A
+question's answer is the alternative to the current decision; an assistant
+item's answer is the assistant's own decision. At most 10 questions and 20
+assistant decisions are sent, and a new questionnaire waits until the open
+one is submitted.
 
 News is published as the Telegram reader account through MTProto, using an
 owner-only temporary copy of its session. The account needs permission to post

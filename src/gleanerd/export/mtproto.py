@@ -66,6 +66,19 @@ class MtprotoSender:
             raise UncertainDelivery("Telegram did not confirm the MTProto message ID.")
         return message_id
 
+    def reply(self, destination: Destination, reply_to: int, html: str, /) -> int:
+        """Send a message in reply to an existing message of the channel."""
+        channel = self._destination(destination)
+        message = self._call(
+            self._client.send_message(
+                channel, html, parse_mode="html", link_preview=False, reply_to=reply_to
+            )
+        )
+        message_id = _positive_message_id(message)
+        if message_id is None:
+            raise UncertainDelivery("Telegram did not confirm the MTProto message ID.")
+        return message_id
+
     def read_reactions(
         self, destination: Destination, message_ids: tuple[int, ...], /
     ) -> dict[int, str | None]:

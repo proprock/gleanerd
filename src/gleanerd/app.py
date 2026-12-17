@@ -41,6 +41,7 @@ from gleanerd.export.channels import (
     apply_topic_channels,
     ensure_labeling_channel,
     ensure_topic_channels,
+    labeling_channel,
 )
 from gleanerd.export.delivery import (
     DispatchResult,
@@ -55,6 +56,11 @@ from gleanerd.export.delivery import (
     reject_changed_routes,
     stage_edition,
     with_attachments,
+)
+from gleanerd.export.labeling import (
+    LabelSender,
+    publish_questionnaire,
+    read_questionnaire,
 )
 from gleanerd.export.mtproto import open_mtproto_sender, share_listener_client
 from gleanerd.export.reaction_memory import (
@@ -592,6 +598,41 @@ def export_test_digest(
         return result
 
 
+def export_questionnaire(
+    config: Config,
+    questionnaire: Path,
+    *,
+    data_dir: Path = Path(".local"),
+    sender: LabelSender | None = None,
+) -> int:
+    """Publish the assistant's questionnaire to the labeling channel (L117)."""
+    destination = labeling_channel(data_dir)
+    if destination is None:
+        raise ConfigError(
+            "The labeling channel does not exist yet; start the listener with "
+            "the service bot first."
+        )
+    items = read_questionnaire(questionnaire)
+    with (
+        export_lock(data_dir),
+        closing(open_database(data_dir / "gleanerd.sqlite3")) as db,
+        ExitStack() as stack,
+    ):
+        open_items = db.execute(
+            "SELECT 1 FROM label_questions WHERE outcome IS NULL LIMIT 1"
+        ).fetchone()
+        if open_items is not None:
+            raise ConfigError(
+                "A questionnaire is still open; press «Submit» in the labeling "
+                "channel first."
+            )
+        if sender is None:
+            sender = stack.enter_context(open_mtproto_sender(data_dir, (destination,)))
+        return publish_questionnaire(
+            db, config, sender, destination, items, now=_utc_now()
+        )
+
+
 def _source_urls(entry: DigestEntry) -> list[str]:
     return [link.url for link in entry.source_links if is_source_url(link.url)]
 
@@ -967,6 +1008,11 @@ def run_telegram_command(
             int(bool(delivery.rejected or delivery.uncertain)),
             _dispatch_line(delivery),
         )
+    if command == "label_export":
+        sent = export_questionnaire(
+            config, Path(str(arguments["questionnaire"])), data_dir=data_dir
+        )
+        return RequestOutcome(0, f"Questionnaire items sent: {sent}.")
     if command == "undo_test_digest":
         removed = undo_test_digest(
             data_dir=data_dir,
@@ -1243,6 +1289,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--status", action="store_true", help="Show source health and pending counts."
     )
     mode.add_argument(
+        "--label-export",
+        type=Path,
+        metavar="FILE",
+        help="Publish a labeling questionnaire (JSON) to the labeling channel.",
+    )
+    mode.add_argument(
         "--decisions",
         nargs="?",
         const=20,
@@ -1468,6 +1520,12 @@ def main(argv: Sequence[str] | None = None) -> int:
                     "reaction_memory": memory,
                     "skip_labeled": args.test_skip_labeled,
                 },
+            )
+        if args.label_export is not None:
+            return _telegram_command(
+                config,
+                "label_export",
+                {"questionnaire": str(args.label_export.resolve())},
             )
         if args.undo_test_digest:
             return _telegram_command(
