@@ -22,6 +22,7 @@ under `.local/` and out of version control.
 
 | `scripts/evaluate-repeat-rules.py` | Checks the deterministic repeat rules (literal repeat, forward, same-channel split) on every pair of a database copy and lists pairs that disagree with its stories. | No |
 | `scripts/evaluate-reactions.py` | Counts the owner's reactions on a pilot database copy by topic, selection rule and source (trash posts by rejection reason), each story once by its latest reaction, test posts apart. `--labels FILE` lists reactions that contradict explicit labels. | No |
+| `scripts/evaluate-candidate-ages.py` | Counts how old the stories were that live processing submitted to the model or joined (`candidate_ages`), by role and window (<24h, 1-3d, 3-7d, >7d), by retrieval and by publication time. | No |
 | `scripts/replay-database.py` | Replays a private database copy, or a continuous `--since`/`--until` slice of it, through grouping. | Yes |
 | `scripts/model_cache.py` | `--model-cache PATH` for both replays: answers identical model requests from a local file. | — |
 

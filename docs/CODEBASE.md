@@ -174,6 +174,7 @@ and the Telethon session are managed by their libraries.
 | `publications` | Source + native ID, link, times, text, revision, forward reference, media flag, processing state, skip reason |
 | `telegram_album_members` | Album members by source and group ID |
 | `stories`, `story_sources`, `story_updates` | Stories, contributing publications, and versions with their announcements |
+| `candidate_ages` | Age of each story a first revision was submitted with or joined, from the story's first publication |
 | `story_selections` | Topic, relevance and reason per version |
 | `publication_criteria` | Cached criteria evaluation per revision |
 | `comparison_failures` | Counted comparison failures per revision |

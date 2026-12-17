@@ -53,6 +53,7 @@ from gleanerd.storage import (
     pending_publications,
     queue_snapshot,
     recent_story_roots,
+    record_candidate_age,
     record_comparison_failure,
     record_processing_time,
     save_processing_result,
@@ -200,6 +201,8 @@ def _process_publication(
     comparing = bool(permitted) and client.allows(model_source(config, item).permission)
     highlighted = _observe_criteria(db, config, client, group, shared)
     if comparing:
+        for candidate in permitted:
+            record_candidate_age(db, item, candidate.story.id, "submitted")
         existing_story, contribution = _compare(
             db, config, client, item, now, prior_story, permitted
         )
@@ -226,6 +229,8 @@ def _process_publication(
     record_grouping(
         "assigned", publication_id=item.id, story_id=story.id, contribution=contribution
     )
+    if existing_story is not None and story.id == existing_story.id:
+        record_candidate_age(db, item, story.id, "joined")
     _apply_late_highlight(db, config, highlighted, story.id)
     return story
 
@@ -327,6 +332,7 @@ def _join_exact_story(
         expected_story_update=story.update_number,
     ):
         return None
+    record_candidate_age(db, item, story.id, "joined")
     _apply_late_highlight(db, config, decision, story.id)
     return story
 

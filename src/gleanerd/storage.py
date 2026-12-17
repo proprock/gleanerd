@@ -16,7 +16,7 @@ from gleanerd.publications import Publication
 
 # Bump when the schema changes. During development an older database is
 # recreated rather than migrated (see AGENTS.md).
-SCHEMA_VERSION = 38
+SCHEMA_VERSION = 39
 
 _TABLES = """
 CREATE TABLE IF NOT EXISTS sources (
@@ -75,6 +75,17 @@ CREATE TABLE IF NOT EXISTS story_sources (
 );
 
 CREATE INDEX IF NOT EXISTS story_sources_story ON story_sources (story_id);
+
+-- Age of each story a first revision was compared with or joined, measured
+-- from the story's first publication (L121). No publication text.
+CREATE TABLE IF NOT EXISTS candidate_ages (
+    publication_id INTEGER NOT NULL REFERENCES publications(id),
+    story_id TEXT NOT NULL REFERENCES stories(id),
+    role TEXT NOT NULL CHECK (role IN ('submitted', 'joined')),
+    retrieved_age_seconds INTEGER NOT NULL,
+    published_age_seconds INTEGER,
+    PRIMARY KEY (publication_id, role, story_id)
+);
 
 CREATE TABLE IF NOT EXISTS story_updates (
     story_id TEXT NOT NULL REFERENCES stories(id),
@@ -972,6 +983,43 @@ def _publication(row: sqlite3.Row) -> Publication:
         forward_title=row["forward_title"],
         source_updated_at=_parse_time(row["source_updated_at"]),
         has_media=None if row["has_media"] is None else bool(row["has_media"]),
+    )
+
+
+def record_candidate_age(
+    db: sqlite3.Connection, item: PendingPublication, story_id: str, role: str
+) -> None:
+    """Record how old a story was when a first revision was compared with or joined it.
+
+    Edits are compared with their own story whatever the lookback, so only
+    first revisions count. A story without a first version is not measured.
+    """
+    if item.revision != 1:
+        return
+    first = first_story_update(db, story_id)
+    root = get_publication(db, first.publication_id) if first else None
+    if root is None:
+        return
+    incoming, origin = item.publication, root.publication
+    published = (
+        int((incoming.published_at - origin.published_at).total_seconds())
+        if incoming.published_at and origin.published_at
+        else None
+    )
+    db.execute(
+        """
+        INSERT OR REPLACE INTO candidate_ages (
+            publication_id, story_id, role, retrieved_age_seconds,
+            published_age_seconds
+        ) VALUES (?, ?, ?, ?, ?)
+        """,
+        (
+            item.id,
+            story_id,
+            role,
+            int((incoming.retrieved_at - origin.retrieved_at).total_seconds()),
+            published,
+        ),
     )
 
 

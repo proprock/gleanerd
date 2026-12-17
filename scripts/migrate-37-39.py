@@ -1,12 +1,13 @@
-"""One-off migration of the pilot database from schema 37 to 38 (L120).
+"""One-off migration of the pilot database from schema 37 to 39 (L120, L121).
 
 Schema 38 adds the publications_retrieved index on publications.retrieved_at,
-which the recent-story lookup filters on. Stop the listener and any export
-first. The script refuses a database whose structure differs from schema 37,
-backs it up next to itself, adds the index and checks that the result matches
-a freshly created schema 38 database.
+which the recent-story lookup filters on. Schema 39 adds the empty
+candidate_ages table, filled by live processing from then on. Stop the
+listener and any export first. The script refuses a database whose structure
+differs from schema 37, backs it up next to itself, adds both and checks that
+the result matches a freshly created schema 39 database.
 
-Usage: uv run python scripts/migrate-37-38.py .local/gleanerd.sqlite3
+Usage: uv run python scripts/migrate-37-39.py .local/gleanerd.sqlite3
 """
 
 import sqlite3
@@ -15,11 +16,13 @@ import tempfile
 from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import cast
 
 from gleanerd.storage import SCHEMA_VERSION, open_database
 
-_FROM, _TO = 37, 38
+_FROM, _TO = 37, 39
 _INDEX = "publications_retrieved"
+_TABLE = "candidate_ages"
 
 
 def _structure(db: sqlite3.Connection) -> dict[str, object]:
@@ -57,10 +60,13 @@ def _structure(db: sqlite3.Connection) -> dict[str, object]:
     return result
 
 
-def _without_index(structure: dict[str, object]) -> dict[str, object]:
-    """The parts schema 38 keeps unchanged from schema 37."""
-    kept = {key: value for key, value in structure.items() if key != f"index {_INDEX}"}
-    columns, keys, indexes = kept["table publications"]
+def _without_additions(structure: dict[str, object]) -> dict[str, object]:
+    """The parts schema 39 keeps unchanged from schema 37."""
+    added = {f"index {_INDEX}", f"table {_TABLE}"}
+    kept = {key: value for key, value in structure.items() if key not in added}
+    columns, keys, indexes = cast(
+        tuple[object, object, list], kept["table publications"]
+    )
     kept["table publications"] = (
         columns,
         keys,
@@ -77,13 +83,17 @@ def main(path: Path) -> None:
         closing(open_database(Path(folder) / "fresh.sqlite3")) as fresh,
     ):
         target = _structure(fresh)
+        (create_table,) = fresh.execute(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?",
+            (_TABLE,),
+        ).fetchone()
 
     db = sqlite3.connect(path, autocommit=True, timeout=1)
     with closing(db):
         version = db.execute("PRAGMA user_version").fetchone()[0]
         if version != _FROM:
             sys.exit(f"{path} has schema {version}; expected {_FROM}.")
-        if _structure(db) != _without_index(target):
+        if _structure(db) != _without_additions(target):
             sys.exit(f"{path} does not match schema {_FROM}; nothing changed.")
 
         stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
@@ -94,8 +104,8 @@ def main(path: Path) -> None:
 
         db.execute("BEGIN IMMEDIATE")
         try:
-            sql = target[f"index {_INDEX}"]
-            db.execute(str(sql))
+            db.execute(str(target[f"index {_INDEX}"]))
+            db.execute(create_table)
             db.execute(f"PRAGMA user_version = {_TO}")
             if _structure(db) != target:
                 raise RuntimeError("Migrated structure differs from a fresh database.")
@@ -103,7 +113,7 @@ def main(path: Path) -> None:
         except BaseException:
             db.execute("ROLLBACK")
             raise
-        print(f"Schema {_TO}: index {_INDEX} added.")
+        print(f"Schema {_TO}: index {_INDEX} and table {_TABLE} added.")
 
 
 if __name__ == "__main__":
