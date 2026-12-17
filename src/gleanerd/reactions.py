@@ -104,6 +104,54 @@ def rejection_reactions(db: Connection) -> dict[tuple[int, int], str]:
     }
 
 
+def record_trash_agreements(
+    db: Connection,
+    destination: Destination,
+    ids: Sequence[int],
+    readings: Mapping[int, str | None],
+    timestamp: str,
+) -> None:
+    """Record agreement for trash posts of ``ids`` read without a reaction.
+
+    Call once the export is deleted. A post whose reactions could not be read
+    is left out.
+    """
+    with write_transaction(db):
+        db.executemany(
+            """
+            INSERT INTO trash_agreements (destination, message_id, agreed_at)
+            SELECT destination, message_id, ? FROM telegram_reaction_targets
+            WHERE destination = ? AND message_id = ? AND publication_id IS NOT NULL
+            ON CONFLICT DO NOTHING
+            """,
+            (
+                (timestamp, str(destination), mid)
+                for mid in ids
+                if mid in readings and readings[mid] is None
+            ),
+        )
+
+
+def trash_agreements(db: Connection) -> set[tuple[int, int]]:
+    """Rejected publication revisions the owner deleted without a reaction.
+
+    A revision with a later reaction is left out: the reaction answers it.
+    """
+    rows = db.execute(
+        """
+        SELECT t.publication_id, t.revision
+        FROM trash_agreements a
+        JOIN telegram_reaction_targets t USING (destination, message_id)
+        """
+    )
+    reacted = rejection_reactions(db)
+    return {
+        (publication, revision)
+        for publication, revision in rows
+        if (publication, revision) not in reacted
+    }
+
+
 def retire_test_reaction_targets(
     db: Connection, destination: int, ids: Sequence[int]
 ) -> None:

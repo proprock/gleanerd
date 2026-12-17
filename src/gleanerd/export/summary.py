@@ -40,6 +40,15 @@ def message_link(destination: Destination, message_id: int) -> str:
     return f"https://t.me/c/{channel}/{message_id}"
 
 
+def top_link(destination: Destination) -> str:
+    """A link to the top of a channel.
+
+    Message 1 is the channel-creation service message, which exports never
+    delete, so the link needs no update as exports are deleted.
+    """
+    return message_link(destination, 1)
+
+
 def summary_html(
     db: Connection,
     destination: Destination,
@@ -165,7 +174,6 @@ def record_export(
     *,
     now: datetime,
     exported: int,
-    first_message_id: int,
     summary: bool,
     problems: bool = False,
 ) -> None:
@@ -179,16 +187,14 @@ def record_export(
     )
     db.execute(
         """INSERT OR IGNORE INTO channel_exports
-        (destination, export_key, finished_at, summary_html, summary_status,
-         first_message_id)
-        VALUES (?, ?, ?, ?, ?, ?)""",
+        (destination, export_key, finished_at, summary_html, summary_status)
+        VALUES (?, ?, ?, ?, ?)""",
         (
             str(destination),
             export_key,
             _timestamp(now),
             html,
             "pending" if summary else "disabled",
-            first_message_id,
         ),
     )
 
@@ -208,9 +214,6 @@ def record_finished_editions(
     rows = db.execute(
         """
         SELECT d.edition_key, d.destination,
-               (SELECT min(message_id) FROM deliveries f
-                WHERE f.edition_key = d.edition_key AND f.destination = d.destination
-                  AND f.status = 'sent') AS first_id,
                (SELECT count(*) FROM delivery_updates u JOIN deliveries s
                   ON s.destination = u.destination AND s.delivery_key = u.delivery_key
                 WHERE s.edition_key = d.edition_key AND s.destination = d.destination
@@ -226,7 +229,7 @@ def record_finished_editions(
         ORDER BY min(d.rowid)
         """
     ).fetchall()
-    for edition_key, destination, first_id, exported in rows:
+    for edition_key, destination, exported in rows:
         with write_transaction(db):
             record_export(
                 db,
@@ -239,7 +242,6 @@ def record_finished_editions(
                 ),
                 now=now,
                 exported=exported,
-                first_message_id=first_id,
                 summary=summary,
                 problems=problems,
             )
@@ -256,11 +258,11 @@ def close_exports(
     """
     sent: list[int] = []
     pending = db.execute(
-        """SELECT destination, export_key, summary_html, first_message_id
+        """SELECT destination, export_key, summary_html
         FROM channel_exports
         WHERE summary_status = 'pending' ORDER BY finished_at"""
     ).fetchall()
-    for destination, export_key, html, first_id in pending:
+    for destination, export_key, html in pending:
         if bot is None:
             print(
                 f"{len(pending)} export summaries are waiting: set "
@@ -273,10 +275,7 @@ def close_exports(
                 bot.send(
                     int(destination),
                     html,
-                    reply_markup=summary_keyboard(
-                        message_link(destination, first_id) if first_id else None,
-                        delete=delete,
-                    ),
+                    reply_markup=summary_keyboard(top_link(destination), delete=delete),
                 )
                 if isinstance(bot, BotSender)
                 else bot.send(int(destination), html)

@@ -36,8 +36,13 @@ from gleanerd.digest import (
     describe_digest_entries,
     is_source_url,
 )
-from gleanerd.export.bot import BotSender
-from gleanerd.export.channels import apply_topic_channels, ensure_topic_channels
+from gleanerd.export.bot import BotSender, submit_keyboard
+from gleanerd.export.channels import (
+    apply_topic_channels,
+    ensure_labeling_channel,
+    ensure_topic_channels,
+    labeling_channel,
+)
 from gleanerd.export.delivery import (
     DispatchResult,
     delivery_status,
@@ -51,6 +56,13 @@ from gleanerd.export.delivery import (
     reject_changed_routes,
     stage_edition,
     with_attachments,
+)
+from gleanerd.export.labeling import (
+    LabelSender,
+    SummarySender,
+    publish_questionnaire,
+    read_questionnaire,
+    send_summary,
 )
 from gleanerd.export.mtproto import open_mtproto_sender, share_listener_client
 from gleanerd.export.reaction_memory import (
@@ -112,11 +124,14 @@ from gleanerd.reactions import (
     rejection_reactions,
     retire_test_reaction_targets,
     sync_reactions,
+    trash_agreements,
 )
 from gleanerd.sources.rss import cached_publications, open_feed_cache, refresh_feed
 from gleanerd.sources.telegram import (
+    DialogState,
     TelegramSourceError,
     open_user_client,
+    read_dialogs,
     wait_for_disconnect,
     watch_channel,
 )
@@ -588,6 +603,70 @@ def export_test_digest(
         return result
 
 
+def export_questionnaire(
+    config: Config,
+    questionnaire: Path,
+    *,
+    data_dir: Path = Path(".local"),
+    sender: LabelSender | None = None,
+    bot: SummarySender | None = None,
+) -> int:
+    """Publish the assistant's questionnaire to the labeling channel (L117).
+
+    Returns the number of items sent; the bot's summary with «Submit» ends it.
+    """
+    destination = labeling_channel(data_dir)
+    if destination is None:
+        raise ConfigError(
+            "The labeling channel does not exist yet; start the listener with "
+            "the service bot first."
+        )
+    if bot is None:
+        token = os.environ.get("GLEANERD_TELEGRAM_BOT_TOKEN")
+        if not token:
+            raise ConfigError(
+                "Set GLEANERD_TELEGRAM_BOT_TOKEN: the questionnaire ends with the "
+                "bot's «Submit» button."
+            )
+        bot = BotSender(token)
+    items = read_questionnaire(questionnaire)
+    with (
+        export_lock(data_dir),
+        closing(open_database(data_dir / "gleanerd.sqlite3")) as db,
+        ExitStack() as stack,
+    ):
+        open_batch = db.execute(
+            """SELECT batch, summary_message_id FROM label_batches
+            WHERE deleted_at IS NULL LIMIT 1"""
+        ).fetchone()
+        if open_batch is not None:
+            if open_batch["summary_message_id"] is None:
+                # An interrupted publication: its «Submit» closes it.
+                send_summary(
+                    db,
+                    bot,
+                    destination,
+                    open_batch["batch"],
+                    keyboard=submit_keyboard(),
+                )
+                raise ConfigError(
+                    "The previous questionnaire was interrupted; its «Submit» "
+                    "summary is now in the labeling channel. Press it, then "
+                    "publish again."
+                )
+            raise ConfigError(
+                "A questionnaire is still open; press «Submit» in the labeling "
+                "channel first."
+            )
+        if sender is None:
+            sender = stack.enter_context(open_mtproto_sender(data_dir, (destination,)))
+        batch = publish_questionnaire(
+            db, config, sender, destination, items, now=_utc_now()
+        )
+        send_summary(db, bot, destination, batch, keyboard=submit_keyboard())
+        return len(items)
+
+
 def _source_urls(entry: DigestEntry) -> list[str]:
     return [link.url for link in entry.source_links if is_source_url(link.url)]
 
@@ -646,7 +725,6 @@ def _close_test_export(
             None,
             now=now,
             exported=exported,
-            first_message_id=json.loads(first[0])[0],
             summary=config.export_summary,
         )
     for message_id in _close_exports(db, config, sender, None):
@@ -963,6 +1041,11 @@ def run_telegram_command(
             int(bool(delivery.rejected or delivery.uncertain)),
             _dispatch_line(delivery),
         )
+    if command == "label_export":
+        sent = export_questionnaire(
+            config, Path(str(arguments["questionnaire"])), data_dir=data_dir
+        )
+        return RequestOutcome(0, f"Questionnaire items sent: {sent}.")
     if command == "undo_test_digest":
         removed = undo_test_digest(
             data_dir=data_dir,
@@ -1027,12 +1110,18 @@ def _print_status() -> None:
         with closing(open_database(database)) as db:
             counts, issues = delivery_status(db)
             labels = Counter(rejection_reactions(db).values())
-        if labels:
+            agreed = len(trash_agreements(db))
+        if labels or agreed:
             print(
                 "Trash reactions: "
                 + ", ".join(
-                    f"{REACTION_MEANINGS.get(symbol, symbol)} {labels[symbol]}"
-                    for symbol in sorted(labels)
+                    [
+                        *(
+                            f"{REACTION_MEANINGS.get(symbol, symbol)} {labels[symbol]}"
+                            for symbol in sorted(labels)
+                        ),
+                        *([f"yes (deleted unmarked) {agreed}"] if agreed else []),
+                    ]
                 )
                 + " (no = false rejection)"
             )
@@ -1114,9 +1203,9 @@ async def _listen(
 ) -> None:
     async with open_user_client(data_dir / "telegram.session") as client:
         try:
-            notes = await ensure_topic_channels(
-                client, config, data_dir, bot=_bot_username()
-            )
+            bot = _bot_username()
+            notes = await ensure_topic_channels(client, config, data_dir, bot=bot)
+            notes += await ensure_labeling_channel(client, config, data_dir, bot=bot)
         except (ConfigError, ValueError, RPCError, OSError) as error:
             # Reading news goes on; channels are created on a later start.
             print(
@@ -1129,10 +1218,25 @@ async def _listen(
                 print(note, flush=True)
         config = apply_topic_channels(config, data_dir)
         outputs = config.export_channels.union(config.destinations.values())
+        try:
+            dialogs = await read_dialogs(client)
+        except (RPCError, OSError) as error:
+            # Each channel is then resolved and read on its own.
+            print(
+                "The Telegram dialog list was not read; each source channel is "
+                f"requested on its own. {describe(error)}",
+                file=sys.stderr,
+            )
+            dialogs = {}
         with closing(open_database(data_dir / "gleanerd.sqlite3")) as db:
             if config.telegram_folders:
                 try:
-                    groups = await discover_folder_sources(client, config, db)
+                    groups = await discover_folder_sources(
+                        client,
+                        config,
+                        db,
+                        {key: state.channel for key, state in dialogs.items()},
+                    )
                 except TelegramSourceError as error:
                     save_folder_sources(config, data_dir, {})
                     if not inputs:
@@ -1155,7 +1259,14 @@ async def _listen(
             fail_stale_requests(db)
             with share_listener_client(client, asyncio.get_running_loop()):
                 await _watch(
-                    client, db, config, inputs, outputs, claimed_channels, data_dir
+                    client,
+                    db,
+                    config,
+                    inputs,
+                    outputs,
+                    claimed_channels,
+                    data_dir,
+                    dialogs,
                 )
 
 
@@ -1167,6 +1278,7 @@ async def _watch(
     outputs: AbstractSet[Destination],
     claimed_channels: set[int],
     data_dir: Path,
+    dialogs: Mapping[int, DialogState],
 ) -> None:
     async with asyncio.TaskGroup() as tasks:
         requests = tasks.create_task(_serve_telegram_requests(config, data_dir))
@@ -1194,6 +1306,7 @@ async def _watch(
                     claimed_channels,
                     _RETRY_DELAY,
                     config.telegram_history,
+                    dialogs=dialogs,
                 )
             )
             for source_id, reference in inputs.items()
@@ -1230,6 +1343,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="Read Telegram history COUNT posts at a time (1 to 100).",
     )
     parser.add_argument(
+        "--skip-catch-up",
+        action="store_true",
+        help=(
+            "With --listen-telegram: read no channel history at start, only new "
+            "posts; the next start without it reads what was missed."
+        ),
+    )
+    parser.add_argument(
         "--telegram-initial-history",
         type=int,
         metavar="COUNT",
@@ -1237,6 +1358,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     mode.add_argument(
         "--status", action="store_true", help="Show source health and pending counts."
+    )
+    mode.add_argument(
+        "--label-export",
+        type=Path,
+        metavar="FILE",
+        help="Publish a labeling questionnaire (JSON) to the labeling channel.",
     )
     mode.add_argument(
         "--decisions",
@@ -1373,9 +1500,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.test_digest_source and args.test_digest_limit is not None:
         parser.error("--test-digest-source sets the sample size.")
     history_options = (args.telegram_page_size, args.telegram_initial_history)
-    if not args.listen_telegram and history_options != (None, None):
+    if not args.listen_telegram and (
+        history_options != (None, None) or args.skip_catch_up
+    ):
         parser.error(
-            "--telegram-page-size and --telegram-initial-history require --listen-telegram."
+            "--telegram-page-size, --telegram-initial-history and --skip-catch-up "
+            "require --listen-telegram."
         )
     try:
         if args.telegram_page_size is not None:
@@ -1465,6 +1595,12 @@ def main(argv: Sequence[str] | None = None) -> int:
                     "skip_labeled": args.test_skip_labeled,
                 },
             )
+        if args.label_export is not None:
+            return _telegram_command(
+                config,
+                "label_export",
+                {"questionnaire": str(args.label_export.resolve())},
+            )
         if args.undo_test_digest:
             return _telegram_command(
                 config,
@@ -1480,6 +1616,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 history = replace(history, page_size=args.telegram_page_size)
             if args.telegram_initial_history is not None:
                 history = replace(history, initial=args.telegram_initial_history)
+            if args.skip_catch_up:
+                history = replace(history, catch_up=False)
             config = replace(config, telegram_history=history)
             asyncio.run(listen_telegram(config))
             return 0

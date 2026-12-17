@@ -124,7 +124,7 @@ def test_topics_sharing_a_channel_add_their_hashtag_to_the_source_line():
         destinations={"news.ai": -100, "news.robots": -100, "news.space": -200},
         topics={"news.ai": {"title": "AI models"}, "news.robots": {}},
     )
-    link = SourceLink(1, "blog", "https://blog.example/1", "original", "Блог", tag="Блог")
+    link = SourceLink(1, "blog", "https://blog.example/1", "original", "Blog", tag="Blog")
     entries = [
         replace(_entry(topic, topic, "News."), source_links=(link,))
         for topic in config.destinations
@@ -133,7 +133,7 @@ def test_topics_sharing_a_channel_add_their_hashtag_to_the_source_line():
     tags = shared_topic_tags(config)
     parts = render_topic_parts(entries, config.destinations, topic_tags=tags)
 
-    source = '<a href="https://blog.example/">Блог</a>\u2003#Блог'
+    source = '<a href="https://blog.example/">Blog</a>\u2003#Blog'
     assert [part.html.split("\n")[0] for part in parts] == [
         f"{source}\u2003#AIModels",
         f"{source}\u2003#Robots",
@@ -147,7 +147,7 @@ def test_splits_at_entry_boundaries_and_shortens_single_oversized_entry():
     entries = [
         _entry("first", "science", "A short observation."),
         _entry("second", "science", "🔭" * 100, url="https://news.example.org/long"),
-        _entry("third", "science", "Последняя запись."),
+        _entry("third", "science", "The last entry."),
     ]
 
     parts = render_topic_parts(entries, {"science": -1001234567890}, max_units=45)
@@ -504,17 +504,17 @@ def test_cached_debug_preview_tracks_system_timezone(tmp_path, monkeypatch):
     ("text", "expected"),
     [
         (
-            "\n  ⚡️ OpenAI   выпустили модель\nВторая строка",
-            "⚡️ OpenAI выпустили модель",
+            "\n  ⚡️ OpenAI   released a model\nSecond line",
+            "⚡️ OpenAI released a model",
         ),
         ("   \n\t", None),
         (
-            "Вышел ty 1.0: Astral рекомендует чекер. Авторы uv выпустили релиз.",
-            "Вышел ty 1.0: Astral рекомендует чекер.",
+            "Out now ty 1.0: Astral suggests a tool. The uv team made a release.",
+            "Out now ty 1.0: Astral suggests a tool.",
         ),
         (
-            "Aurora сегодня радует — вышла Lumen Grove 3 с превосходным качеством текста",
-            "Aurora сегодня радует — вышла Lumen Grove 3 с превосходным…",
+            "Aurora brings joy — out is Lumen Grove version 3 with outstanding text output",
+            "Aurora brings joy — out is Lumen Grove version 3 with…",
         ),
     ],
 )

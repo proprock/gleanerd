@@ -216,6 +216,23 @@ discuss). Created channel IDs are kept in `.local/telegram-channels.json`, so
 a renamed title keeps its channel. Stories of a topic wait until its channel
 exists. A removed topic's channel is left alone; delete it by hand.
 
+In the same folder the listener also creates the labeling channel
+«Labeling» for the owner's questionnaires (L117). It allows one reaction per
+post from 👍 (the shown decision is right), 👎 (it is wrong) and 🤔 (skip a
+hard case); a reply with a number names the right answer instead.
+The assistant prepares a questionnaire from `scripts/label-candidates.py` and
+publishes it with `--label-export FILE`: a JSON list of items with `kind`
+(`question` or `assistant`), `story_id`, `number`, `answer` and `reason`. A
+question's answer is the alternative to the current decision; an assistant
+item's answer is the assistant's own decision. At most 10 questions and 20
+assistant decisions are sent, and a new questionnaire waits until the open
+one is submitted. The bot's summary ends it with «📨 Submit»: after a
+confirmation the press reads the owner's reactions and numbered replies,
+stores the labels, deletes the questionnaire with the replies and leaves the
+sources unread. A reply that is not a valid number stops the submit until it
+is edited; after a Telegram limit the button stays and a second press only
+deletes.
+
 News is published as the Telegram reader account through MTProto, using an
 owner-only temporary copy of its session. The account needs permission to post
 in each destination, and to delete posts for test undo. The Telegram bot
@@ -226,7 +243,7 @@ links to it: `https://t.me/<username>` for a public channel, the site root for
 a web source, plain text for a private channel. An em space and the source's
 hashtag follow, so the reader can tap it to see that source's news. A new
 source gets its tag from the first three words of its name, each
-capitalized: «Код Орлова | Новости IT» becomes `#КодОрловаНовости`. The tag is
+capitalized: «The Daily Byte | IT news» becomes `#TheDailyByte`. The tag is
 kept when the channel is renamed; `--set-source-tag SOURCE TAG` changes it.
 When several topics share a channel, the topic's hashtag (from its title or
 key) follows after another em space. Within one export of a topic, each
@@ -259,7 +276,10 @@ sent once per revision with its text, source link and reason: `#ignore` with
 the publication's matched criteria for a story rejected by them, or `#rejected` with the selection reason. Repeats,
 skipped posts and posts kept in an uncertain topic are not rejections.
 The owner's reaction on a trash post answers "rightly rejected?": 👎 marks a
-false rejection, 👍 a right one. `--sync-reactions` (or an export) reads them,
+false rejection, 👍 a right one. A trash post deleted by «🗑 Read & delete»
+or «🗑 all» without a reaction counts as a right one (`yes (deleted
+unmarked)`): the owner reacts only on wrong rejections and deletes after
+reading. A post whose reactions could not be read gets no verdict. `--sync-reactions` (or an export) reads them,
 `--decisions --outcome rejected` shows them as `owner_reaction` and
 `owner_meaning`, and `--status` counts them, to tune the rules. Reactions
 are read channel by channel: a Telegram wait of up to a minute is waited out,
@@ -295,8 +315,9 @@ session marks each channel with new news as unread, because posts sent through
 the reader's own account do not raise its unread counter. The test export does
 the same, and `--undo-test-digest` also removes its summary.
 
-Below the summary are two buttons: «⬆ First news» opens the export's first
-news message, and «✅ Mark read». The listener answers it (it
+Below the summary are two buttons: «⏫ Top» opens the top of the channel (its
+first message, the channel-creation notice that exports never delete), and
+«✅ Mark read». The listener answers it (it
 holds the reader session, so it must be running): the reader's press marks
 each Telegram source of the news in that export read up to its newest original
 there, rejected posts in the trash channel included, then the button shows the
@@ -316,6 +337,14 @@ Telegram does not return them, nothing is deleted and the reactions are kept), a
 included, and last the summary with the button, so exports can be read and
 cleared in any order. The saved reactions still count as topic examples and in
 the rule review. After a Telegram limit the button stays for another press.
+
+Beside it a red «🗑 all» does the same for every export of that channel not
+yet deleted that finished no later than this one, oldest first and this one
+last. Its confirmation, «⚠️ Delete N exports», names their number and also
+expires after 30 seconds. A Telegram limit or error stops it, the summary of
+the pressed export keeps its buttons, and the reply states how many exports
+were read and deleted and how many remain. Other channels and later exports
+are untouched.
 
 Original albums and unprotected, non-expiring photos and documents are reused
 without downloading. The announcement and links become the caption (up to
@@ -345,6 +374,7 @@ All commands take `--config .local/config.toml`.
 | `--listen-telegram` | Run the Telegram listener |
 | `--telegram-page-size N` | With `--listen-telegram`: posts per history request |
 | `--telegram-initial-history N` | With `--listen-telegram`: overrides `initial_history` for one run |
+| `--skip-catch-up` | With `--listen-telegram`: read no channel history at start (for frequent restarts) |
 | `--status` | Source health and hashtags, pending counts, rejected and uncertain deliveries |
 | `--set-source-tag SOURCE TAG` | Rename a source's hashtag (source keys as `--status` lists them) |
 | `--preview-digest` | Show destinations and HTML of the next edition without reserving |
@@ -372,7 +402,11 @@ start. With `initial_history_unread = true` the first import also skips
 posts the reader has already read in Telegram (the channel's read mark at that
 moment); the hours and count limits still apply. Later starts recover newer
 history from the saved cursor, not from the read mark, in pages of
-`history_page_size` posts. Live posts, captions and edits are stored as they arrive. Albums
+`history_page_size` posts. At start the listener reads the dialog list once
+(100 dialogs per request) and takes each joined channel, its newest post and
+its read mark from it, so only channels with posts after their saved position
+read history. With `--skip-catch-up` no channel with a saved position reads
+history at that start; the next start without it reads what was missed. Live posts, captions and edits are stored as they arrive. Albums
 settle for five seconds before processing.
 
 ```toml

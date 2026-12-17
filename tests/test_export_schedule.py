@@ -580,7 +580,7 @@ def test_stream_export_routes_each_article_once_after_retry(tmp_path):
     texts = [
         "Unreal Engine received new tools.",
         "The search engine supports more languages.",
-        "В Unreal Engine добавили редактор.",
+        "Unreal Engine got a new editor.",
         "Unreal Engine targets another console.",
     ]
     with closing(open_database(tmp_path / "gleanerd.sqlite3")) as db:

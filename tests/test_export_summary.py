@@ -125,11 +125,6 @@ def test_export_posts_one_summary_below_news_and_marks_channel_unread(tmp_path):
     assert "Rejected: 1" in html
     assert "Exported: 2" in html
     assert html.endswith("\n\nUnread: 2 of 2 (1 batch)")
-    with closing(open_database(tmp_path / "gleanerd.sqlite3")) as db:
-        assert (
-            db.execute("SELECT first_message_id FROM channel_exports").fetchone()[0]
-            == 101
-        )
     assert reader.marked == [DESTINATION]
 
     _export(tmp_path, config, reader, bot)

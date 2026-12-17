@@ -1,13 +1,13 @@
-"""One-off migration of the pilot database from schema 37 to 39 (L120, L121).
+"""One-off migration of the pilot database from schema 41 to 42.
 
-Schema 38 adds the publications_retrieved index on publications.retrieved_at,
-which the recent-story lookup filters on. Schema 39 adds the empty
-candidate_ages table, filled by live processing from then on. Stop the
-listener and any export first. The script refuses a database whose structure
-differs from schema 37, backs it up next to itself, adds both and checks that
-the result matches a freshly created schema 39 database.
+Schema 42 adds the empty trash_agreements table: a trash post the owner's
+button deletes without a reaction counts as agreement with its rejection
+(L126). Stop the listener and any export first. The script refuses a
+database whose structure differs from schema 41, backs it up next to itself,
+adds the table and checks that the result matches a freshly created schema
+42 database.
 
-Usage: uv run python scripts/migrate-37-39.py .local/gleanerd.sqlite3
+Usage: uv run python scripts/migrate-41-42.py .local/gleanerd.sqlite3
 """
 
 import sqlite3
@@ -16,19 +16,18 @@ import tempfile
 from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import cast
 
 from gleanerd.storage import SCHEMA_VERSION, open_database
 
-_FROM, _TO = 37, 39
-_INDEX = "publications_retrieved"
-_TABLE = "candidate_ages"
+_FROM, _TO = 41, 42
+_TABLE = "trash_agreements"
 
 
 def _structure(db: sqlite3.Connection) -> dict[str, object]:
     """Columns, keys and indexes per table, independent of stored SQL text.
 
-    Column order is ignored: earlier pilot migrations appended columns.
+    Column order and positions are ignored: earlier pilot migrations appended
+    columns.
     """
     result: dict[str, object] = {}
     for kind, name, sql in db.execute(
@@ -60,19 +59,9 @@ def _structure(db: sqlite3.Connection) -> dict[str, object]:
     return result
 
 
-def _without_additions(structure: dict[str, object]) -> dict[str, object]:
-    """The parts schema 39 keeps unchanged from schema 37."""
-    added = {f"index {_INDEX}", f"table {_TABLE}"}
-    kept = {key: value for key, value in structure.items() if key not in added}
-    columns, keys, indexes = cast(
-        tuple[object, object, list], kept["table publications"]
-    )
-    kept["table publications"] = (
-        columns,
-        keys,
-        [index for index in indexes if index[0][0] != _INDEX],
-    )
-    return kept
+def _without_table(structure: dict[str, object]) -> dict[str, object]:
+    """Schema 42 without the table schema 41 lacks."""
+    return {key: value for key, value in structure.items() if key != f"table {_TABLE}"}
 
 
 def main(path: Path) -> None:
@@ -83,17 +72,17 @@ def main(path: Path) -> None:
         closing(open_database(Path(folder) / "fresh.sqlite3")) as fresh,
     ):
         target = _structure(fresh)
-        (create_table,) = fresh.execute(
+        create_table = fresh.execute(
             "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?",
             (_TABLE,),
-        ).fetchone()
+        ).fetchone()[0]
 
     db = sqlite3.connect(path, autocommit=True, timeout=1)
     with closing(db):
         version = db.execute("PRAGMA user_version").fetchone()[0]
         if version != _FROM:
             sys.exit(f"{path} has schema {version}; expected {_FROM}.")
-        if _structure(db) != _without_additions(target):
+        if _structure(db) != _without_table(target):
             sys.exit(f"{path} does not match schema {_FROM}; nothing changed.")
 
         stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
@@ -104,7 +93,6 @@ def main(path: Path) -> None:
 
         db.execute("BEGIN IMMEDIATE")
         try:
-            db.execute(str(target[f"index {_INDEX}"]))
             db.execute(create_table)
             db.execute(f"PRAGMA user_version = {_TO}")
             if _structure(db) != target:
@@ -113,7 +101,7 @@ def main(path: Path) -> None:
         except BaseException:
             db.execute("ROLLBACK")
             raise
-        print(f"Schema {_TO}: index {_INDEX} and table {_TABLE} added.")
+        print(f"Schema {_TO}: table {_TABLE} added.")
 
 
 if __name__ == "__main__":

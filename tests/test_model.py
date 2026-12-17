@@ -50,7 +50,7 @@ def test_model_validates_and_sends_only_bounded_publication_data(tmp_path):
     )
 
     decision = client.compare(
-        ModelSource(1, "Строка " * 3000, "local"),
+        ModelSource(1, "String " * 3000, "local"),
         {"story1": ModelSource(2, "Evidence", "local")},
     )
 
@@ -414,7 +414,7 @@ def test_invalid_range_or_reference_is_rejected(override):
 
 @pytest.mark.parametrize("size", [280, 281])
 def test_range_length_includes_the_separator(size):
-    sentences = ["А" * 138 + ".", "Б" * (size - 141) + "."]
+    sentences = ["A" * 138 + ".", "B" * (size - 141) + "."]
     source = ModelSource(1, " ".join(sentences), "local")
     endpoint = _Endpoint_indexed_excerpts({"publication_id": 1, "start": 1, "end": 2})
     client = ModelClient(_SETTINGS, opener=endpoint)

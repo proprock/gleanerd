@@ -11,36 +11,56 @@ messages, its summary and the buttons, after saving the owner's reactions.
 import asyncio
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable, Sequence
 from datetime import UTC, datetime
 from sqlite3 import Connection
 
 from telethon import TelegramClient, utils
 from telethon.errors import FloodWaitError, RPCError
+from telethon.hints import EntityLike
 from telethon.tl.custom import Message
 from telethon.tl.functions.channels import ReadHistoryRequest
 from telethon.tl.types import PeerChannel
 
+from gleanerd.config import ConfigError
 from gleanerd.diagnostics import describe
 from gleanerd.export.bot import (
     CANCEL_CALLBACK,
+    CONFIRM_ALL_PREFIX,
     CONFIRM_PREFIX,
+    READ_ALL_CALLBACK,
     READ_CALLBACK,
+    SUBMIT_CALLBACK,
+    SUBMIT_CANCEL_CALLBACK,
+    SUBMIT_CONFIRM_PREFIX,
     BotSender,
     ButtonPress,
+    submit_keyboard,
     summary_keyboard,
 )
+from gleanerd.export.labeling import (
+    batch_items,
+    parse_reply,
+    record_answers,
+    summary_batch,
+)
 from gleanerd.export.mtproto import own_reaction
-from gleanerd.export.summary import message_link
+from gleanerd.export.summary import top_link
 from gleanerd.export.telegram import (
     RejectDelivery,
     RetryDelivery,
     TelegramAuthenticationError,
     UncertainDelivery,
 )
-from gleanerd.reactions import active_reaction_targets, record_reactions
+from gleanerd.reactions import (
+    MAX_REACTION_WAIT,
+    active_reaction_targets,
+    record_reactions,
+    record_trash_agreements,
+)
 from gleanerd.storage import (
     export_message_ids,
+    exports_through,
     mark_export_deleted,
     mark_export_read,
     read_mark_targets,
@@ -60,8 +80,36 @@ CONFIRM_SECONDS = 30
 _DELETE_CHUNK = 100
 
 
+Sleep = Callable[[float], Awaitable[None]]
+
+
+async def _patiently[T](what: str, call: Callable[[], Awaitable[T]], sleep: Sleep) -> T:
+    """Run a Telegram call, waiting out each pause of up to MAX_REACTION_WAIT s.
+
+    Telegram's limits are account-wide, so a press that gives up at a short
+    pause would fail again on the next press (L115). A longer pause raises.
+    """
+    while True:
+        try:
+            return await call()
+        except FloodWaitError as error:
+            if error.seconds > MAX_REACTION_WAIT:
+                raise
+            print(
+                f"Telegram asked to wait {error.seconds} s while {what}; waiting.",
+                file=sys.stderr,
+                flush=True,
+            )
+            await sleep(error.seconds)
+
+
 async def mark_sources_read(
-    client: TelegramClient, db: Connection, destination: int, export_key: str
+    client: TelegramClient,
+    db: Connection,
+    destination: int,
+    export_key: str,
+    *,
+    sleep: Sleep = asyncio.sleep,
 ) -> tuple[int, int]:
     """Mark the sources of one export read up to their originals.
 
@@ -73,7 +121,12 @@ async def mark_sources_read(
     for source_id, (channel, message_id) in targets.items():
         try:
             peer = await client.get_input_entity(PeerChannel(channel))
-            await client(ReadHistoryRequest(utils.get_input_channel(peer), message_id))
+            request = ReadHistoryRequest(utils.get_input_channel(peer), message_id)
+            await _patiently(
+                f"marking source '{source_id}' read for export '{export_key}'",
+                lambda request=request: client(request),
+                sleep,
+            )
         except FloodWaitError as error:
             print(
                 f"Telegram asked to wait {error.seconds} s while marking export "
@@ -101,6 +154,8 @@ async def delete_export(
     destination: int,
     export_key: str,
     summary_message_id: int,
+    *,
+    sleep: Sleep = asyncio.sleep,
 ) -> bool:
     """Save the owner's reactions on an export, then delete it and its summary.
 
@@ -109,10 +164,15 @@ async def delete_export(
     """
     ids = export_message_ids(db, destination, export_key)
     now = datetime.now(UTC).isoformat()
+    readings: dict[int, str | None] = {}
     try:
         channel = await client.get_input_entity(destination)
         if followed := active_reaction_targets(db, destination, ids):
-            fetched = await client.get_messages(channel, ids=list(followed))
+            fetched = await _patiently(
+                f"saving reactions of export '{export_key}'",
+                lambda: client.get_messages(channel, ids=list(followed)),
+                sleep,
+            )
             if not isinstance(fetched, list):
                 # Deleting now would lose the owner's reactions for good.
                 print(
@@ -131,11 +191,7 @@ async def delete_export(
                 if readable
             }
             record_reactions(db, destination, followed, readings, now)
-        for start in range(0, len(ids), _DELETE_CHUNK):
-            await client.delete_messages(
-                channel, list(ids[start : start + _DELETE_CHUNK])
-            )
-        await client.delete_messages(channel, [summary_message_id])
+        await _delete_all(client, channel, ids, summary_message_id, sleep)
     except (FloodWaitError, RPCError, ValueError) as error:
         print(
             f"Export '{export_key}' ({len(ids)} messages and summary "
@@ -144,6 +200,8 @@ async def delete_export(
             file=sys.stderr,
         )
         return False
+    # The owner deleted it after reading: unmarked trash posts are agreed.
+    record_trash_agreements(db, destination, ids, readings, now)
     mark_export_deleted(db, destination, export_key, ids, now)
     return True
 
@@ -156,6 +214,7 @@ async def serve_read_button(
     *,
     delete: bool = False,
     clock: Callable[[], float] = time.time,
+    sleep: Sleep = asyncio.sleep,
 ) -> None:
     """Answer the summary buttons until cancelled; only the reader may press them.
 
@@ -178,11 +237,17 @@ async def serve_read_button(
         for press in presses:
             offset = press.update_id + 1
             if press.callback_id and _is_summary_button(press.data):
-                await _answer_press(client, db, bot, owner_id, press, delete, clock)
+                await _answer_press(
+                    client, db, bot, owner_id, press, delete, clock, sleep
+                )
+            elif press.callback_id and _is_submit_button(press.data):
+                await _answer_submit(client, db, bot, owner_id, press, clock, sleep)
 
 
 def _is_summary_button(data: str) -> bool:
-    return data in (READ_CALLBACK, CANCEL_CALLBACK) or data.startswith(CONFIRM_PREFIX)
+    return data in (READ_CALLBACK, READ_ALL_CALLBACK, CANCEL_CALLBACK) or (
+        data.startswith((CONFIRM_PREFIX, CONFIRM_ALL_PREFIX))
+    )
 
 
 async def _answer_press(
@@ -193,6 +258,7 @@ async def _answer_press(
     press: ButtonPress,
     delete: bool,
     clock: Callable[[], float],
+    sleep: Sleep,
 ) -> None:
     if press.user_id != owner_id:
         await _quietly(bot.answer, press.callback_id, "Only the owner can.")
@@ -206,20 +272,28 @@ async def _answer_press(
     if found is None or chat is None or message is None:
         await _quietly(bot.answer, press.callback_id, "Unknown export.")
         return
-    export_key, first_id = found
-    first_news = message_link(chat, first_id) if first_id else None
-    buttons = summary_keyboard(first_news, delete=delete)
+    export_key = found
+    top = top_link(chat)
+    buttons = summary_keyboard(top, delete=delete)
     if press.data == CANCEL_CALLBACK:
         await _quietly(bot.set_keyboard, chat, message, buttons)
         await _quietly(bot.answer, press.callback_id, "Cancelled.")
         return
     if delete and press.data == READ_CALLBACK:
-        confirm = summary_keyboard(first_news, confirm_stamp=int(clock()))
+        confirm = summary_keyboard(top, confirm_stamp=int(clock()))
         await _quietly(bot.set_keyboard, chat, message, confirm)
         await _quietly(bot.answer, press.callback_id, "Confirm to delete this export.")
         return
-    if press.data.startswith(CONFIRM_PREFIX):
-        stamp = press.data.removeprefix(CONFIRM_PREFIX)
+    if delete and press.data == READ_ALL_CALLBACK:
+        count = len(exports_through(db, chat, message))
+        confirm = summary_keyboard(top, confirm_stamp=int(clock()), confirm_count=count)
+        await _quietly(bot.set_keyboard, chat, message, confirm)
+        await _quietly(
+            bot.answer, press.callback_id, f"Confirm to delete {count} exports."
+        )
+        return
+    if press.data.startswith((CONFIRM_PREFIX, CONFIRM_ALL_PREFIX)):
+        stamp = press.data.split(":", 1)[1]
         if (
             not delete
             or not stamp.isdecimal()
@@ -228,7 +302,17 @@ async def _answer_press(
             await _quietly(bot.set_keyboard, chat, message, buttons)
             await _quietly(bot.answer, press.callback_id, "Expired: press again.")
             return
-    marked, left = await mark_sources_read(client, db, chat, export_key)
+    if press.data.startswith(CONFIRM_ALL_PREFIX):
+        note, remain = await _delete_through(client, db, chat, message, sleep)
+        if remain:
+            await _quietly(bot.set_keyboard, chat, message, buttons)
+        await _quietly(bot.answer, press.callback_id, note)
+        return
+    if press.data == READ_ALL_CALLBACK:
+        # «all» without delete_on_read: an old keyboard; nothing to do.
+        await _quietly(bot.answer, press.callback_id, "Unknown export.")
+        return
+    marked, left = await mark_sources_read(client, db, chat, export_key, sleep=sleep)
     note = f"Sources marked read: {marked}."
     if left:
         note += f" {left} left: press again later."
@@ -243,14 +327,203 @@ async def _answer_press(
             bot.set_keyboard,
             chat,
             message,
-            summary_keyboard(first_news, read_label=label),
+            summary_keyboard(top, read_label=label),
         )
-    elif await delete_export(client, db, chat, export_key, message):
+    elif await delete_export(client, db, chat, export_key, message, sleep=sleep):
         note += " Export deleted."
     else:
         note += " Not deleted: press again later."
         await _quietly(bot.set_keyboard, chat, message, buttons)
     await _quietly(bot.answer, press.callback_id, note)
+
+
+async def _delete_through(
+    client: TelegramClient,
+    db: Connection,
+    chat: int,
+    summary_message_id: int,
+    sleep: Sleep,
+) -> tuple[str, int]:
+    """Read and delete every export of a channel up to the pressed one.
+
+    The pressed export goes last, so after a Telegram limit or error its
+    summary and buttons stay for another press that handles the rest.
+    Returns the reply and the number of exports that remain.
+    """
+    exports = exports_through(db, chat, summary_message_id)
+    done = 0
+    for export_key, summary in exports:
+        _, left = await mark_sources_read(client, db, chat, export_key, sleep=sleep)
+        if left:
+            break
+        mark_export_read(db, chat, export_key, datetime.now(UTC).isoformat())
+        if not await delete_export(client, db, chat, export_key, summary, sleep=sleep):
+            break
+        done += 1
+    note = f"Read and deleted {done} of {len(exports)} exports."
+    if remain := len(exports) - done:
+        note += f" {remain} remain: press again later."
+    return note, remain
+
+
+def _is_submit_button(data: str) -> bool:
+    return data in (SUBMIT_CALLBACK, SUBMIT_CANCEL_CALLBACK) or data.startswith(
+        SUBMIT_CONFIRM_PREFIX
+    )
+
+
+async def _answer_submit(
+    client: TelegramClient,
+    db: Connection,
+    bot: BotSender,
+    owner_id: int,
+    press: ButtonPress,
+    clock: Callable[[], float],
+    sleep: Sleep,
+) -> None:
+    """«Submit» asks for confirmation, then stores the answers and deletes."""
+    if press.user_id != owner_id:
+        await _quietly(bot.answer, press.callback_id, "Only the owner can.")
+        return
+    chat, message = press.chat_id, press.message_id
+    batch = (
+        summary_batch(db, chat, message)
+        if chat is not None and message is not None
+        else None
+    )
+    if batch is None or chat is None or message is None:
+        await _quietly(bot.answer, press.callback_id, "Unknown questionnaire.")
+        return
+    if press.data == SUBMIT_CANCEL_CALLBACK:
+        await _quietly(bot.set_keyboard, chat, message, submit_keyboard())
+        await _quietly(bot.answer, press.callback_id, "Cancelled.")
+        return
+    if press.data == SUBMIT_CALLBACK:
+        confirm = submit_keyboard(confirm_stamp=int(clock()))
+        await _quietly(bot.set_keyboard, chat, message, confirm)
+        await _quietly(bot.answer, press.callback_id, "Confirm to submit.")
+        return
+    stamp = press.data.removeprefix(SUBMIT_CONFIRM_PREFIX)
+    if not stamp.isdecimal() or clock() - int(stamp) > CONFIRM_SECONDS:
+        await _quietly(bot.set_keyboard, chat, message, submit_keyboard())
+        await _quietly(bot.answer, press.callback_id, "Expired: press again.")
+        return
+    note = await submit_questionnaire(client, db, chat, batch, message, sleep=sleep)
+    if not note.endswith("deleted."):
+        await _quietly(bot.set_keyboard, chat, message, submit_keyboard())
+    await _quietly(bot.answer, press.callback_id, note)
+
+
+async def submit_questionnaire(
+    client: TelegramClient,
+    db: Connection,
+    destination: int,
+    batch: str,
+    summary_message_id: int,
+    *,
+    sleep: Sleep = asyncio.sleep,
+) -> str:
+    """Store the owner's answers once, then delete the questionnaire.
+
+    Sources are not marked read. The summary goes last, so after a Telegram
+    limit or error the button stays for another press, which only deletes.
+    Returns the note shown to the owner.
+    """
+    items = batch_items(db, batch)
+    known = {
+        summary_message_id,
+        *(item.message_id for item in items if item.message_id),
+        *(news for item in items for news in item.news_ids),
+    }
+    targets = {item.message_id: item for item in items if item.message_id}
+    targets |= {news: item for item in items for news in item.news_ids}
+    try:
+        channel = await client.get_input_entity(destination)
+        fetched = await _patiently(
+            f"reading questionnaire {batch}",
+            lambda: client.get_messages(channel, min_id=min(known) - 1, limit=None),
+            sleep,
+        )
+        if not isinstance(fetched, list):
+            return (
+                "Not submitted: Telegram did not return the questionnaire. "
+                "Press again later."
+            )
+        replies: dict[int, int] = {}
+        reply_ids = []
+        for posted in sorted(
+            (m for m in fetched if isinstance(m, Message)), key=lambda m: m.id
+        ):
+            target = posted.reply_to.reply_to_msg_id if posted.reply_to else None
+            if posted.id in known or target not in targets:
+                continue
+            item = targets[target]
+            reply_ids.append(posted.id)
+            try:
+                replies[item.id] = parse_reply(posted.message or "", item.options)
+            except ConfigError as error:
+                return f"Not submitted: {error} Edit it and press again."
+        submitted = db.execute(
+            "SELECT submitted_at FROM label_batches WHERE batch = ?", (batch,)
+        ).fetchone()[0]
+        note = ""
+        if submitted is None:
+            by_id = {m.id: m for m in fetched if isinstance(m, Message)}
+            reactions: dict[int, str | None] = {}
+            for item in items:
+                # The question first; a question's news post is a fallback,
+                # since the owner reacts on news in the topic channels.
+                readings = [
+                    own_reaction(by_id[message_id])
+                    for message_id in (item.message_id, *item.news_ids[:1])
+                    if message_id is not None and message_id in by_id
+                ]
+                readable = [reaction for ok, reaction in readings if ok]
+                if readable:
+                    reactions[item.id] = next(
+                        (reaction for reaction in readable if reaction), None
+                    )
+            counts = record_answers(db, batch, reactions, replies, datetime.now(UTC))
+            labeled = sum(
+                counts.get(key, 0) for key in ("shown", "alternative", "replied")
+            )
+            note = f"Labels saved: {labeled}. "
+        ids = sorted((known - {summary_message_id}) | set(reply_ids))
+        await _delete_all(client, channel, ids, summary_message_id, sleep)
+    except (FloodWaitError, RPCError, ValueError) as error:
+        print(
+            f"Questionnaire {batch} in channel {destination} was not finished; "
+            f"the button stays for another press. {describe(error)}",
+            file=sys.stderr,
+        )
+        return "Not finished: press again later."
+    db.execute(
+        "UPDATE label_batches SET deleted_at = ? WHERE batch = ?",
+        (datetime.now(UTC).isoformat(), batch),
+    )
+    return note + "Questionnaire deleted."
+
+
+async def _delete_all(
+    client: TelegramClient,
+    channel: EntityLike,
+    ids: Sequence[int],
+    summary_message_id: int,
+    sleep: Sleep,
+) -> None:
+    """Delete messages in chunks, then the summary with its button last."""
+    for start in range(0, len(ids), _DELETE_CHUNK):
+        chunk = list(ids[start : start + _DELETE_CHUNK])
+        await _patiently(
+            f"deleting {len(chunk)} messages",
+            lambda chunk=chunk: client.delete_messages(channel, chunk),
+            sleep,
+        )
+    await _patiently(
+        f"deleting summary {summary_message_id}",
+        lambda: client.delete_messages(channel, [summary_message_id]),
+        sleep,
+    )
 
 
 async def _quietly(call, *args) -> None:

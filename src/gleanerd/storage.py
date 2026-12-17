@@ -16,7 +16,7 @@ from gleanerd.publications import Publication
 
 # Bump when the schema changes. During development an older database is
 # recreated rather than migrated (see AGENTS.md).
-SCHEMA_VERSION = 39
+SCHEMA_VERSION = 42
 
 _TABLES = """
 CREATE TABLE IF NOT EXISTS sources (
@@ -226,8 +226,6 @@ CREATE TABLE IF NOT EXISTS channel_exports (
     summary_status TEXT NOT NULL
         CHECK (summary_status IN ('disabled', 'pending', 'sent', 'uncertain', 'rejected')),
     summary_message_id INTEGER,
-    -- The export's first news message, for the summary's link button.
-    first_message_id INTEGER,
     unread_at TEXT,
     -- Set when the reader's button marked this export read.
     read_at TEXT,
@@ -274,6 +272,54 @@ CREATE TABLE IF NOT EXISTS telegram_reaction_targets (
             AND publication_id IS NOT NULL AND revision IS NOT NULL))
 );
 
+-- Questionnaire items in the labeling channel (L117). A question shows the
+-- current decision and an alternative; an assistant item shows a decision
+-- the owner only confirms or corrects. Answers are topic keys or 'ignore';
+-- options lists them in the order the owner's numbered reply uses.
+-- One questionnaire: its bot summary with «Submit», when the answers were
+-- stored and when its messages were deleted.
+CREATE TABLE IF NOT EXISTS label_batches (
+    batch TEXT PRIMARY KEY NOT NULL,
+    destination INTEGER NOT NULL,
+    summary_message_id INTEGER,
+    submitted_at TEXT,
+    deleted_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS label_questions (
+    id INTEGER PRIMARY KEY,
+    batch TEXT NOT NULL REFERENCES label_batches (batch),
+    kind TEXT NOT NULL CHECK (kind IN ('question', 'assistant')),
+    story_id TEXT NOT NULL,
+    number INTEGER NOT NULL,
+    shown_answer TEXT NOT NULL,
+    shown_reason TEXT NOT NULL,
+    alternative TEXT,
+    alternative_reason TEXT,
+    options TEXT NOT NULL,
+    destination INTEGER,
+    message_id INTEGER,
+    news_message_ids TEXT,
+    outcome TEXT CHECK (
+        outcome IN ('shown', 'alternative', 'skipped', 'returned', 'replied')
+    ),
+    FOREIGN KEY (story_id, number) REFERENCES story_updates (story_id, number),
+    CHECK ((kind = 'question') = (alternative IS NOT NULL))
+);
+
+-- Accepted labels of story versions: the owner's answers and the
+-- assistant's decisions the owner left uncorrected.
+CREATE TABLE IF NOT EXISTS labels (
+    story_id TEXT NOT NULL,
+    number INTEGER NOT NULL,
+    answer TEXT NOT NULL,
+    origin TEXT NOT NULL CHECK (origin IN ('owner', 'assistant_confirmed')),
+    question_id INTEGER NOT NULL REFERENCES label_questions (id),
+    labeled_at TEXT NOT NULL,
+    PRIMARY KEY (story_id, number),
+    FOREIGN KEY (story_id, number) REFERENCES story_updates (story_id, number)
+);
+
 CREATE TABLE IF NOT EXISTS telegram_reaction_observations (
     id INTEGER PRIMARY KEY,
     destination TEXT NOT NULL,
@@ -286,6 +332,16 @@ CREATE TABLE IF NOT EXISTS telegram_reaction_observations (
 
 CREATE INDEX IF NOT EXISTS telegram_reaction_latest
     ON telegram_reaction_observations (destination, message_id, id DESC);
+
+-- A trash post the owner's button deleted without a reaction: the owner
+-- agrees with its rejection. A reaction observed later still wins.
+CREATE TABLE IF NOT EXISTS trash_agreements (
+    destination TEXT NOT NULL,
+    message_id INTEGER NOT NULL,
+    agreed_at TEXT NOT NULL,
+    PRIMARY KEY (destination, message_id),
+    FOREIGN KEY (destination, message_id) REFERENCES telegram_reaction_targets
+);
 """
 
 
@@ -1460,17 +1516,36 @@ def read_mark_targets(
 
 def summary_export(
     db: sqlite3.Connection, destination: int, summary_message_id: int
-) -> tuple[str, int | None] | None:
-    """The export whose summary is this message, with its first news message.
-
-    None once the export was deleted.
-    """
+) -> str | None:
+    """The export whose summary is this message; None once it was deleted."""
     row = db.execute(
-        """SELECT export_key, first_message_id FROM channel_exports
+        """SELECT export_key FROM channel_exports
         WHERE destination = ? AND summary_message_id = ? AND deleted_at IS NULL""",
         (str(destination), summary_message_id),
     ).fetchone()
-    return (row[0], row[1]) if row else None
+    return row[0] if row else None
+
+
+def exports_through(
+    db: sqlite3.Connection, destination: int, summary_message_id: int
+) -> list[tuple[str, int]]:
+    """Undeleted exports of a channel finished no later than this summary's.
+
+    Each export with its summary message, oldest first and this one last.
+    """
+    return [
+        (row[0], row[1])
+        for row in db.execute(
+            """SELECT c.export_key, c.summary_message_id
+            FROM channel_exports c JOIN channel_exports p
+              ON p.destination = c.destination AND p.summary_message_id = :summary
+            WHERE c.destination = :destination AND p.deleted_at IS NULL
+              AND c.deleted_at IS NULL AND c.summary_message_id IS NOT NULL
+              AND c.finished_at <= p.finished_at
+            ORDER BY c.summary_message_id = :summary, c.finished_at, c.rowid""",
+            {"destination": str(destination), "summary": summary_message_id},
+        )
+    ]
 
 
 def mark_export_read(

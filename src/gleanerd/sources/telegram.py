@@ -2,14 +2,22 @@ import logging
 import os
 import sys
 from asyncio import sleep
-from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping, Sequence
+from collections.abc import (
+    AsyncGenerator,
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Mapping,
+    Sequence,
+)
 from collections.abc import Set as AbstractSet
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from sqlite3 import Connection, IntegrityError
 from sqlite3 import Error as DatabaseError
-from typing import Protocol
+from typing import Any, Protocol
 
 from telethon import TelegramClient, events, utils
 from telethon.errors import FloodWaitError, RPCError
@@ -45,6 +53,56 @@ _logger = logging.getLogger(__name__)
 
 class TelegramSourceError(RuntimeError):
     """An operator-facing error without credentials or message content."""
+
+
+@dataclass(frozen=True)
+class DialogState:
+    """A joined broadcast channel as the reader's dialog list shows it."""
+
+    channel: Channel
+    top_id: int
+    read_through: int | None
+
+
+class DialogClient(Protocol):
+    def iter_dialogs(self) -> AsyncIterator[Any]: ...
+
+
+async def read_dialogs(client: DialogClient) -> dict[int, DialogState]:
+    """Every joined broadcast channel with its newest post and read position.
+
+    The dialog list comes in pages of 100 dialogs, so this replaces a
+    request per channel at start. Each channel keyed by its ID.
+    """
+    states = {}
+    async for dialog in client.iter_dialogs():
+        channel = dialog.entity
+        if not isinstance(channel, Channel) or not channel.broadcast or channel.left:
+            continue
+        top = getattr(dialog.message, "id", 0)
+        read = getattr(dialog.dialog, "read_inbox_max_id", None)
+        states[channel.id] = DialogState(
+            channel,
+            top if type(top) is int else 0,
+            read if type(read) is int and read >= 0 else None,
+        )
+    return states
+
+
+def _known_channel(
+    reference: Destination, dialogs: Mapping[int, DialogState]
+) -> Channel | None:
+    if isinstance(reference, int):
+        state = dialogs.get(utils.resolve_id(reference)[0])
+        return state.channel if state else None
+    name = reference.removeprefix("@").lower()
+    for state in dialogs.values():
+        usernames = {state.channel.username or ""} | {
+            item.username for item in state.channel.usernames or ()
+        }
+        if name in {username.lower() for username in usernames}:
+            return state.channel
+    return None
 
 
 class EntityClient(Protocol):
@@ -140,14 +198,18 @@ async def resolve_channels(
     client: EntityClient,
     inputs: Mapping[str, Destination],
     outputs: AbstractSet[Destination],
+    dialogs: Mapping[int, DialogState] | None = None,
 ) -> dict[str, Channel]:
+    """Resolve source channels, taking known dialogs without a request."""
     selected = {}
     seen = set()
     for source_id, reference in inputs.items():
         if reference in outputs:
             continue
         try:
-            channel = await client.get_entity(reference)
+            channel = _known_channel(reference, dialogs or {}) or (
+                await client.get_entity(reference)
+            )
         except ValueError:
             raise TelegramSourceError(
                 f"Cannot resolve Telegram source '{source_id}' in the user session."
@@ -474,7 +536,16 @@ async def watch_channel(
     claimed_channels: set[int],
     retry_delay: timedelta,
     history: TelegramHistory,
+    *,
+    dialogs: Mapping[int, DialogState] | None = None,
 ) -> None:
+    """Subscribe to a source channel and read the posts it missed.
+
+    ``dialogs`` from ``read_dialogs`` spare a request per channel: a known
+    channel is not resolved again and its history is read only when it has
+    posts after the saved position.
+    """
+    dialogs = dialogs or {}
     channel = None
     while True:
         retry_at = source_retry_at(db, source_id)
@@ -485,7 +556,7 @@ async def watch_channel(
         try:
             if channel is None:
                 selected = await resolve_channels(
-                    client, {source_id: reference}, outputs
+                    client, {source_id: reference}, outputs, dialogs
                 )
                 resolved = selected.get(source_id)
                 if resolved is None:
@@ -516,11 +587,20 @@ async def watch_channel(
                     client, selected, lambda item: save_publication(db, item)
                 )
                 channel = resolved
+            cursor = read_history_cursor(db, source_id)
+            state = dialogs.get(channel.id)
+            if cursor is not None and (
+                not history.catch_up or (state is not None and state.top_id <= cursor)
+            ):
+                record_fetch_success(db, source_id, datetime.now(UTC))
+                return
             read_mark = (
-                await unread_after(client, source_id, channel)
-                if history.unread
-                and isinstance(client, TelegramClient)
-                and read_history_cursor(db, source_id) is None
+                None
+                if not history.unread or cursor is not None
+                else state.read_through
+                if state is not None
+                else await unread_after(client, source_id, channel)
+                if isinstance(client, TelegramClient)
                 else None
             )
             await reconcile_history(

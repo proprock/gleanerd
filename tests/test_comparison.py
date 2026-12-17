@@ -97,7 +97,7 @@ def test_comparison_keeps_full_support_without_repeating_unedited_prefix(
         assert row["text"] == text
 
 
-_INCOMING = ModelSource(987654321, "Закрытая новость " * 200, "local")
+_INCOMING = ModelSource(987654321, "Confidential post" * 200, "local")
 
 
 _SUPPORT = ModelSource(123456789, "Private evidence " * 200, "local")
@@ -133,7 +133,7 @@ def test_comparison_report_counts_tokens_without_private_text(monkeypatch):
     candidates = {
         "private-story": _SUPPORT,
         "second": latest,
-        **{str(i): ModelSource(i, "Текст", "local") for i in range(3, 6)},
+        **{str(i): ModelSource(i, "Text", "local") for i in range(3, 6)},
     }
 
     with metrics.observe_cycle(emit=False) as stages, observe_model("model_comparison"):
@@ -154,7 +154,7 @@ def test_comparison_report_counts_tokens_without_private_text(monkeypatch):
     assert report["p95_ms"] == 100.0
     serialized = json.dumps(report, ensure_ascii=False)
     for private in (
-        "Закрытая",
+        "Confidential",
         "Private evidence",
         "private-story",
         "987654321",
