@@ -19,6 +19,7 @@ model endpoint. Scheduled and operator-initiated runs use the same functions.
 | `processing/pipeline.py` | Assigns pending publications to stories |
 | `processing/diagnostics.py` | Opt-in grouping trace for evaluation scripts |
 | `preferences.py` | Topic selection from the interest profile |
+| `signatures.py` | Lines a source repeats across its recent posts (footers), left out of topic choice and criteria |
 | `digest.py` | Announcements and digest entries with source links |
 | `model.py` | `ModelClient`: the single boundary to the model endpoint |
 | `export/telegram.py` | Telegram HTML rendering per topic |

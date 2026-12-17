@@ -1,5 +1,6 @@
 import json
 import re
+from collections.abc import Mapping
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from hashlib import sha256
@@ -17,6 +18,7 @@ from gleanerd.config import (
 from gleanerd.metrics import count, observing_cycle, queue
 from gleanerd.model import ModelClient, ModelError, ModelSource, observe_model
 from gleanerd.processing.criteria import active_criteria_keys, story_has_highlight
+from gleanerd.signatures import Signatures
 from gleanerd.storage import (
     StorySelection,
     StoryUpdate,
@@ -26,8 +28,10 @@ from gleanerd.storage import (
     latest_story_update,
     queue_snapshot,
     read_criterion_evaluation,
+    refresh_reaction_examples,
     save_story_selection,
     stories_for_selection,
+    topic_example_vectors,
 )
 
 _WORD = re.compile(r"[^\W_]+", re.UNICODE)
@@ -160,12 +164,23 @@ _EMBEDDING_PREFIX = "task: classification | query: "
 
 
 class _TopicRanker:
-    """Ranks a story's topics by embedding similarity plus keyword weight."""
+    """Ranks a story's topics by embedding similarity plus keyword weight.
 
-    def __init__(self, client: ModelClient, choice: TopicChoice) -> None:
+    A topic with examples (posts the owner marked 👍 in its channel, or
+    imported labels) also counts the closest example: half description,
+    half example, as the L90 check measured.
+    """
+
+    def __init__(
+        self,
+        client: ModelClient,
+        choice: TopicChoice,
+        examples: Mapping[str, list[list[float]]] | None = None,
+    ) -> None:
         self.client = client
         self.choice = choice
         self.vectors: dict[str, list[float]] = {}
+        self.examples = examples or {}
 
     def rank(
         self, text: str, topics: tuple[TopicRule, ...]
@@ -179,18 +194,21 @@ class _TopicRanker:
                 self.vectors[description] = vector
         (story,) = self.client.embed([_EMBEDDING_PREFIX + text])
         body = f" {normalize_phrase(text)} "
-        scored = [
-            (
-                _cosine(story, self.vectors[rule.description])
-                + (
-                    self.choice.keyword_weight
-                    if match_profile_rule(body, rule.keywords)
-                    else 0.0
-                ),
-                rule,
+        scored = []
+        for rule in topics:
+            described = _cosine(story, self.vectors[rule.description])
+            boost = (
+                self.choice.keyword_weight
+                if match_profile_rule(body, rule.keywords)
+                else 0.0
             )
-            for rule in topics
-        ]
+            examples = self.examples.get(rule.key)
+            closest = (
+                max(_cosine(story, example) for example in examples)
+                if examples
+                else described
+            )
+            scored.append((0.5 * (described + boost) + 0.5 * closest, rule))
         return sorted(scored, key=lambda item: (-item[0], item[1].key))
 
 
@@ -202,7 +220,7 @@ def _selection_key(
     embedding = client.settings.embedding if client and client.settings.local else None
     state = {
         "profile": profile_data,
-        "selection_revision": 5,
+        "selection_revision": 6,
         "inference": semantic_model,
         "embedding": embedding,
         "topic_choice": asdict(config.topic_choice),
@@ -321,12 +339,23 @@ def select_stories(
         return 0
     profiles = _folder_profiles(config)
     profile_key = _selection_key(config, _profiles_data(profiles), client)
-    ranker = (
-        _TopicRanker(client, config.topic_choice)
-        if client and client.settings.local and client.settings.embedding
-        else None
-    )
+    ranker = None
+    if client and client.settings.local and client.settings.embedding:
+        refresh_reaction_examples(db, config.destinations)
+        try:
+            examples = topic_example_vectors(
+                db,
+                config.topics,
+                client.settings.embedding,
+                lambda texts: client.embed(
+                    [_EMBEDDING_PREFIX + text for text in texts]
+                ),
+            )
+        except ModelError:
+            return 0
+        ranker = _TopicRanker(client, config.topic_choice, examples)
     saved = 0
+    signatures = Signatures(db)
     batch = stories_for_selection(db, profile_key, limit=limit)
     now = now or datetime.now(UTC)
     for story_id, number, excerpt, _ in batch:
@@ -352,7 +381,15 @@ def select_stories(
             selection = StorySelection(story_id, fixed, (), 1.0, "Fixed route.")
         elif selection is None:
             choice = _choose_topic(
-                db, config, client, ranker, story_id, excerpt, profile, folder
+                db,
+                config,
+                client,
+                ranker,
+                story_id,
+                excerpt,
+                profile,
+                folder,
+                signatures,
             )
             if choice is None:
                 defer_story_selection(db, story_id, number)
@@ -384,12 +421,19 @@ def _choose_topic(
     text: str,
     profile: InterestProfile,
     folder: str | None,
+    signatures: Signatures | None = None,
 ) -> StorySelection | None:
-    """Choose among the folder's topics; None defers after a model failure."""
+    """Choose among the folder's topics; None defers after a model failure.
+
+    The source's repeated lines, such as subscription footers, are left out of
+    the text the topic is chosen by.
+    """
     if not profile.topics:
         return StorySelection(story_id, None, (), 0.0, "No enabled topic.")
     update = latest_story_update(db, story_id)
     permission = source_processing(config, update.source_id) if update else "disabled"
+    if signatures is not None and update is not None:
+        text = signatures.strip(update.source_id, text)
     if not (client and client.settings.local and update and client.allows(permission)):
         if rule := _keyword_topic(text, profile.topics):
             return StorySelection(

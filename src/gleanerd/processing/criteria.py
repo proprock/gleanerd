@@ -10,6 +10,7 @@ from gleanerd.model import (
     ModelSource,
     observe_model,
 )
+from gleanerd.signatures import Signatures
 from gleanerd.storage import (
     CriterionEvaluation,
     PendingPublication,
@@ -28,8 +29,13 @@ def evaluate_criteria(
     item: PendingPublication,
     *,
     shared: dict[tuple[str, str], CriterionEvaluation] | None = None,
+    signatures: Signatures | None = None,
 ) -> CriterionEvaluation | None:
-    """Evaluate a publication's bound criteria with one cached model request."""
+    """Evaluate a publication's bound criteria with one cached model request.
+
+    The source's signature lines, such as "subscribe to my channel" footers,
+    are left out: they made the advertising criterion match news (L49).
+    """
     publication = item.publication
     if not publication.text.strip():
         return None
@@ -50,7 +56,8 @@ def evaluate_criteria(
         save_criterion_evaluation(db, item, rules_key, copy)
         return read_criterion_evaluation(db, item, rules_key)
 
-    source = ModelSource(item.id, publication.text, permission)
+    text = (signatures or Signatures(db)).strip(publication.source_id, publication.text)
+    source = ModelSource(item.id, text, permission)
     try:
         with observe_model("model_criteria"):
             matched, uncertain = client.match_criteria(source, prompts)

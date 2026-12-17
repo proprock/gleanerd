@@ -1,6 +1,6 @@
 import json
 import sqlite3
-from collections.abc import Generator, Iterable, Iterator
+from collections.abc import Callable, Generator, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
@@ -14,7 +14,7 @@ from gleanerd.publications import Publication
 
 # Bump when the schema changes. During development an older database is
 # recreated rather than migrated (see AGENTS.md).
-SCHEMA_VERSION = 30
+SCHEMA_VERSION = 31
 
 _TABLES = """
 CREATE TABLE IF NOT EXISTS sources (
@@ -148,6 +148,22 @@ CREATE TABLE IF NOT EXISTS telegram_read_marks (
     source_id TEXT PRIMARY KEY NOT NULL REFERENCES sources(id),
     message_id INTEGER NOT NULL CHECK (message_id > 0),
     marked_at TEXT NOT NULL
+);
+
+-- Posts that show what a topic is about: a story version the owner marked 👍
+-- in the topic's channel, or an imported labeled text. The vector caches the
+-- example's embedding for the named model.
+CREATE TABLE IF NOT EXISTS topic_examples (
+    id INTEGER PRIMARY KEY,
+    topic TEXT NOT NULL,
+    text TEXT NOT NULL,
+    origin TEXT NOT NULL CHECK (origin IN ('reaction', 'import')),
+    story_id TEXT,
+    number INTEGER,
+    embedding_model TEXT,
+    vector TEXT,
+    UNIQUE (topic, story_id, number),
+    CHECK ((origin = 'reaction') = (story_id IS NOT NULL AND number IS NOT NULL))
 );
 
 -- Telegram commands handed to the running listener, which owns the session.
@@ -1383,3 +1399,96 @@ def save_read_mark(
                 marked_at = excluded.marked_at""",
             (source_id, message_id, marked_at),
         )
+
+
+def refresh_reaction_examples(
+    db: sqlite3.Connection, destinations: Mapping[str, object]
+) -> None:
+    """Keep one example per story version the owner marked 👍 in its topic's channel.
+
+    An example whose latest reaction is no longer 👍 is dropped.
+    """
+    channel = {str(destination): topic for topic, destination in destinations.items()}
+    rows = db.execute(
+        """
+        SELECT t.destination, t.story_id, t.number, u.excerpt,
+               s.topic AS primary_topic, o.reaction
+        FROM telegram_reaction_targets t
+        JOIN story_updates u ON u.story_id = t.story_id AND u.number = t.number
+        JOIN stories s ON s.id = t.story_id
+        JOIN telegram_reaction_observations o ON o.id = (
+            SELECT max(id) FROM telegram_reaction_observations
+            WHERE destination = t.destination AND message_id = t.message_id
+        )
+        WHERE t.story_id IS NOT NULL AND t.is_test = 0
+        """
+    ).fetchall()
+    liked = {
+        (row["primary_topic"], row["story_id"], row["number"]): row["excerpt"]
+        for row in rows
+        if row["reaction"] == "👍"
+        and channel.get(row["destination"]) == row["primary_topic"]
+    }
+    with write_transaction(db):
+        for topic, story_id, number in [
+            tuple(row)
+            for row in db.execute(
+                """SELECT topic, story_id, number FROM topic_examples
+                WHERE origin = 'reaction'"""
+            )
+        ]:
+            if (topic, story_id, number) not in liked:
+                db.execute(
+                    """DELETE FROM topic_examples
+                    WHERE topic = ? AND story_id = ? AND number = ?""",
+                    (topic, story_id, number),
+                )
+        db.executemany(
+            """INSERT INTO topic_examples (topic, text, origin, story_id, number)
+            VALUES (?, ?, 'reaction', ?, ?) ON CONFLICT DO NOTHING""",
+            (
+                (topic, text, story_id, number)
+                for (topic, story_id, number), text in liked.items()
+            ),
+        )
+
+
+def topic_example_vectors(
+    db: sqlite3.Connection,
+    topics: Iterable[str],
+    model: str,
+    embed: Callable[[list[str]], list[list[float]]],
+) -> dict[str, list[list[float]]]:
+    """Example vectors by topic, embedding and caching the ones still missing."""
+    wanted = tuple(topics)
+    if not wanted:
+        return {}
+    marks = ",".join("?" * len(wanted))
+    rows = db.execute(
+        f"""SELECT id, topic, text, embedding_model, vector FROM topic_examples
+        WHERE topic IN ({marks}) ORDER BY id""",
+        wanted,
+    ).fetchall()
+    missing = [
+        row for row in rows if row["embedding_model"] != model or not row["vector"]
+    ]
+    if missing:
+        vectors = embed([row["text"] for row in missing])
+        with write_transaction(db):
+            db.executemany(
+                "UPDATE topic_examples SET embedding_model = ?, vector = ? WHERE id = ?",
+                (
+                    (model, json.dumps(vector), row["id"])
+                    for row, vector in zip(missing, vectors, strict=True)
+                ),
+            )
+        fresh = {
+            row["id"]: vector for row, vector in zip(missing, vectors, strict=True)
+        }
+    else:
+        fresh = {}
+    examples: dict[str, list[list[float]]] = {}
+    for row in rows:
+        vector = fresh.get(row["id"]) or json.loads(row["vector"])
+        examples.setdefault(row["topic"], []).append(vector)
+    return examples
