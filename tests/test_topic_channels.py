@@ -215,7 +215,7 @@ def test_labeling_channel_allows_the_three_answer_reactions(tmp_path):
     notes = _ensure_labeling(client, tmp_path)
 
     create, reactions, _, _, folder = cast(list, client.requests)
-    assert create.title == "Разметка"
+    assert create.title == "Labeling"
     assert reactions.reactions_limit == 1
     assert [r.emoticon for r in reactions.available_reactions.reactions] == [
         "👍",
@@ -223,7 +223,7 @@ def test_labeling_channel_allows_the_three_answer_reactions(tmp_path):
         "🤔",
     ]
     assert [p.channel_id for p in folder.filter.include_peers] == [500]
-    assert "Created Telegram channel 'Разметка'" in notes[0]
+    assert "Created Telegram channel 'Labeling'" in notes[0]
     assert labeling_channel(tmp_path) == -1000000000500
     assert apply_topic_channels(_CONFIG, tmp_path).destinations == {}
 

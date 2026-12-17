@@ -257,7 +257,7 @@ precedence. Different wording from a prior revision and evidence from a
 different publication remain available. Comparison requests still use the
 same shortlist and model decision validation.
 
-On the M1, the baseline (`48340df`) and the compact comparison each replayed
+On the M1, the baseline (`20bda28`) and the compact comparison each replayed
 the same 18 labeled synthetic publications once in a fresh temporary database.
 Both runs used the warm local `qwen3:4b-instruct-2507-q4_K_M`, a 168-hour
 comparison window, five shortlist slots, and a 60-second timeout. The
@@ -294,7 +294,7 @@ per second and is separate from accelerator memory usage.
 
 ## Pilot notice grouping
 
-On the M1, the baseline (`e3ca61a`) and the notice-grouping change replayed
+On the M1, the baseline (`05b522f`) and the notice-grouping change replayed
 the same 25 labeled publications in the same order, against the same local
 model and comparison settings. Each run started with an empty SQLite
 database. The seven added cases cover two retellings of a release, two
@@ -429,7 +429,7 @@ this workload would reduce a mean cycle from 55.3 to 30.3 minutes.
 ### Offline checks on 12 December
 
 Inspected SQLite read-only and ran lexical retrieval in-process at
-`f292ff0`. No model, source polling or delivery was involved. Only aggregate
+`924624e`. No model, source polling or delivery was involved. Only aggregate
 counts are recorded here.
 
 * Of 1,513 publications, 276 had empty text after SQLite `trim`. Of these,
@@ -490,7 +490,7 @@ at ranks three through five. On the original 30 cases, 14 of 15 were found,
 including two exact copies. The nebula translation was missed.
 
 Use `--mode pipeline --dense held-out` with the configured local model to
-measure accumulated decisions. The grouping diagnostics from f332518
+measure accumulated decisions. The grouping diagnostics
 distinguish missing candidates from bad comparisons and preserve preview
 versions and links. The report separates historical distractor joins from
 the workload, includes L22 stage details and supports observation and
@@ -1019,12 +1019,12 @@ literal match can route locally without asking the model.
 terms = [
   "technology",
   "ai",
-  "информационные технологии и программное обеспечение",
-  "разработка программ, языки программирования, базы данных и игровые движки",
-  "операционные системы, браузеры, приложения и облачные сервисы",
-  "компьютеры, процессоры, смартфоны и электронные устройства",
-  "искусственный интеллект, нейросети и языковые модели с открытыми весами",
-  "сети, интернет и информационная безопасность",
+  "information technology and software",
+  "software development, programming languages, databases and game engines",
+  "operating systems, browsers, applications and cloud services",
+  "computers, processors, smartphones and electronic devices",
+  "artificial intelligence, neural networks and open-weight language models",
+  "networks, the internet and information security",
   "software, programming, databases, browsers, operating systems, game engines and cloud services",
   "hardware, processors, smartphones, networking, cybersecurity and machine learning",
 ]

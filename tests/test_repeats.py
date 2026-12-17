@@ -100,7 +100,7 @@ def test_application_cycle_groups_pending_copies_without_sources_configured(tmp_
     with closing(open_database(tmp_path / "gleanerd.sqlite3")) as db:
         save_source(db, Source("first", "rss", "https://one.example.org/feed.xml"))
         save_source(db, Source("second", "rss", "https://two.example.org/feed.xml"))
-        save_publication(db, Publication("first", "1", "Новый телескоп", _NOW))
-        save_publication(db, Publication("second", "2", "Новый\nтелескоп", _NOW))
+        save_publication(db, Publication("first", "1", "New telescope", _NOW))
+        save_publication(db, Publication("second", "2", "New\ntelescope", _NOW))
 
     assert run_cycle(Config(), data_dir=tmp_path).exact_repeats == 1

@@ -317,12 +317,12 @@ def test_fixed_folder_gets_one_topic_named_by_its_channel_title(tmp_path):
 
     path = tmp_path / "config.toml"
     path.write_text(
-        "[telegram.folders.humor]\ntitle = 'Юмор'\nfixed = true\n"
+        "[telegram.folders.humor]\ntitle = 'Humor'\nfixed = true\n"
         "[telegram.folders.mirror]\ntitle = 'Mirror'\nfixed = true\n"
-        "channel_title = 'Сводка'\nrequire = ['Итоги дня']\n"
+        "channel_title = 'Roundup'\nrequire = ['Daily roundup']\n"
     )
     config = load_config(path)
 
-    assert config.managed_topics == {"humor.all": "Юмор", "mirror.all": "Сводка"}
+    assert config.managed_topics == {"humor.all": "Humor", "mirror.all": "Roundup"}
     assert config.topic_folders == {"humor.all": "humor", "mirror.all": "mirror"}
-    assert config.telegram_folders["mirror"].require == ("Итоги дня",)
+    assert config.telegram_folders["mirror"].require == ("Daily roundup",)

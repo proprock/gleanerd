@@ -217,7 +217,7 @@ a renamed title keeps its channel. Stories of a topic wait until its channel
 exists. A removed topic's channel is left alone; delete it by hand.
 
 In the same folder the listener also creates the labeling channel
-«Разметка» for the owner's questionnaires (L117). It allows one reaction per
+«Labeling» for the owner's questionnaires (L117). It allows one reaction per
 post from 👍 (the shown decision is right), 👎 (it is wrong) and 🤔 (skip a
 hard case); a reply with a number names the right answer instead.
 The assistant prepares a questionnaire from `scripts/label-candidates.py` and
@@ -243,7 +243,7 @@ links to it: `https://t.me/<username>` for a public channel, the site root for
 a web source, plain text for a private channel. An em space and the source's
 hashtag follow, so the reader can tap it to see that source's news. A new
 source gets its tag from the first three words of its name, each
-capitalized: «Код Орлова | Новости IT» becomes `#КодОрловаНовости`. The tag is
+capitalized: «The Daily Byte | IT news» becomes `#TheDailyByte`. The tag is
 kept when the channel is renamed; `--set-source-tag SOURCE TAG` changes it.
 When several topics share a channel, the topic's hashtag (from its title or
 key) follows after another em space. Within one export of a topic, each

@@ -5,7 +5,7 @@ broadcast channel named by the topic's title, the reactions it allows, the
 service bot as its administrator and the output Telegram folder holding it.
 Created channel IDs are kept in a private state file, written right after
 creation, so an interrupted start or a renamed title creates no duplicate.
-A channel of a removed topic is left alone. The labeling channel («Разметка»),
+A channel of a removed topic is left alone. The labeling channel («Labeling»),
 where the owner answers questionnaires, is kept the same way under its own
 state key.
 """
@@ -49,7 +49,7 @@ from gleanerd.reactions import REACTION_MEANINGS
 _STATE = "telegram-channels.json"
 # Topic keys contain a dot, so this key cannot collide with a topic.
 _LABELING = "labeling"
-LABELING_TITLE = "Разметка"
+LABELING_TITLE = "Labeling"
 # 👍 the shown decision is right, 👎 it is wrong, 🤔 skip a hard case.
 LABELING_REACTIONS = ("👍", "👎", "🤔")
 # Telegram allows at most this many chats in a folder.

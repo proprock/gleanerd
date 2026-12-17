@@ -23,7 +23,7 @@ _CONFIG = Config(
     source_criteria={"news": {"keep": "highlight", "drop": "ignore"}},
 )
 _PUBLICATION = Publication(
-    "news", "1", "Вышла новая версия.", datetime(2026, 12, 11, 12, tzinfo=UTC)
+    "news", "1", "A new version is out.", datetime(2026, 12, 11, 12, tzinfo=UTC)
 )
 
 
@@ -116,7 +116,7 @@ def test_changed_criteria_input_requires_a_new_evaluation(database_path, change)
         config = _CONFIG
         client = _client(endpoint)
         if change == "revision":
-            save_publication(db, replace(_PUBLICATION, text="Появилось обновление."))
+            save_publication(db, replace(_PUBLICATION, text="An update appeared."))
             (item,) = pending_publications(db, limit=1)
         if change == "prompt":
             config = replace(
@@ -130,7 +130,7 @@ def test_changed_criteria_input_requires_a_new_evaluation(database_path, change)
     assert result is not None
     assert result.decision == "ignore"
     if change == "revision":
-        assert endpoint.requests[-1]["publication"]["text"] == "Появилось обновление."
+        assert endpoint.requests[-1]["publication"]["text"] == "An update appeared."
     if change == "prompt":
         assert endpoint.requests[-1]["criteria"]["keep"] == "A security release."
     assert len(endpoint.requests) == 2
@@ -171,7 +171,7 @@ def test_edit_during_criteria_request_discards_the_old_result(database_path):
     def edit():
         with closing(open_database(database_path)) as concurrent:
             save_publication(
-                concurrent, replace(_PUBLICATION, text="Вышло исправление.")
+                concurrent, replace(_PUBLICATION, text="A fix is out.")
             )
 
     endpoint = _Endpoint(["keep"], before_response=edit)

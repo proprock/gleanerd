@@ -69,8 +69,8 @@ def test_edited_private_caption_replaces_existing_publication(tmp_path):
     with closing(open_database(tmp_path / "test.sqlite3")) as db:
         save_source(db, Source("private", "telegram", "1234"))
         for caption, edited_at in (
-            ("Подпись", None),
-            ("Исправленная подпись", _RECEIVED),
+            ("Caption", None),
+            ("Corrected caption", _RECEIVED),
         ):
             post = Message(
                 8, PeerChannel(channel.id), _PUBLISHED, caption, edit_date=edited_at
@@ -81,7 +81,7 @@ def test_edited_private_caption_replaces_existing_publication(tmp_path):
 
         (item,) = pending_publications(db, limit=10)
         assert item.revision == 2
-        assert item.publication.text == "Исправленная подпись"
+        assert item.publication.text == "Corrected caption"
         assert item.publication.original_url == "https://t.me/c/1234/8"
         assert item.publication.published_at == _PUBLISHED
         assert item.publication.retrieved_at == _RECEIVED
@@ -133,7 +133,7 @@ def test_forward_keeps_the_title_of_an_unsubscribed_origin_channel():
     channel = _channel(1234, "example_public")
     origin = Channel(
         id=5678,
-        title="Иван Петров",
+        title="Ivan Petrov",
         date=_PUBLISHED,
         photo=ChatPhotoEmpty(),
         broadcast=True,
@@ -155,7 +155,7 @@ def test_forward_keeps_the_title_of_an_unsubscribed_origin_channel():
     )
     publication = publication_from_message("public", channel, post, _RECEIVED)
     assert publication is not None
-    assert publication.forward_title == "Иван Петров"
+    assert publication.forward_title == "Ivan Petrov"
 
 
 def test_output_channel_is_excluded_after_resolving_input_alias():

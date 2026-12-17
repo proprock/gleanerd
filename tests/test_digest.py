@@ -236,7 +236,7 @@ def test_digest_leads_with_the_telegram_original_even_when_copy_is_ingested_firs
 
 @pytest.mark.parametrize(
     ("forward_title", "label"),
-    [(None, "Telegram original"), ("Иван Петров", "Иван Петров")],
+    [(None, "Telegram original"), ("Ivan Petrov", "Ivan Petrov")],
 )
 def test_digest_keeps_telegram_reference_when_original_is_not_ingested(
     tmp_path, forward_title, label
@@ -503,7 +503,7 @@ def test_rejects_invalid_announcement_settings(tmp_path, setting):
 @pytest.mark.parametrize(
     ("title", "url", "label", "tag"),
     [
-        ("Новости <Linux>", "https://t.me/c/123/1", "Новости <Linux>", "НовостиLinux"),
+        ("News <Linux>", "https://t.me/c/123/1", "News <Linux>", "NewsLinux"),
         (None, "https://t.me/example_linux/1", "@example_linux", "Telegram123"),
         (None, "https://t.me/c/123/1", "Telegram", "Telegram123"),
     ],

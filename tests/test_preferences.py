@@ -426,7 +426,7 @@ def test_keyword_weight_can_turn_a_close_call_into_a_decision(tmp_path):
 def test_when_no_topic_fits_only_keep_uncertain_folders_keep_the_post(
     tmp_path, keep_uncertain, expected
 ):
-    text = "Вот это поворот!"
+    text = "What a twist!"
     client = _EmbeddingModel({text: [0.0, 1.0, 1.0]}, choice=None)
 
     _, (selection,) = _select_one(
@@ -440,8 +440,8 @@ def test_when_no_topic_fits_only_keep_uncertain_folders_keep_the_post(
 @pytest.mark.parametrize(
     ("text", "expected"),
     [
-        ("Итоги дня: главное за день.", "mirror.all"),
-        ("Обычная новость канала.", None),
+        ("Daily roundup: top stories.", "mirror.all"),
+        ("An ordinary channel post.", None),
     ],
 )
 def test_a_fixed_folder_routes_without_a_model_and_honours_require(
@@ -464,11 +464,11 @@ def test_a_fixed_folder_routes_without_a_model_and_honours_require(
 
     config = Config(
         sources={"mirror": {"processing": "local", "folder": "mirror"}},
-        topics={"mirror.all": {"title": "Сводка", "fixed": True}},
+        topics={"mirror.all": {"title": "Roundup", "fixed": True}},
         topic_folders={"mirror.all": "mirror"},
         telegram_folders={
             "mirror": TelegramFolder(
-                "Сводка", "local", fixed=True, require=("итоги дня",)
+                "Roundup", "local", fixed=True, require=("daily roundup",)
             )
         },
     )
@@ -494,8 +494,8 @@ def test_a_fixed_folder_routes_without_a_model_and_honours_require(
 @pytest.mark.parametrize(
     ("text", "expected"),
     [
-        ("Итоги дня: главное за день.", "politics.politics"),
-        ("Обычная новость канала.", None),
+        ("Daily roundup: top stories.", "politics.politics"),
+        ("An ordinary channel post.", None),
     ],
 )
 def test_a_source_route_overrides_topic_choice_in_its_folder(tmp_path, text, expected):
@@ -511,12 +511,12 @@ def test_a_source_route_overrides_topic_choice_in_its_folder(tmp_path, text, exp
                 "processing": "local",
                 "folder": "politics",
                 "topic": "politics",
-                "require": ["итоги дня"],
+                "require": ["daily roundup"],
             }
         },
         topics={
-            "politics.politics": {"title": "Политика"},
-            "politics.front": {"title": "Фронт"},
+            "politics.politics": {"title": "Politics"},
+            "politics.front": {"title": "Front"},
         },
         topic_folders={"politics.politics": "politics", "politics.front": "politics"},
         telegram_folders={"politics": TelegramFolder("Politics", "local")},
