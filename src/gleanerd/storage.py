@@ -16,7 +16,7 @@ from gleanerd.publications import Publication
 
 # Bump when the schema changes. During development an older database is
 # recreated rather than migrated (see AGENTS.md).
-SCHEMA_VERSION = 37
+SCHEMA_VERSION = 38
 
 _TABLES = """
 CREATE TABLE IF NOT EXISTS sources (
@@ -56,6 +56,8 @@ CREATE TABLE IF NOT EXISTS publications (
 
 CREATE INDEX IF NOT EXISTS publications_pending
     ON publications (id) WHERE processing_state = 'pending';
+
+CREATE INDEX IF NOT EXISTS publications_retrieved ON publications (retrieved_at);
 
 CREATE TABLE IF NOT EXISTS stories (
     id TEXT PRIMARY KEY NOT NULL,
