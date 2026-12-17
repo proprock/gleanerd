@@ -3,7 +3,9 @@ import asyncio
 import json
 import os
 import sys
-from collections.abc import Callable, Sequence
+from collections import Counter
+from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Set as AbstractSet
 from contextlib import ExitStack, closing
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
@@ -11,6 +13,7 @@ from hashlib import sha256
 from pathlib import Path
 from sqlite3 import Connection
 
+from telethon import TelegramClient
 from telethon.errors import RPCError
 
 from gleanerd.albums import attachments
@@ -47,7 +50,7 @@ from gleanerd.export.delivery import (
     stage_edition,
     with_attachments,
 )
-from gleanerd.export.mtproto import open_mtproto_sender
+from gleanerd.export.mtproto import open_mtproto_sender, share_listener_client
 from gleanerd.export.reaction_memory import (
     ReactionSetter,
     record_reactions,
@@ -82,15 +85,27 @@ from gleanerd.export.test_run import (
 )
 from gleanerd.export.test_selection import read_story_versions, resolve_story_versions
 from gleanerd.export.trash import trash_parts
+from gleanerd.listener_requests import (
+    ListenerBusyError,
+    RequestOutcome,
+    fail_stale_requests,
+    listener_lock,
+    listener_running,
+    run_pending_request,
+    submit_request,
+    wait_for_request,
+)
 from gleanerd.metrics import count, measure, observe_cycle
 from gleanerd.model import configured_model
 from gleanerd.preferences import select_stories
 from gleanerd.processing.pipeline import process_batch
 from gleanerd.processing.repeats import group_exact_copies
 from gleanerd.reactions import (
+    REACTION_MEANINGS,
     ReactionReader,
     ReactionSync,
     has_reaction_targets,
+    rejection_reactions,
     retire_test_reaction_targets,
     sync_reactions,
 )
@@ -106,6 +121,7 @@ from gleanerd.sources.telegram_folders import (
     discover_folder_sources,
     save_folder_sources,
 )
+from gleanerd.sources.telegram_read import serve_read_button
 from gleanerd.storage import (
     Source,
     SourceHealth,
@@ -127,6 +143,8 @@ from gleanerd.storage import (
 
 _RETRY_DELAY = timedelta(minutes=5)
 _PENDING_BATCH = 100
+_REQUEST_POLL_SECONDS = 1.0
+_SCHEDULE_CHECK_SECONDS = 60.0
 
 
 @dataclass(frozen=True)
@@ -767,10 +785,100 @@ def _manual_edition_key(parts: Sequence[DigestPart]) -> str:
 
 
 def _print_dispatch(result: DispatchResult) -> None:
-    print(
+    print(_dispatch_line(result))
+
+
+def _dispatch_line(result: DispatchResult) -> str:
+    return (
         f"Telegram parts sent {result.sent}, awaiting retry {result.retried}, "
         f"uncertain {result.uncertain}, rejected {result.rejected}."
     )
+
+
+TELEGRAM_COMMANDS = frozenset(
+    {"send_digest", "sync_reactions", "test_send_digest", "undo_test_digest"}
+)
+
+
+def _optional_path(value: object) -> Path | None:
+    return Path(value) if isinstance(value, str) else None
+
+
+def run_telegram_command(
+    config: Config,
+    command: str,
+    arguments: Mapping[str, object],
+    *,
+    data_dir: Path = Path(".local"),
+) -> RequestOutcome:
+    """Run a command that needs the Telegram session and describe its outcome."""
+    if command == "sync_reactions":
+        reactions = collect_telegram_reactions(
+            config,
+            data_dir=data_dir,
+            reaction_memory=_optional_path(arguments.get("reaction_memory")),
+        )
+        return RequestOutcome(
+            int(bool(reactions.failed_channels)),
+            f"Telegram reactions checked: {reactions.checked}. "
+            f"Changes: {reactions.changed}. "
+            f"Failed channels: {reactions.failed_channels}.",
+        )
+    if command == "send_digest":
+        delivery = export_digest(config, data_dir=data_dir)
+        return RequestOutcome(
+            int(bool(delivery.retried or delivery.rejected or delivery.uncertain)),
+            _dispatch_line(delivery),
+        )
+    if command == "test_send_digest":
+        sources = arguments.get("sources") or ()
+        limit = arguments.get("limit")
+        delivery = export_test_digest(
+            config,
+            str(arguments["topic"]),
+            data_dir=data_dir,
+            limit=limit if isinstance(limit, int) else None,
+            media_only=bool(arguments.get("media_only")),
+            sources=tuple(str(url) for url in sources)
+            if isinstance(sources, list)
+            else (),
+            source_file=_optional_path(arguments.get("source_file")),
+            with_code=bool(arguments.get("with_code")),
+            reaction_memory=_optional_path(arguments.get("reaction_memory")),
+            skip_labeled=bool(arguments.get("skip_labeled")),
+        )
+        return RequestOutcome(
+            int(bool(delivery.rejected or delivery.uncertain)),
+            _dispatch_line(delivery),
+        )
+    if command == "undo_test_digest":
+        removed = undo_test_digest(
+            data_dir=data_dir,
+            confirmed_removed=bool(arguments.get("confirmed_removed")),
+        )
+        return RequestOutcome(
+            0, f"Test export cleared. Telegram messages removed: {removed}."
+        )
+    raise ConfigError(f"Unknown Telegram command '{command}'.")
+
+
+def _telegram_command(
+    config: Config, command: str, arguments: Mapping[str, object]
+) -> int:
+    """Run here, or hand the command to the running listener and wait."""
+    data_dir = Path(".local")
+    if listener_running(data_dir):
+        database = data_dir / "gleanerd.sqlite3"
+        with closing(open_database(database)) as db:
+            request = submit_request(db, command, arguments)
+        print("Handed to the running Telegram listener; waiting.", file=sys.stderr)
+        outcome = wait_for_request(
+            database, request, alive=lambda: listener_running(data_dir)
+        )
+    else:
+        outcome = run_telegram_command(config, command, arguments)
+    print(outcome.output)
+    return outcome.exit_code
 
 
 def operator_status(data_dir: Path = Path(".local")) -> list[SourceHealth]:
@@ -801,6 +909,16 @@ def _print_status() -> None:
     if database.exists():
         with closing(open_database(database)) as db:
             counts, issues = delivery_status(db)
+            labels = Counter(rejection_reactions(db).values())
+        if labels:
+            print(
+                "Trash reactions: "
+                + ", ".join(
+                    f"{REACTION_MEANINGS.get(symbol, symbol)} {labels[symbol]}"
+                    for symbol in sorted(labels)
+                )
+                + " (no = false rejection)"
+            )
         if counts:
             print(
                 "Telegram deliveries "
@@ -829,10 +947,46 @@ def _bot_username() -> str | None:
         return None
 
 
+async def _serve_telegram_requests(config: Config, data_dir: Path) -> None:
+    """Run handed-over Telegram commands and scheduled exports one at a time."""
+    database = data_dir / "gleanerd.sqlite3"
+    exports = apply_folder_sources(config, data_dir)
+    next_schedule = 0.0
+    while True:
+        handled = database.exists() and await asyncio.to_thread(
+            run_pending_request,
+            database,
+            lambda command, arguments: run_telegram_command(
+                exports, command, arguments, data_dir=data_dir
+            ),
+        )
+        now = asyncio.get_running_loop().time()
+        if config.export_schedule is not None and now >= next_schedule:
+            next_schedule = now + _SCHEDULE_CHECK_SECONDS
+            try:
+                result = await asyncio.to_thread(
+                    export_due_digest, exports, data_dir=data_dir
+                )
+            except (ConfigError, TelegramAuthenticationError, RetryDelivery) as error:
+                print(f"Scheduled export will be retried: {error}", file=sys.stderr)
+            else:
+                if result != DispatchResult():
+                    print(_dispatch_line(result), flush=True)
+        if not handled:
+            await asyncio.sleep(_REQUEST_POLL_SECONDS)
+
+
 async def listen_telegram(config: Config, *, data_dir: Path = Path(".local")) -> None:
     inputs = telegram_sources(config)
     if not inputs and not config.telegram_folders:
         return
+    with listener_lock(data_dir):
+        await _listen(config, inputs, data_dir)
+
+
+async def _listen(
+    config: Config, inputs: dict[str, Destination], data_dir: Path
+) -> None:
     async with open_user_client(data_dir / "telegram.session") as client:
         try:
             notes = await ensure_topic_channels(
@@ -865,31 +1019,58 @@ async def listen_telegram(config: Config, *, data_dir: Path = Path(".local")) ->
                         flush=True,
                     )
             claimed_channels: set[int] = set()
-            async with asyncio.TaskGroup() as tasks:
-                recoveries = [
-                    tasks.create_task(
-                        watch_channel(
-                            client,
-                            db,
-                            source_id,
-                            reference,
-                            outputs,
-                            claimed_channels,
-                            _RETRY_DELAY,
-                            config.telegram_history,
-                        )
-                    )
-                    for source_id, reference in inputs.items()
-                ]
-                try:
-                    disconnected_cleanly = await wait_for_disconnect(client)
-                finally:
-                    for recovery in recoveries:
-                        recovery.cancel()
-            if not disconnected_cleanly:
-                raise TelegramSourceError(
-                    "The Telegram listener lost its connection. Restart it to recover history."
+            fail_stale_requests(db)
+            with share_listener_client(client, asyncio.get_running_loop()):
+                await _watch(
+                    client, db, config, inputs, outputs, claimed_channels, data_dir
                 )
+
+
+async def _watch(
+    client: TelegramClient,
+    db: Connection,
+    config: Config,
+    inputs: dict[str, Destination],
+    outputs: AbstractSet[Destination],
+    claimed_channels: set[int],
+    data_dir: Path,
+) -> None:
+    async with asyncio.TaskGroup() as tasks:
+        requests = tasks.create_task(_serve_telegram_requests(config, data_dir))
+        if token := os.environ.get("GLEANERD_TELEGRAM_BOT_TOKEN"):
+            owner = await client.get_peer_id("me")
+            button = tasks.create_task(
+                serve_read_button(client, db, BotSender(token), owner)
+            )
+        else:
+            button = None
+        recoveries = [
+            tasks.create_task(
+                watch_channel(
+                    client,
+                    db,
+                    source_id,
+                    reference,
+                    outputs,
+                    claimed_channels,
+                    _RETRY_DELAY,
+                    config.telegram_history,
+                )
+            )
+            for source_id, reference in inputs.items()
+        ]
+        try:
+            disconnected_cleanly = await wait_for_disconnect(client)
+        finally:
+            for recovery in recoveries:
+                recovery.cancel()
+            if button is not None:
+                button.cancel()
+            requests.cancel()
+    if not disconnected_cleanly:
+        raise TelegramSourceError(
+            "The Telegram listener lost its connection. Restart it to recover history."
+        )
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -1091,14 +1272,15 @@ def main(argv: Sequence[str] | None = None) -> int:
                         history=args.history,
                     )
             return 0
+        memory = (
+            str(args.test_reaction_memory.resolve())
+            if args.test_reaction_memory
+            else None
+        )
         if args.sync_reactions:
-            reactions = collect_telegram_reactions(
-                config, reaction_memory=args.test_reaction_memory
+            return _telegram_command(
+                config, "sync_reactions", {"reaction_memory": memory}
             )
-            print(
-                f"Telegram reactions checked: {reactions.checked}. Changes: {reactions.changed}. Failed channels: {reactions.failed_channels}."
-            )
-            return int(bool(reactions.failed_channels))
         if not args.listen_telegram:
             config = apply_folder_sources(config, Path(".local"))
         if args.preview_digest:
@@ -1108,29 +1290,30 @@ def main(argv: Sequence[str] | None = None) -> int:
                 print(part.html, end="\n\n")
             return 0
         if args.send_digest:
-            delivery = export_digest(config)
-            _print_dispatch(delivery)
-            return int(
-                bool(delivery.retried or delivery.rejected or delivery.uncertain)
-            )
+            return _telegram_command(config, "send_digest", {})
         if args.test_send_digest is not None:
-            delivery = export_test_digest(
+            return _telegram_command(
                 config,
-                args.test_send_digest,
-                limit=args.test_digest_limit,
-                media_only=args.test_digest_with_media,
-                sources=args.test_digest_source or (),
-                source_file=args.test_digest_file,
-                with_code=args.test_digest_with_code,
-                reaction_memory=args.test_reaction_memory,
-                skip_labeled=args.test_skip_labeled,
+                "test_send_digest",
+                {
+                    "topic": args.test_send_digest,
+                    "limit": args.test_digest_limit,
+                    "media_only": args.test_digest_with_media,
+                    "sources": list(args.test_digest_source or ()),
+                    "source_file": str(args.test_digest_file.resolve())
+                    if args.test_digest_file
+                    else None,
+                    "with_code": args.test_digest_with_code,
+                    "reaction_memory": memory,
+                    "skip_labeled": args.test_skip_labeled,
+                },
             )
-            _print_dispatch(delivery)
-            return int(bool(delivery.rejected or delivery.uncertain))
         if args.undo_test_digest:
-            removed = undo_test_digest(confirmed_removed=args.confirm_test_removed)
-            print(f"Test export cleared. Telegram messages removed: {removed}.")
-            return 0
+            return _telegram_command(
+                config,
+                "undo_test_digest",
+                {"confirmed_removed": args.confirm_test_removed},
+            )
         if args.status:
             _print_status()
             return 0
@@ -1151,12 +1334,18 @@ def main(argv: Sequence[str] | None = None) -> int:
                 processed=result.processed,
                 deferred=result.deferred,
             )
-            scheduled = export_due_digest(config)
+            # The running listener exports on schedule through its session.
+            scheduled = (
+                DispatchResult()
+                if listener_running(Path(".local"))
+                else export_due_digest(config)
+            )
     except (
         ConfigError,
         TelegramSourceError,
         TelegramAuthenticationError,
         RetryDelivery,
+        ListenerBusyError,
     ) as error:
         parser.error(str(error))
 

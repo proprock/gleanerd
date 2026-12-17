@@ -436,6 +436,87 @@ def test_quiet_channel_saves_its_position_without_old_posts(tmp_path):
     ) == (0, 20, [])
 
 
+def test_unread_first_import_skips_posts_the_reader_has_read(tmp_path):
+    client = _HourlyClient(20)
+
+    assert _first_import(
+        tmp_path,
+        client,
+        page_size=5,
+        initial=0,
+        initial_hours=6,
+        now=_AFTER_POST_20,
+        read_through=17,
+    ) == (3, 20, [18, 19, 20])
+    assert client.requests == [(5, 0)]
+
+
+def test_unread_first_import_keeps_the_count_and_hours_limits(tmp_path):
+    client = _HourlyClient(20)
+
+    assert _first_import(
+        tmp_path,
+        client,
+        page_size=5,
+        initial=2,
+        initial_hours=6,
+        now=_AFTER_POST_20,
+        read_through=10,
+    ) == (2, 20, [19, 20])
+    (tmp_path / "hours").mkdir()
+    assert _first_import(
+        tmp_path / "hours",
+        _HourlyClient(20),
+        page_size=5,
+        initial=0,
+        initial_hours=3,
+        now=_AFTER_POST_20,
+        read_through=10,
+    ) == (3, 20, [18, 19, 20])
+
+
+def test_unread_first_import_without_limits_reads_every_unread_post(tmp_path):
+    client = _NewestFirstClient(20)
+
+    assert _first_import(
+        tmp_path, client, page_size=5, initial=0, initial_hours=0, read_through=8
+    ) == (12, 20, list(range(9, 21)))
+
+
+def test_the_read_position_comes_from_the_reader_dialog():
+    from typing import cast
+
+    from telethon import TelegramClient
+    from telethon.errors import RPCError
+    from telethon.tl.functions.messages import GetPeerDialogsRequest
+
+    from gleanerd.sources.telegram import unread_after
+
+    class Client:
+        def __init__(self, reply):
+            self.reply = reply
+
+        async def __call__(self, request):
+            assert isinstance(request, GetPeerDialogsRequest)
+            if isinstance(self.reply, Exception):
+                raise self.reply
+            return self.reply
+
+    channel = Channel(
+        1234, "Fixture", ChatPhotoEmpty(), _DATE, broadcast=True, access_hash=5
+    )
+    dialog = SimpleNamespace(dialogs=[SimpleNamespace(read_inbox_max_id=17)])
+    assert (
+        asyncio.run(unread_after(cast(TelegramClient, Client(dialog)), "n", channel))
+        == 17
+    )
+    failure = RPCError(None, "CHANNEL_PRIVATE")
+    assert (
+        asyncio.run(unread_after(cast(TelegramClient, Client(failure)), "n", channel))
+        is None
+    )
+
+
 def test_negative_initial_hours_are_rejected():
     from gleanerd.config import ConfigError, telegram_initial_history_hours
 

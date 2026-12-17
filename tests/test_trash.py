@@ -162,3 +162,29 @@ def test_a_fixed_folder_post_without_its_marker_goes_to_trash(db):
 
     assert part.rejected == ((item.id, 1),)
     assert "No required marker" in part.html
+
+
+def test_an_owner_reaction_on_a_trash_post_marks_its_rejection(db, capsys):
+    from gleanerd.decisions import print_decisions
+    from gleanerd.export.delivery import dispatch_pending
+    from gleanerd.reactions import rejection_reactions, sync_reactions
+
+    class Sender:
+        def send(self, destination, html, /):
+            return 77
+
+    class Reader:
+        def read_reactions(self, destination, ids):
+            assert (destination, ids) == (_TRASH, (77,))
+            return {77: "👎"}
+
+    _advert(db)
+    parts = trash_parts(db, _CONFIG, now=_NOW, limit=10)
+    assert stage_edition(db, "manual/1", parts, now=_NOW)
+    assert dispatch_pending(db, Sender(), clock=lambda: _NOW).sent == 1
+    assert sync_reactions(db, (_TRASH,), Reader(), now=_NOW).changed == 1
+
+    assert rejection_reactions(db) == {(1, 1): "👎"}
+    print_decisions(db, limit=5, outcome="rejected", publication_id=None, history=False)
+    (line,) = capsys.readouterr().out.splitlines()
+    assert '"owner_reaction": "👎"' in line and '"owner_meaning": "no"' in line

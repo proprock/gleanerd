@@ -234,6 +234,10 @@ for an existing one. Each rejected publication of the comparison window is
 sent once per revision with its text, source link and reason: `#ignore` with
 the matched criteria, or `#rejected` with the selection reason. Repeats,
 skipped posts and posts kept in an uncertain topic are not rejections.
+The owner's reaction on a trash post answers "rightly rejected?": 👎 marks a
+false rejection, 👍 a right one. `--sync-reactions` (or an export) reads them,
+`--decisions --outcome rejected` shows them as `owner_reaction` and
+`owner_meaning`, and `--status` counts them, to tune the rules.
 
 `summary` (true by default) makes the bot post a short summary below each
 nonempty export in every channel: publications decided, duplicates and
@@ -248,6 +252,16 @@ the summary waits and is retried. Independently of this option, the reader
 session marks each channel with new news as unread, because posts sent through
 the reader's own account do not raise its unread counter. The test export does
 the same, and `--undo-test-digest` also removes its summary.
+
+The bot summary carries a «✅ Прочитано» button. The listener answers it (it
+holds the reader session, so it must be running): the reader's press marks
+each Telegram source of the news sent to that channel read up to its newest
+original there, rejected posts in the trash channel included, then the button
+shows the time. Telegram marks a channel read only up to one message, as
+opening that original from its link would, so older posts of the same source
+sent to other channels are marked too. Only the reader's own account may
+press it; after a Telegram flood limit the remaining sources wait for the next
+press.
 
 Original albums and unprotected, non-expiring photos and documents are reused
 without downloading. The announcement and links become the caption (up to
@@ -299,7 +313,10 @@ A new channel, one without a saved position, imports its posts of the last
 number when it is positive. With `initial_history_hours = 0` the channel imports
 its `initial_history` latest posts instead, and with both zero it only saves the
 position of its latest post, so it starts with posts published after the first
-start. Later starts recover newer history from the saved cursor in pages of
+start. With `initial_history_unread = true` the first import also skips
+posts the reader has already read in Telegram (the channel's read mark at that
+moment); the hours and count limits still apply. Later starts recover newer
+history from the saved cursor, not from the read mark, in pages of
 `history_page_size` posts. Live posts, captions and edits are stored as they arrive. Albums
 settle for five seconds before processing.
 
@@ -313,7 +330,19 @@ initial_history_hours = 24
 # position. With the window: the most posts it imports; 0 means no limit.
 # A count larger than history_page_size is read in several pages.
 initial_history = 0
+# A new channel imports only posts unread in Telegram, within the limits above.
+initial_history_unread = false
 ```
+
+While the listener runs it owns the Telegram session: it holds
+`.local/listener.lock`, and `--send-digest`, `--sync-reactions`,
+`--test-send-digest` and `--undo-test-digest` hand their work to it through
+the database and print its outcome, so the reader's session is never open in
+two processes (Telegram may revoke a session used twice at once). Details of
+a handed-over run go to the listener's log. With `[export.schedule]` the
+listener also exports on schedule, and a regular cycle leaves the scheduled
+export to it. Requests use the configuration the listener started with;
+restart it after changing channels or topics. A second listener is refused.
 
 `--telegram-page-size N` and `--telegram-initial-history N` override these
 keys for one `--listen-telegram` run. The initial count applies only to

@@ -1,6 +1,7 @@
 import json
 import re
 from contextlib import closing
+from dataclasses import dataclass
 from http.client import HTTPException, HTTPSConnection
 
 from gleanerd.config import ConfigError, Destination
@@ -13,6 +14,28 @@ from gleanerd.export.telegram import (
 
 _TOKEN = re.compile(r"[0-9]+:[A-Za-z0-9_-]+")
 _MAX_REPLY = 32768
+# Updates may carry whole channel posts, so a poll asks for few at a time and
+# accepts a larger reply.
+_POLL_UPDATES = 20
+_MAX_POLL_REPLY = 1 << 20
+# A long poll holds the connection open this long before Telegram answers.
+_POLL_SECONDS = 25
+READ_CALLBACK = "read"
+
+
+def read_button(text: str = "✅ Прочитано") -> dict[str, object]:
+    """The summary's button that marks processed source posts read."""
+    return {"inline_keyboard": [[{"text": text, "callback_data": READ_CALLBACK}]]}
+
+
+@dataclass(frozen=True)
+class ButtonPress:
+    update_id: int
+    callback_id: str
+    user_id: int
+    data: str
+    chat_id: int | None
+    message_id: int | None
 
 
 class BotSender:
@@ -24,16 +47,23 @@ class BotSender:
         self._token = token
         self._timeout = timeout
 
-    def send(self, destination: Destination, html: str, /) -> int:
-        result = self._request(
-            "sendMessage",
-            {
-                "chat_id": destination,
-                "text": html,
-                "parse_mode": "HTML",
-                "link_preview_options": {"is_disabled": True},
-            },
-        )
+    def send(
+        self,
+        destination: Destination,
+        html: str,
+        /,
+        *,
+        reply_markup: dict[str, object] | None = None,
+    ) -> int:
+        data: dict[str, object] = {
+            "chat_id": destination,
+            "text": html,
+            "parse_mode": "HTML",
+            "link_preview_options": {"is_disabled": True},
+        }
+        if reply_markup is not None:
+            data["reply_markup"] = reply_markup
+        result = self._request("sendMessage", data)
         message_id = _positive_message_id(result)
         if message_id is None:
             raise UncertainDelivery(
@@ -49,10 +79,56 @@ class BotSender:
             raise UncertainDelivery("Telegram did not report the bot's username.")
         return name
 
-    def _request(self, method: str, data: dict[str, object]) -> object:
+    def button_presses(self, offset: int | None) -> list[ButtonPress]:
+        """Wait up to a long poll for button presses after ``offset``."""
+        data: dict[str, object] = {
+            "timeout": _POLL_SECONDS,
+            "limit": _POLL_UPDATES,
+            "allowed_updates": ["callback_query"],
+        }
+        if offset is not None:
+            data["offset"] = offset
+        result = self._request(
+            "getUpdates",
+            data,
+            timeout=_POLL_SECONDS + 10,
+            max_reply=_MAX_POLL_REPLY,
+        )
+        presses = []
+        for update in result if isinstance(result, list) else []:
+            press = _button_press(update)
+            if press is not None:
+                presses.append(press)
+            elif isinstance(update, dict) and type(update.get("update_id")) is int:
+                presses.append(ButtonPress(update["update_id"], "", 0, "", None, None))
+        return presses
+
+    def answer(self, callback_id: str, text: str) -> None:
+        self._request(
+            "answerCallbackQuery", {"callback_query_id": callback_id, "text": text}
+        )
+
+    def relabel(self, chat_id: int, message_id: int, text: str) -> None:
+        self._request(
+            "editMessageReplyMarkup",
+            {
+                "chat_id": chat_id,
+                "message_id": message_id,
+                "reply_markup": read_button(text),
+            },
+        )
+
+    def _request(
+        self,
+        method: str,
+        data: dict[str, object],
+        *,
+        timeout: float | None = None,
+        max_reply: int = _MAX_REPLY,
+    ) -> object:
         payload = json.dumps(data, ensure_ascii=False).encode()
         with closing(
-            HTTPSConnection("api.telegram.org", timeout=self._timeout)
+            HTTPSConnection("api.telegram.org", timeout=timeout or self._timeout)
         ) as connection:
             try:
                 connection.connect()
@@ -68,12 +144,38 @@ class BotSender:
                     headers={"Content-Type": "application/json"},
                 )
                 response = connection.getresponse()
-                body = response.read(_MAX_REPLY + 1)
+                body = response.read(max_reply + 1)
             except OSError, HTTPException:
                 raise UncertainDelivery(
                     "Telegram confirmation was interrupted."
                 ) from None
-            return _response_result(response.status, body)
+            return _response_result(response.status, body, max_reply)
+
+
+def _button_press(update: object) -> ButtonPress | None:
+    if not isinstance(update, dict) or type(update.get("update_id")) is not int:
+        return None
+    query = update.get("callback_query")
+    if not isinstance(query, dict):
+        return None
+    sender = query.get("from")
+    user_id = sender.get("id") if isinstance(sender, dict) else None
+    callback_id = query.get("id")
+    if type(user_id) is not int or not isinstance(callback_id, str):
+        return None
+    message = query.get("message")
+    chat = message.get("chat") if isinstance(message, dict) else None
+    chat_id = chat.get("id") if isinstance(chat, dict) else None
+    message_id = message.get("message_id") if isinstance(message, dict) else None
+    data = query.get("data")
+    return ButtonPress(
+        update["update_id"],
+        callback_id,
+        user_id,
+        data if isinstance(data, str) else "",
+        chat_id if type(chat_id) is int else None,
+        message_id if type(message_id) is int else None,
+    )
 
 
 def _positive_message_id(result: object) -> int | None:
@@ -81,9 +183,9 @@ def _positive_message_id(result: object) -> int | None:
     return message_id if type(message_id) is int and message_id > 0 else None
 
 
-def _response_result(status: int, body: bytes) -> object:
+def _response_result(status: int, body: bytes, max_reply: int = _MAX_REPLY) -> object:
     try:
-        reply = json.loads(body) if len(body) <= _MAX_REPLY else None
+        reply = json.loads(body) if len(body) <= max_reply else None
     except UnicodeError, ValueError:
         reply = None
     if isinstance(reply, dict):

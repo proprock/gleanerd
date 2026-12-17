@@ -14,7 +14,7 @@ from gleanerd.publications import Publication
 
 # Bump when the schema changes. During development an older database is
 # recreated rather than migrated (see AGENTS.md).
-SCHEMA_VERSION = 27
+SCHEMA_VERSION = 30
 
 _TABLES = """
 CREATE TABLE IF NOT EXISTS sources (
@@ -143,6 +143,26 @@ CREATE TABLE IF NOT EXISTS deliveries (
     UNIQUE (edition_key, part_number)
 );
 
+-- The newest message of each Telegram source marked read in the reader's account.
+CREATE TABLE IF NOT EXISTS telegram_read_marks (
+    source_id TEXT PRIMARY KEY NOT NULL REFERENCES sources(id),
+    message_id INTEGER NOT NULL CHECK (message_id > 0),
+    marked_at TEXT NOT NULL
+);
+
+-- Telegram commands handed to the running listener, which owns the session.
+CREATE TABLE IF NOT EXISTS telegram_requests (
+    id INTEGER PRIMARY KEY,
+    command TEXT NOT NULL,
+    arguments TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending'
+        CHECK (status IN ('pending', 'running', 'done', 'failed')),
+    exit_code INTEGER,
+    output TEXT,
+    created_at TEXT NOT NULL,
+    finished_at TEXT
+);
+
 -- Rejected publications sent to the trash channel, at most once per revision.
 CREATE TABLE IF NOT EXISTS delivery_trash (
     publication_id INTEGER NOT NULL REFERENCES publications(id) ON DELETE CASCADE,
@@ -181,16 +201,24 @@ CREATE TABLE IF NOT EXISTS telegram_test_parts (
     message_ids TEXT
 );
 
+-- A message whose owner reaction is read: a story version, or a rejected
+-- publication revision shown in the trash channel.
 CREATE TABLE IF NOT EXISTS telegram_reaction_targets (
     destination TEXT NOT NULL,
     message_id INTEGER NOT NULL,
-    story_id TEXT NOT NULL,
-    number INTEGER NOT NULL,
+    story_id TEXT,
+    number INTEGER,
+    publication_id INTEGER REFERENCES publications(id) ON DELETE CASCADE,
+    revision INTEGER,
     is_test INTEGER NOT NULL CHECK (is_test IN (0, 1)),
     active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
     checked_at TEXT,
     PRIMARY KEY (destination, message_id),
-    FOREIGN KEY (story_id, number) REFERENCES story_updates (story_id, number)
+    FOREIGN KEY (story_id, number) REFERENCES story_updates (story_id, number),
+    CHECK ((story_id IS NOT NULL AND number IS NOT NULL
+            AND publication_id IS NULL AND revision IS NULL)
+        OR (story_id IS NULL AND number IS NULL
+            AND publication_id IS NOT NULL AND revision IS NOT NULL))
 );
 
 CREATE TABLE IF NOT EXISTS telegram_reaction_observations (
@@ -1289,3 +1317,69 @@ def _as_utc(value: datetime | None) -> str | None:
     if value.utcoffset() is None:
         raise ValueError("Publication and source timestamps must include a time zone.")
     return value.astimezone(UTC).isoformat(timespec="microseconds")
+
+
+def read_mark_targets(
+    db: sqlite3.Connection, destination: str
+) -> dict[str, tuple[int, int]]:
+    """Telegram sources to mark read for news sent to one output channel.
+
+    Maps a source to its channel ID and the newest of its posts behind any
+    story or rejected publication sent to ``destination``, album members
+    included. Sources already marked that far are left out. Telegram marks a
+    channel read up to one post, as opening the newest original would.
+    """
+    rows = db.execute(
+        """
+        WITH sent AS (
+            SELECT ss.publication_id
+            FROM delivery_updates du
+            JOIN deliveries d
+              ON d.destination = du.destination AND d.delivery_key = du.delivery_key
+            JOIN story_sources ss ON ss.story_id = du.story_id
+            WHERE d.destination = :destination AND d.status = 'sent'
+            UNION
+            SELECT dt.publication_id
+            FROM delivery_trash dt
+            JOIN deliveries d
+              ON d.destination = dt.destination AND d.delivery_key = dt.delivery_key
+            WHERE d.destination = :destination AND d.status = 'sent'
+        ),
+        posts AS (
+            SELECT p.source_id, CAST(p.native_id AS INTEGER) AS message_id
+            FROM sent JOIN publications p ON p.id = sent.publication_id
+            UNION ALL
+            SELECT m.source_id, m.message_id
+            FROM sent
+            JOIN publications p ON p.id = sent.publication_id
+            JOIN telegram_album_members m
+              ON m.source_id = p.source_id AND m.anchor = p.native_id
+        )
+        SELECT posts.source_id, s.native_identity, max(posts.message_id) AS mark
+        FROM posts
+        JOIN sources s ON s.id = posts.source_id AND s.kind = 'telegram'
+        LEFT JOIN telegram_read_marks r ON r.source_id = posts.source_id
+        GROUP BY posts.source_id
+        HAVING mark > 0 AND (max(r.message_id) IS NULL OR mark > max(r.message_id))
+        """,
+        {"destination": destination},
+    )
+    return {
+        source_id: (int(channel), int(mark))
+        for source_id, channel, mark in rows
+        if str(channel).isdecimal()
+    }
+
+
+def save_read_mark(
+    db: sqlite3.Connection, source_id: str, message_id: int, marked_at: str
+) -> None:
+    with write_transaction(db):
+        db.execute(
+            """INSERT INTO telegram_read_marks (source_id, message_id, marked_at)
+            VALUES (?, ?, ?)
+            ON CONFLICT (source_id) DO UPDATE SET
+                message_id = max(message_id, excluded.message_id),
+                marked_at = excluded.marked_at""",
+            (source_id, message_id, marked_at),
+        )

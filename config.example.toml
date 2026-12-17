@@ -37,13 +37,15 @@ folder = "news"
 # position imports its posts of the last initial_history_hours hours (0 turns
 # the window off), at most initial_history of them when that is positive.
 # Without the window it imports initial_history latest posts; both 0 only
-# save its position.
+# save its position. initial_history_unread = true also skips posts already
+# read in Telegram.
 # [telegram]
 # Telegram folder holding the output channels the listener creates.
 # output_folder = "GleanerD"
 # history_page_size = 50
 # initial_history_hours = 24
 # initial_history = 0
+# initial_history_unread = false
 
 # An input folder: use the exact title of a Telegram folder in the signed-in
 # user account. A post is routed among the topics of its story's first post's

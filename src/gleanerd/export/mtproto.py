@@ -1,8 +1,14 @@
 """Publish through the owner-authorized Telegram user session."""
 
 import sqlite3
-from asyncio import Runner, wait_for
-from collections.abc import Awaitable, Collection, Generator
+from asyncio import (
+    AbstractEventLoop,
+    Runner,
+    get_running_loop,
+    run_coroutine_threadsafe,
+    wait_for,
+)
+from collections.abc import Awaitable, Collection, Coroutine, Generator
 from contextlib import AsyncExitStack, closing, contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -38,7 +44,7 @@ _TIMEOUT = 30
 class MtprotoSender:
     def __init__(
         self,
-        runner: Runner,
+        runner: Runner | _LoopRunner,
         client: TelegramClient,
         destinations: Collection[Destination],
     ):
@@ -333,8 +339,61 @@ def _available_media(
     return None
 
 
+class _LoopRunner:
+    """Run coroutines on the listener's event loop from an export thread."""
+
+    def __init__(self, loop: AbstractEventLoop) -> None:
+        self._loop = loop
+
+    def run[T](self, coroutine: Coroutine[object, object, T]) -> T:
+        if self._loop.is_closed():
+            coroutine.close()
+            raise OSError("The Telegram listener has stopped.")
+        try:
+            running = get_running_loop()
+        except RuntimeError:
+            running = None
+        if running is self._loop:
+            coroutine.close()
+            raise RuntimeError("Run MTProto export in a worker thread of the listener.")
+        return run_coroutine_threadsafe(coroutine, self._loop).result()
+
+
+_shared: tuple[TelegramClient, AbstractEventLoop] | None = None
+
+
+@contextmanager
+def share_listener_client(
+    client: TelegramClient, loop: AbstractEventLoop
+) -> Generator[None]:
+    """Let exports in this process use the listener's connected session."""
+    global _shared
+    _shared = (client, loop)
+    try:
+        yield
+    finally:
+        _shared = None
+
+
 @contextmanager
 def open_mtproto_sender(
+    data_dir: Path, destinations: Collection[Destination]
+) -> Generator[MtprotoSender]:
+    """Use the listener's client when it runs here, else a private session snapshot.
+
+    One process holds the session at a time: a second connection with the
+    same authorization key risks Telegram revoking it.
+    """
+    if _shared is not None:
+        client, loop = _shared
+        yield MtprotoSender(_LoopRunner(loop), client, destinations)
+        return
+    with _own_mtproto_sender(data_dir, destinations) as sender:
+        yield sender
+
+
+@contextmanager
+def _own_mtproto_sender(
     data_dir: Path, destinations: Collection[Destination]
 ) -> Generator[MtprotoSender]:
     """Take a private session snapshot so the reader keeps its own SQLite connection."""

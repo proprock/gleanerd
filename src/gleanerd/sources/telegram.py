@@ -1,5 +1,6 @@
 import logging
 import os
+import sys
 from asyncio import sleep
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
@@ -12,8 +13,10 @@ from typing import Protocol
 
 from telethon import TelegramClient, events, utils
 from telethon.errors import FloodWaitError, RPCError
+from telethon.tl.functions.messages import GetPeerDialogsRequest
 from telethon.tl.types import (
     Channel,
+    InputDialogPeer,
     Message,
     MessageEmpty,
     MessageMediaDocument,
@@ -292,13 +295,19 @@ async def _import_latest(
     initial: int,
     initial_hours: int,
     now: datetime,
+    read_through: int | None = None,
 ) -> int:
-    """Save the first position, importing the configured recent posts."""
+    """Save the first position, importing the configured recent posts.
+
+    ``read_through`` is the newest post the reader has read in Telegram;
+    older posts are not imported.
+    """
     cutoff = now - timedelta(hours=initial_hours) if initial_hours else None
-    importing = bool(initial or cutoff)
+    unread = read_through is not None
+    importing = bool(initial or cutoff or unread)
     collected: list[object] = []
     newest = 0
-    remaining = initial or (None if cutoff else 1)
+    remaining = initial or (None if cutoff or unread else 1)
     offset_id = 0
     while True:
         limit = page_size if remaining is None else min(page_size, remaining)
@@ -316,12 +325,15 @@ async def _import_latest(
         recent = [
             message
             for message in page
-            if cutoff is None
-            or (
-                isinstance(message, Message)
-                and message.date is not None
-                and message.date >= cutoff
+            if (
+                cutoff is None
+                or (
+                    isinstance(message, Message)
+                    and message.date is not None
+                    and message.date >= cutoff
+                )
             )
+            and (read_through is None or getattr(message, "id", 0) > read_through)
         ]
         collected.extend(recent)
         if len(page) < limit or not ids or len(recent) < len(page):
@@ -363,8 +375,12 @@ async def reconcile_history(
     initial: int = TelegramHistory.initial,
     initial_hours: int = TelegramHistory.initial_hours,
     now: datetime | None = None,
+    read_through: int | None = None,
 ) -> int:
-    """Store posts newer than the saved position, or start one."""
+    """Store posts newer than the saved position, or start one.
+
+    ``read_through`` limits a first import to posts unread in Telegram.
+    """
     if not 1 <= page_size <= 100:
         raise ValueError("Telegram history page size must be between 1 and 100.")
     if initial < 0:
@@ -381,6 +397,7 @@ async def reconcile_history(
             initial=initial,
             initial_hours=initial_hours,
             now=now or datetime.now(UTC),
+            read_through=read_through,
         )
 
     received = 0
@@ -414,6 +431,25 @@ async def reconcile_history(
         if len(page) < page_size:
             return received
         cursor = highest_id
+
+
+async def unread_after(
+    client: TelegramClient, source_id: str, channel: Channel
+) -> int | None:
+    """The newest post the reader has read in this channel, if Telegram says."""
+    try:
+        peer = InputDialogPeer(utils.get_input_peer(channel))
+        reply = await client(GetPeerDialogsRequest([peer]))
+    except (RPCError, TypeError) as error:
+        print(
+            f"Telegram source '{source_id}': read position unknown, "
+            f"importing by time and count only. {error}",
+            file=sys.stderr,
+        )
+        return None
+    dialogs = getattr(reply, "dialogs", None) or ()
+    position = getattr(dialogs[0], "read_inbox_max_id", None) if dialogs else None
+    return position if type(position) is int and position >= 0 else None
 
 
 async def watch_channel(
@@ -467,6 +503,13 @@ async def watch_channel(
                     client, selected, lambda item: save_publication(db, item)
                 )
                 channel = resolved
+            read_mark = (
+                await unread_after(client, source_id, channel)
+                if history.unread
+                and isinstance(client, TelegramClient)
+                and read_history_cursor(db, source_id) is None
+                else None
+            )
             await reconcile_history(
                 client,
                 db,
@@ -475,6 +518,7 @@ async def watch_channel(
                 page_size=history.page_size,
                 initial=history.initial,
                 initial_hours=history.initial_hours,
+                read_through=read_mark,
             )
         except FloodWaitError as error:
             record_fetch_failure(
