@@ -234,14 +234,18 @@ def publish_questionnaire(
     items: Sequence[QuestionnaireItem],
     *,
     now: datetime,
-) -> int:
-    """Send questions first, then assistant decisions; return the items sent.
+) -> str:
+    """Send questions first, then assistant decisions; return the batch.
 
     Every item is checked before the first message is sent. Each sent item is
     journaled at once, so an interrupted run leaves its messages deletable.
     """
     versions = [_version(db, config, item) for item in items]
     batch = now.isoformat(timespec="seconds")
+    db.execute(
+        "INSERT INTO label_batches (batch, destination) VALUES (?, ?)",
+        (batch, destination),
+    )
     ordered = sorted(
         zip(items, versions, strict=True), key=lambda pair: pair[0].kind != "question"
     )
@@ -292,4 +296,178 @@ def publish_questionnaire(
         db.execute(
             "UPDATE label_questions SET message_id = ? WHERE id = ?", (message, row)
         )
-    return len(ordered)
+    return batch
+
+
+class SummarySender(Protocol):
+    def send(
+        self,
+        destination: int,
+        html: str,
+        /,
+        *,
+        reply_markup: dict[str, object] | None = None,
+    ) -> int: ...
+
+
+def send_summary(
+    db: Connection,
+    bot: SummarySender,
+    destination: int,
+    batch: str,
+    *,
+    keyboard: dict[str, object],
+) -> int:
+    """Send the closing summary with «Submit» and journal it."""
+    questions, decisions = db.execute(
+        """SELECT sum(kind = 'question'), sum(kind = 'assistant')
+        FROM label_questions WHERE batch = ?""",
+        (batch,),
+    ).fetchone()
+    html = (
+        f"<b>Questionnaire</b>: {questions or 0} questions, "
+        f"{decisions or 0} assistant decisions. Answer, then press «Submit»."
+    )
+    message = bot.send(destination, html, reply_markup=keyboard)
+    db.execute(
+        "UPDATE label_batches SET summary_message_id = ? WHERE batch = ?",
+        (message, batch),
+    )
+    return message
+
+
+@dataclass(frozen=True)
+class Outcome:
+    outcome: str
+    answer: str | None
+    origin: Literal["owner", "assistant_confirmed"] | None
+
+
+def resolve_answer(
+    kind: str,
+    shown: str,
+    alternative: str | None,
+    options: Sequence[str],
+    reaction: str | None,
+    reply: int | None,
+) -> Outcome:
+    """Turn the owner's reaction or numbered reply into an outcome and a label.
+
+    A reply names the answer and overrides a reaction. On a question 👍 keeps
+    the shown decision, 👎 takes the alternative, 🤔 skips and no answer
+    returns it for a later questionnaire. On an assistant decision no answer
+    confirms it and 👎 returns it as a question.
+    """
+    if reply is not None:
+        return Outcome("replied", options[reply - 1], "owner")
+    if kind == "question":
+        if reaction == "👍":
+            return Outcome("shown", shown, "owner")
+        if reaction == "👎":
+            return Outcome("alternative", alternative, "owner")
+        if reaction == "🤔":
+            return Outcome("skipped", None, None)
+        return Outcome("returned", None, None)
+    if reaction == "👎":
+        return Outcome("returned", None, None)
+    return Outcome("shown", shown, "assistant_confirmed")
+
+
+def parse_reply(text: str, options: Sequence[str]) -> int:
+    """The answer number of a reply; ConfigError names what to fix."""
+    value = text.strip()
+    if not value.isdecimal() or not 1 <= int(value) <= len(options):
+        raise ConfigError(
+            f"Reply '{value[:20]}' is not a number from 1 to {len(options)}."
+        )
+    return int(value)
+
+
+@dataclass(frozen=True)
+class OpenItem:
+    id: int
+    kind: str
+    story_id: str
+    number: int
+    shown: str
+    alternative: str | None
+    options: list[str]
+    message_id: int | None
+    news_ids: list[int]
+
+
+def batch_items(db: Connection, batch: str) -> list[OpenItem]:
+    return [
+        OpenItem(
+            row["id"],
+            row["kind"],
+            row["story_id"],
+            row["number"],
+            row["shown_answer"],
+            row["alternative"],
+            json.loads(row["options"]),
+            row["message_id"],
+            json.loads(row["news_message_ids"] or "[]"),
+        )
+        for row in db.execute(
+            "SELECT * FROM label_questions WHERE batch = ? ORDER BY id", (batch,)
+        )
+    ]
+
+
+def summary_batch(db: Connection, destination: int, message_id: int) -> str | None:
+    """The questionnaire whose summary this is, until it is deleted."""
+    row = db.execute(
+        """SELECT batch FROM label_batches WHERE destination = ?
+        AND summary_message_id = ? AND deleted_at IS NULL""",
+        (destination, message_id),
+    ).fetchone()
+    return None if row is None else row[0]
+
+
+def record_answers(
+    db: Connection,
+    batch: str,
+    reactions: dict[int, str | None],
+    replies: dict[int, int],
+    now: datetime,
+) -> dict[str, int]:
+    """Store outcomes and labels once; return counts by outcome.
+
+    ``reactions`` and ``replies`` are keyed by questionnaire item id.
+    """
+    counts: dict[str, int] = {}
+    stamp = now.isoformat()
+    with write_transaction(db):
+        for item in batch_items(db, batch):
+            result = resolve_answer(
+                item.kind,
+                item.shown,
+                item.alternative,
+                item.options,
+                reactions.get(item.id),
+                replies.get(item.id),
+            )
+            counts[result.outcome] = counts.get(result.outcome, 0) + 1
+            db.execute(
+                "UPDATE label_questions SET outcome = ? WHERE id = ?",
+                (result.outcome, item.id),
+            )
+            if result.answer is not None:
+                db.execute(
+                    """INSERT OR REPLACE INTO labels
+                    (story_id, number, answer, origin, question_id, labeled_at)
+                    VALUES (?, ?, ?, ?, ?, ?)""",
+                    (
+                        item.story_id,
+                        item.number,
+                        result.answer,
+                        result.origin,
+                        item.id,
+                        stamp,
+                    ),
+                )
+        db.execute(
+            "UPDATE label_batches SET submitted_at = ? WHERE batch = ?", (stamp, batch)
+        )
+    return counts

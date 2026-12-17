@@ -36,7 +36,7 @@ from gleanerd.digest import (
     describe_digest_entries,
     is_source_url,
 )
-from gleanerd.export.bot import BotSender
+from gleanerd.export.bot import BotSender, submit_keyboard
 from gleanerd.export.channels import (
     apply_topic_channels,
     ensure_labeling_channel,
@@ -59,8 +59,10 @@ from gleanerd.export.delivery import (
 )
 from gleanerd.export.labeling import (
     LabelSender,
+    SummarySender,
     publish_questionnaire,
     read_questionnaire,
+    send_summary,
 )
 from gleanerd.export.mtproto import open_mtproto_sender, share_listener_client
 from gleanerd.export.reaction_memory import (
@@ -604,33 +606,46 @@ def export_questionnaire(
     *,
     data_dir: Path = Path(".local"),
     sender: LabelSender | None = None,
+    bot: SummarySender | None = None,
 ) -> int:
-    """Publish the assistant's questionnaire to the labeling channel (L117)."""
+    """Publish the assistant's questionnaire to the labeling channel (L117).
+
+    Returns the number of items sent; the bot's summary with «Submit» ends it.
+    """
     destination = labeling_channel(data_dir)
     if destination is None:
         raise ConfigError(
             "The labeling channel does not exist yet; start the listener with "
             "the service bot first."
         )
+    if bot is None:
+        token = os.environ.get("GLEANERD_TELEGRAM_BOT_TOKEN")
+        if not token:
+            raise ConfigError(
+                "Set GLEANERD_TELEGRAM_BOT_TOKEN: the questionnaire ends with the "
+                "bot's «Submit» button."
+            )
+        bot = BotSender(token)
     items = read_questionnaire(questionnaire)
     with (
         export_lock(data_dir),
         closing(open_database(data_dir / "gleanerd.sqlite3")) as db,
         ExitStack() as stack,
     ):
-        open_items = db.execute(
-            "SELECT 1 FROM label_questions WHERE outcome IS NULL LIMIT 1"
-        ).fetchone()
-        if open_items is not None:
+        if db.execute(
+            "SELECT 1 FROM label_batches WHERE deleted_at IS NULL LIMIT 1"
+        ).fetchone():
             raise ConfigError(
                 "A questionnaire is still open; press «Submit» in the labeling "
                 "channel first."
             )
         if sender is None:
             sender = stack.enter_context(open_mtproto_sender(data_dir, (destination,)))
-        return publish_questionnaire(
+        batch = publish_questionnaire(
             db, config, sender, destination, items, now=_utc_now()
         )
+        send_summary(db, bot, destination, batch, keyboard=submit_keyboard())
+        return len(items)
 
 
 def _source_urls(entry: DigestEntry) -> list[str]:

@@ -23,6 +23,29 @@ _POLL_SECONDS = 25
 READ_CALLBACK = "read"
 CONFIRM_PREFIX = "confirm:"
 CANCEL_CALLBACK = "cancel"
+SUBMIT_CALLBACK = "label"
+SUBMIT_CONFIRM_PREFIX = "label_confirm:"
+SUBMIT_CANCEL_CALLBACK = "label_cancel"
+
+
+def submit_keyboard(*, confirm_stamp: int | None = None) -> dict[str, object]:
+    """The «Submit» button under a labeling questionnaire, or its confirmation."""
+    if confirm_stamp is not None:
+        return {
+            "inline_keyboard": [
+                [
+                    {
+                        "text": "⚠️ Confirm submit",
+                        "callback_data": f"{SUBMIT_CONFIRM_PREFIX}{confirm_stamp}",
+                        "style": "danger",
+                    },
+                    {"text": "Cancel", "callback_data": SUBMIT_CANCEL_CALLBACK},
+                ]
+            ]
+        }
+    return {
+        "inline_keyboard": [[{"text": "📨 Submit", "callback_data": SUBMIT_CALLBACK}]]
+    }
 
 
 def summary_keyboard(

@@ -226,7 +226,12 @@ publishes it with `--label-export FILE`: a JSON list of items with `kind`
 question's answer is the alternative to the current decision; an assistant
 item's answer is the assistant's own decision. At most 10 questions and 20
 assistant decisions are sent, and a new questionnaire waits until the open
-one is submitted.
+one is submitted. The bot's summary ends it with «📨 Submit»: after a
+confirmation the press reads the owner's reactions and numbered replies,
+stores the labels, deletes the questionnaire with the replies and leaves the
+sources unread. A reply that is not a valid number stops the submit until it
+is edited; after a Telegram limit the button stays and a second press only
+deletes.
 
 News is published as the Telegram reader account through MTProto, using an
 owner-only temporary copy of its session. The account needs permission to post

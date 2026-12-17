@@ -121,6 +121,7 @@ def test_a_routed_decision_is_not_a_candidate(db):
 
 def test_a_labeled_version_is_not_asked_again(db):
     _story(db, "a", "news.games", "Closest topic 'news.games' by 0.20.")
+    db.execute("INSERT INTO label_batches (batch, destination) VALUES ('b', -1)")
     db.execute(
         """INSERT INTO label_questions (batch, kind, story_id, number, shown_answer,
         shown_reason, options) VALUES ('b', 'assistant', 'a', 1, 'news.games', 'r', '[]')"""

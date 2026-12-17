@@ -3,7 +3,7 @@
 Schema 38 adds the publications_retrieved index on publications.retrieved_at,
 which the recent-story lookup filters on (L120). Schema 39 adds the empty
 candidate_ages table, filled by live processing from then on (L121). Schema
-40 adds the empty label_questions and labels tables of the labeling
+40 adds the empty label_batches, label_questions and labels tables of the labeling
 questionnaire (L117). Stop the listener and any export first. The script
 refuses a database whose structure differs from schema 37, backs it up next
 to itself, adds them and checks that the result matches a freshly created
@@ -24,8 +24,8 @@ from gleanerd.storage import SCHEMA_VERSION, open_database
 
 _FROM, _TO = 37, 40
 _INDEX = "publications_retrieved"
-# In creation order: labels references label_questions.
-_TABLES = ("candidate_ages", "label_questions", "labels")
+# In creation order: each label table references the one before it.
+_TABLES = ("candidate_ages", "label_batches", "label_questions", "labels")
 
 
 def _structure(db: sqlite3.Connection) -> dict[str, object]:

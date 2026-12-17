@@ -1,5 +1,6 @@
 """Publishing a labeling questionnaire to the labeling channel (L117)."""
 
+import asyncio
 import json
 from contextlib import closing
 from datetime import UTC, datetime
@@ -42,7 +43,7 @@ class _Sender:
     def __init__(self):
         self.sent = []
 
-    def send(self, destination, html, /):
+    def send(self, destination, html, /, *, reply_markup=None):
         self.sent.append((destination, None, html))
         return len(self.sent)
 
@@ -102,8 +103,9 @@ def test_questions_come_first_and_reply_to_their_news_post(db):
         QuestionnaireItem("question", "a", 1, "news.science", "About research."),
     ]
 
-    assert publish_questionnaire(db, _CONFIG, sender, _CHANNEL, items, now=_NOW) == 2
+    batch = publish_questionnaire(db, _CONFIG, sender, _CHANNEL, items, now=_NOW)
 
+    assert batch == _NOW.isoformat()
     news, question, decision = sender.sent
     assert news[1] is None and "Story a" in news[2]
     assert question[1] == 1
@@ -199,6 +201,268 @@ def test_a_new_questionnaire_waits_until_the_open_one_is_submitted(
     sender = _Sender()
 
     with pytest.raises(ConfigError, match="still open"):
-        export_questionnaire(_CONFIG, path, data_dir=tmp_path, sender=sender)
+        export_questionnaire(
+            _CONFIG, path, data_dir=tmp_path, sender=sender, bot=_Sender()
+        )
 
     assert sender.sent == []
+
+
+def test_a_reply_number_overrides_the_reaction():
+    from gleanerd.export.labeling import resolve_answer
+
+    options = ["news.games", "news.science", "ignore"]
+
+    result = resolve_answer("question", "news.games", "news.science", options, "👍", 3)
+
+    assert (result.outcome, result.answer, result.origin) == (
+        "replied",
+        "ignore",
+        "owner",
+    )
+
+
+@pytest.mark.parametrize(
+    ("kind", "reaction", "expected"),
+    [
+        ("question", "👍", ("shown", "news.games", "owner")),
+        ("question", "👎", ("alternative", "news.science", "owner")),
+        ("question", "🤔", ("skipped", None, None)),
+        ("question", None, ("returned", None, None)),
+        ("assistant", None, ("shown", "news.games", "assistant_confirmed")),
+        ("assistant", "👎", ("returned", None, None)),
+    ],
+)
+def test_reactions_resolve_to_outcomes(kind, reaction, expected):
+    from gleanerd.export.labeling import resolve_answer
+
+    alternative = "news.science" if kind == "question" else None
+    options = ["news.games", "news.science", "ignore"]
+
+    result = resolve_answer(kind, "news.games", alternative, options, reaction, None)
+
+    assert (result.outcome, result.answer, result.origin) == expected
+
+
+def _message(message_id, *, reaction=None, reply_to=None, text=""):
+    from telethon.tl.types import (
+        Message,
+        MessageReactions,
+        MessageReplyHeader,
+        PeerChannel,
+        ReactionCount,
+        ReactionEmoji,
+    )
+
+    reactions = (
+        MessageReactions(
+            results=[
+                ReactionCount(reaction=ReactionEmoji(reaction), count=1, chosen_order=1)
+            ]
+        )
+        if reaction
+        else None
+    )
+    return Message(
+        id=message_id,
+        peer_id=PeerChannel(777),
+        date=_NOW,
+        message=text,
+        reactions=reactions,
+        reply_to=MessageReplyHeader(reply_to_msg_id=reply_to) if reply_to else None,
+    )
+
+
+class _Channel:
+    """A fake reader client holding the labeling channel's messages."""
+
+    def __init__(self, messages, *, flood_deletes=0):
+        self.messages = messages
+        self.deleted = []
+        self.read = []
+        self.flood_deletes = flood_deletes
+
+    async def get_input_entity(self, peer):
+        return peer
+
+    async def __call__(self, request):
+        self.read.append(request)
+
+    async def get_messages(self, channel, *, min_id, limit):
+        return [m for m in self.messages if m.id > min_id]
+
+    async def delete_messages(self, channel, ids):
+        from telethon.errors import FloodWaitError
+
+        if self.flood_deletes:
+            self.flood_deletes -= 1
+            raise FloodWaitError(request=None, capture=30)
+        self.deleted.append(tuple(ids))
+
+
+def _published(db):
+    """News 1, question 2 replying to it, assistant decision 3, summary 4."""
+    from gleanerd.export.bot import submit_keyboard
+    from gleanerd.export.labeling import send_summary
+
+    items = [
+        QuestionnaireItem("question", "a", 1, "news.science", "Research."),
+        QuestionnaireItem("assistant", "b", 1, "news.games", "A game."),
+    ]
+    sender = _Sender()
+    batch = publish_questionnaire(db, _CONFIG, sender, _CHANNEL, items, now=_NOW)
+    assert send_summary(db, sender, _CHANNEL, batch, keyboard=submit_keyboard()) == 4
+    return batch
+
+
+def _submit(db, channel):
+    from typing import cast
+
+    from telethon import TelegramClient
+
+    from gleanerd.sources.telegram_read import submit_questionnaire
+
+    return asyncio.run(
+        submit_questionnaire(
+            cast(TelegramClient, channel), db, _CHANNEL, _published(db), 4
+        )
+    )
+
+
+def _labels(db):
+    return sorted(
+        tuple(row) for row in db.execute("SELECT story_id, answer, origin FROM labels")
+    )
+
+
+def test_submit_saves_answers_then_deletes_without_marking_read(db):
+    channel = _Channel(
+        [
+            _message(1),
+            _message(2, reaction="👎", reply_to=1),
+            _message(3),
+            _message(4),
+        ]
+    )
+
+    note = _submit(db, channel)
+
+    assert note == "Labels saved: 2. Questionnaire deleted."
+    assert _labels(db) == [
+        ("a", "news.science", "owner"),
+        ("b", "news.games", "assistant_confirmed"),
+    ]
+    assert channel.deleted == [(1, 2, 3), (4,)]
+    assert channel.read == []
+
+
+def test_a_reply_to_the_news_post_names_the_answer(db):
+    channel = _Channel(
+        [
+            _message(1),
+            _message(2, reaction="👍", reply_to=1),
+            _message(3),
+            _message(4),
+            _message(5, reply_to=1, text="3"),
+        ]
+    )
+
+    _submit(db, channel)
+
+    assert _labels(db)[0] == ("a", "ignore", "owner")
+    assert channel.deleted == [(1, 2, 3, 5), (4,)]
+
+
+def test_an_invalid_reply_keeps_the_questionnaire(db):
+    channel = _Channel(
+        [_message(1), _message(2, reply_to=1), _message(3), _message(4)]
+        + [_message(5, reply_to=3, text="nine")]
+    )
+
+    note = _submit(db, channel)
+
+    assert note.startswith("Not submitted: Reply 'nine' is not a number from 1 to 3.")
+    assert _labels(db) == []
+    assert channel.deleted == []
+
+
+def test_a_second_press_after_a_flood_wait_only_deletes(db):
+    from typing import cast
+
+    from telethon import TelegramClient
+
+    from gleanerd.sources.telegram_read import submit_questionnaire
+
+    channel = _Channel(
+        [_message(1), _message(2, reaction="👎", reply_to=1), _message(3)]
+        + [_message(4)],
+        flood_deletes=1,
+    )
+    assert _submit(db, channel) == "Not finished: press again later."
+    channel.messages[1] = _message(2, reaction="👍", reply_to=1)
+
+    note = asyncio.run(
+        submit_questionnaire(
+            cast(TelegramClient, channel), db, _CHANNEL, _NOW.isoformat(), 4
+        )
+    )
+
+    assert note == "Questionnaire deleted."
+    assert _labels(db)[0] == ("a", "news.science", "owner")
+    assert channel.deleted == [(1, 2, 3), (4,)]
+
+
+class _Bot:
+    def __init__(self, presses):
+        self.presses = presses
+        self.answers = []
+        self.keyboards = []
+
+    def button_presses(self, offset):
+        if not self.presses:
+            raise asyncio.CancelledError
+        return [self.presses.pop(0)]
+
+    def answer(self, callback_id, text):
+        self.answers.append(text)
+
+    def set_keyboard(self, chat_id, message_id, keyboard):
+        self.keyboards.append(keyboard)
+
+
+def test_the_submit_button_asks_for_confirmation_first(db):
+    from typing import cast
+
+    from telethon import TelegramClient
+
+    from gleanerd.export.bot import BotSender, ButtonPress
+    from gleanerd.sources.telegram_read import serve_read_button
+
+    _published(db)
+    channel = _Channel(
+        [_message(1), _message(2, reaction="👍", reply_to=1), _message(3)]
+        + [_message(4)]
+    )
+    bot = _Bot(
+        [
+            ButtonPress(1, "q1", 42, "label", _CHANNEL, 4),
+            ButtonPress(2, "q2", 42, "label_confirm:1000", _CHANNEL, 4),
+        ]
+    )
+
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(
+            serve_read_button(
+                cast(TelegramClient, channel),
+                db,
+                cast(BotSender, bot),
+                42,
+                clock=lambda: 1010,
+            )
+        )
+
+    assert bot.answers == [
+        "Confirm to submit.",
+        "Labels saved: 2. Questionnaire deleted.",
+    ]
+    assert channel.deleted == [(1, 2, 3), (4,)]

@@ -278,9 +278,19 @@ CREATE TABLE IF NOT EXISTS telegram_reaction_targets (
 -- current decision and an alternative; an assistant item shows a decision
 -- the owner only confirms or corrects. Answers are topic keys or 'ignore';
 -- options lists them in the order the owner's numbered reply uses.
+-- One questionnaire: its bot summary with «Submit», when the answers were
+-- stored and when its messages were deleted.
+CREATE TABLE IF NOT EXISTS label_batches (
+    batch TEXT PRIMARY KEY NOT NULL,
+    destination INTEGER NOT NULL,
+    summary_message_id INTEGER,
+    submitted_at TEXT,
+    deleted_at TEXT
+);
+
 CREATE TABLE IF NOT EXISTS label_questions (
     id INTEGER PRIMARY KEY,
-    batch TEXT NOT NULL,
+    batch TEXT NOT NULL REFERENCES label_batches (batch),
     kind TEXT NOT NULL CHECK (kind IN ('question', 'assistant')),
     story_id TEXT NOT NULL,
     number INTEGER NOT NULL,

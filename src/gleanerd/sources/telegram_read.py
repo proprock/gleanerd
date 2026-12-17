@@ -21,14 +21,25 @@ from telethon.tl.custom import Message
 from telethon.tl.functions.channels import ReadHistoryRequest
 from telethon.tl.types import PeerChannel
 
+from gleanerd.config import ConfigError
 from gleanerd.diagnostics import describe
 from gleanerd.export.bot import (
     CANCEL_CALLBACK,
     CONFIRM_PREFIX,
     READ_CALLBACK,
+    SUBMIT_CALLBACK,
+    SUBMIT_CANCEL_CALLBACK,
+    SUBMIT_CONFIRM_PREFIX,
     BotSender,
     ButtonPress,
+    submit_keyboard,
     summary_keyboard,
+)
+from gleanerd.export.labeling import (
+    batch_items,
+    parse_reply,
+    record_answers,
+    summary_batch,
 )
 from gleanerd.export.mtproto import own_reaction
 from gleanerd.export.summary import message_link
@@ -179,6 +190,8 @@ async def serve_read_button(
             offset = press.update_id + 1
             if press.callback_id and _is_summary_button(press.data):
                 await _answer_press(client, db, bot, owner_id, press, delete, clock)
+            elif press.callback_id and _is_submit_button(press.data):
+                await _answer_submit(client, db, bot, owner_id, press, clock)
 
 
 def _is_summary_button(data: str) -> bool:
@@ -251,6 +264,133 @@ async def _answer_press(
         note += " Not deleted: press again later."
         await _quietly(bot.set_keyboard, chat, message, buttons)
     await _quietly(bot.answer, press.callback_id, note)
+
+
+def _is_submit_button(data: str) -> bool:
+    return data in (SUBMIT_CALLBACK, SUBMIT_CANCEL_CALLBACK) or data.startswith(
+        SUBMIT_CONFIRM_PREFIX
+    )
+
+
+async def _answer_submit(
+    client: TelegramClient,
+    db: Connection,
+    bot: BotSender,
+    owner_id: int,
+    press: ButtonPress,
+    clock: Callable[[], float],
+) -> None:
+    """«Submit» asks for confirmation, then stores the answers and deletes."""
+    if press.user_id != owner_id:
+        await _quietly(bot.answer, press.callback_id, "Only the owner can.")
+        return
+    chat, message = press.chat_id, press.message_id
+    batch = (
+        summary_batch(db, chat, message)
+        if chat is not None and message is not None
+        else None
+    )
+    if batch is None or chat is None or message is None:
+        await _quietly(bot.answer, press.callback_id, "Unknown questionnaire.")
+        return
+    if press.data == SUBMIT_CANCEL_CALLBACK:
+        await _quietly(bot.set_keyboard, chat, message, submit_keyboard())
+        await _quietly(bot.answer, press.callback_id, "Cancelled.")
+        return
+    if press.data == SUBMIT_CALLBACK:
+        confirm = submit_keyboard(confirm_stamp=int(clock()))
+        await _quietly(bot.set_keyboard, chat, message, confirm)
+        await _quietly(bot.answer, press.callback_id, "Confirm to submit.")
+        return
+    stamp = press.data.removeprefix(SUBMIT_CONFIRM_PREFIX)
+    if not stamp.isdecimal() or clock() - int(stamp) > CONFIRM_SECONDS:
+        await _quietly(bot.set_keyboard, chat, message, submit_keyboard())
+        await _quietly(bot.answer, press.callback_id, "Expired: press again.")
+        return
+    note = await submit_questionnaire(client, db, chat, batch, message)
+    if not note.endswith("deleted."):
+        await _quietly(bot.set_keyboard, chat, message, submit_keyboard())
+    await _quietly(bot.answer, press.callback_id, note)
+
+
+async def submit_questionnaire(
+    client: TelegramClient,
+    db: Connection,
+    destination: int,
+    batch: str,
+    summary_message_id: int,
+) -> str:
+    """Store the owner's answers once, then delete the questionnaire.
+
+    Sources are not marked read. The summary goes last, so after a Telegram
+    limit or error the button stays for another press, which only deletes.
+    Returns the note shown to the owner.
+    """
+    items = batch_items(db, batch)
+    known = {
+        summary_message_id,
+        *(item.message_id for item in items if item.message_id),
+        *(news for item in items for news in item.news_ids),
+    }
+    targets = {item.message_id: item for item in items if item.message_id}
+    targets |= {news: item for item in items for news in item.news_ids}
+    try:
+        channel = await client.get_input_entity(destination)
+        fetched = await client.get_messages(channel, min_id=min(known) - 1, limit=None)
+        if not isinstance(fetched, list):
+            return (
+                "Not submitted: Telegram did not return the questionnaire. "
+                "Press again later."
+            )
+        replies: dict[int, int] = {}
+        reply_ids = []
+        for posted in sorted(
+            (m for m in fetched if isinstance(m, Message)), key=lambda m: m.id
+        ):
+            target = posted.reply_to.reply_to_msg_id if posted.reply_to else None
+            if posted.id in known or target not in targets:
+                continue
+            item = targets[target]
+            reply_ids.append(posted.id)
+            try:
+                replies[item.id] = parse_reply(posted.message or "", item.options)
+            except ConfigError as error:
+                return f"Not submitted: {error} Edit it and press again."
+        submitted = db.execute(
+            "SELECT submitted_at FROM label_batches WHERE batch = ?", (batch,)
+        ).fetchone()[0]
+        note = ""
+        if submitted is None:
+            by_id = {m.id: m for m in fetched if isinstance(m, Message)}
+            reactions = {}
+            for item in items:
+                posted = by_id.get(item.message_id) if item.message_id else None
+                if posted is not None:
+                    readable, reaction = own_reaction(posted)
+                    reactions[item.id] = reaction if readable else None
+            counts = record_answers(db, batch, reactions, replies, datetime.now(UTC))
+            labeled = sum(
+                counts.get(key, 0) for key in ("shown", "alternative", "replied")
+            )
+            note = f"Labels saved: {labeled}. "
+        ids = sorted((known - {summary_message_id}) | set(reply_ids))
+        for start in range(0, len(ids), _DELETE_CHUNK):
+            await client.delete_messages(
+                channel, list(ids[start : start + _DELETE_CHUNK])
+            )
+        await client.delete_messages(channel, [summary_message_id])
+    except (FloodWaitError, RPCError, ValueError) as error:
+        print(
+            f"Questionnaire {batch} in channel {destination} was not finished; "
+            f"the button stays for another press. {describe(error)}",
+            file=sys.stderr,
+        )
+        return "Not finished: press again later."
+    db.execute(
+        "UPDATE label_batches SET deleted_at = ? WHERE batch = ?",
+        (datetime.now(UTC).isoformat(), batch),
+    )
+    return note + "Questionnaire deleted."
 
 
 async def _quietly(call, *args) -> None:
