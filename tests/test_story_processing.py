@@ -96,9 +96,8 @@ def test_replay_preserves_correction_and_only_material_versions_are_eligible(tmp
         )
 
     assert len(endpoint.payloads) == 2
-    assert (
-        "25 participants" in endpoint.payloads[1]["candidates"][0]["shown"][0]["text"]
-    )
+    (candidate,) = endpoint.payloads[1]["candidates"]
+    assert "25 participants" in candidate["current"]["text"]
 
 
 def test_exact_repeat_attaches_link_without_inference(tmp_path):
@@ -173,10 +172,10 @@ def test_exact_batch_copy_retains_its_separate_prior_story_for_correction(tmp_pa
         def open(self, request, *, timeout):
             data = json.loads(json.loads(request.data)["messages"][1]["content"])
             prior = data["candidates"][0]
-            assert prior["story_id"] == "prior"
+            assert prior["story_id"] == "S1"
             reply = {
                 "decision": "correction",
-                "story_id": "prior",
+                "story_id": prior["story_id"],
                 "publication_ids": sorted(
                     {data["incoming"]["publication_id"], prior["publication_id"]}
                 ),

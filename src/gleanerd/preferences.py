@@ -5,7 +5,9 @@ from hashlib import sha256
 from sqlite3 import Connection
 
 from gleanerd.config import Config, ConfigError, source_processing
-from gleanerd.model import ModelClient, ModelError, ModelSource
+from gleanerd.metrics import count
+from gleanerd.model import ModelClient, ModelError, ModelSource, observe_model
+from gleanerd.processing.criteria import active_criteria_keys, story_has_highlight
 from gleanerd.storage import (
     StorySelection,
     defer_story_selection,
@@ -64,40 +66,52 @@ def _rules(value: object, key: str) -> tuple[str, ...]:
     return tuple(value)
 
 
-def _phrase(text: str) -> str:
+def normalize_phrase(text: str) -> str:
     return " ".join(_WORD.findall(text.casefold()))
 
 
-def _matching(text: str, rules: tuple[str, ...]) -> str | None:
+def match_profile_rule(text: str, rules: tuple[str, ...]) -> str | None:
     for rule in rules:
-        phrase = _phrase(rule)
+        phrase = normalize_phrase(rule)
         if phrase and f" {phrase} " in text:
             return rule
     return None
 
 
 def _local_selection(
-    story_id: str, text: str, profile: InterestProfile
-) -> StorySelection:
-    body = f" {_phrase(text)} "
-    exception = _matching(body, profile.exceptions)
-    exclusion = _matching(body, profile.exclude)
-    inclusion = _matching(body, profile.include)
-    if exclusion and not exception:
-        return StorySelection(story_id, None, (), 0.0, f"Excluded by '{exclusion}'.")
+    story_id: str,
+    text: str,
+    profile: InterestProfile,
+    *,
+    highlighted: bool = False,
+) -> tuple[StorySelection, bool]:
+    body = f" {normalize_phrase(text)} "
+    exception = match_profile_rule(body, profile.exceptions)
+    exclusion = match_profile_rule(body, profile.exclude)
+    inclusion = match_profile_rule(body, profile.include)
+    if exclusion and not exception and not highlighted:
+        return StorySelection(
+            story_id, None, (), 0.0, f"Excluded by '{exclusion}'."
+        ), False
 
-    topics = tuple(rule.key for rule in profile.topics if _matching(body, rule.terms))
+    topics = tuple(
+        rule.key for rule in profile.topics if match_profile_rule(body, rule.terms)
+    )
     if not topics:
-        return StorySelection(story_id, None, (), 0.0, "No enabled topic matched.")
-    if profile.include and not inclusion and not exception:
-        return StorySelection(story_id, None, (), 0.0, "No inclusion rule matched.")
+        return StorySelection(
+            story_id, None, (), 0.0, "No enabled topic matched."
+        ), True
+    if profile.include and not inclusion and not exception and not highlighted:
+        return StorySelection(
+            story_id, None, (), 0.0, "No inclusion rule matched."
+        ), True
     if exception:
         reason = f"Included by exception '{exception}'."
     elif inclusion:
         reason = f"Included by '{inclusion}'."
     else:
         reason = f"Matched topic '{topics[0]}'."
-    return StorySelection(story_id, topics[0], topics[1:], 1.0, reason)
+    return StorySelection(story_id, topics[0], topics[1:], 1.0, reason), False
 
 
 def _selection_key(
@@ -107,9 +121,12 @@ def _selection_key(
     semantic_model = client.settings.name if client and client.settings.local else None
     state = {
         "profile": profile_data,
+        "selection_revision": 2,
         "inference": semantic_model,
         "permissions": privacy,
     }
+    if client and (criteria_keys := active_criteria_keys(config, client)):
+        state["source_criteria"] = criteria_keys
     return sha256(
         json.dumps(state, ensure_ascii=False, sort_keys=True).encode()
     ).hexdigest()
@@ -129,37 +146,61 @@ def select_stories(
     if not profile.topics and not config.topics:
         return 0
     profile_key = _selection_key(config, profile_data, client)
-    count = 0
+    saved = 0
     for story_id, number, excerpt in stories_for_selection(
         db, profile_key, limit=limit
     ):
-        selection = _local_selection(story_id, excerpt, profile)
+        highlighted = (
+            config.criteria_mode == "apply"
+            and bool(config.source_criteria)
+            and client is not None
+            and client.settings.local
+            and story_has_highlight(db, config, client, story_id)
+        )
+        selection, needs_model = _local_selection(
+            story_id, excerpt, profile, highlighted=highlighted
+        )
         if (
             client
             and client.settings.local
             and profile.topics
             and not selection.primary_topic
-            and (profile.exceptions or selection.reason.startswith("No "))
+            and (needs_model or profile.exceptions)
             and (update := latest_story_update(db, story_id))
             and client.allows(permission := source_processing(config, update.source_id))
         ):
             try:
-                result = client.select(
-                    ModelSource(update.publication_id, excerpt, permission),
-                    profile_data,
-                    tuple(rule.key for rule in profile.topics),
-                )
+                with observe_model("model_selection"):
+                    result = client.select(
+                        ModelSource(update.publication_id, excerpt, permission),
+                        asdict(InterestProfile((), (), (), profile.topics))
+                        if highlighted
+                        else profile_data,
+                        tuple(rule.key for rule in profile.topics),
+                    )
             except ModelError:
-                defer_story_selection(db, story_id, number)
-                continue
+                if needs_model:
+                    defer_story_selection(db, story_id, number)
+                    count("profile_selection", deferred=1)
+                    continue
+            else:
+                if needs_model or result.primary_topic:
+                    selection = StorySelection(
+                        story_id,
+                        result.primary_topic,
+                        result.secondary_tags,
+                        result.relevance,
+                        result.reason,
+                    )
+        if highlighted and selection.primary_topic:
             selection = StorySelection(
                 story_id,
-                result.primary_topic,
-                result.secondary_tags,
-                result.relevance,
-                result.reason,
+                selection.primary_topic,
+                selection.secondary_tags,
+                2.0,
+                "Matched a source highlight criterion.",
             )
-        count += save_story_selection(
+        saved += save_story_selection(
             db, selection, number=number, profile_key=profile_key
         )
-    return count
+    return saved

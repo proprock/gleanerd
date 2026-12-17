@@ -38,6 +38,8 @@ from gleanerd.export.delivery import (
     stage_edition,
 )
 from gleanerd.export.telegram import DigestPart, Sender, render_topic_parts
+from gleanerd.feedback import run_feedback
+from gleanerd.metrics import count, measure, observe_cycle
 from gleanerd.model import configured_model
 from gleanerd.preferences import select_stories, selection_profile_key
 from gleanerd.processing.pipeline import process_batch
@@ -49,6 +51,11 @@ from gleanerd.sources.telegram import (
     wait_for_disconnect,
     watch_channel,
 )
+from gleanerd.sources.telegram_folders import (
+    apply_folder_sources,
+    discover_folder_sources,
+    save_folder_sources,
+)
 from gleanerd.storage import (
     Source,
     SourceHealth,
@@ -56,11 +63,13 @@ from gleanerd.storage import (
     pending_publications,
     record_fetch_failure,
     record_fetch_success,
+    reopen_ignored_publications,
     save_publication,
     save_source,
     selected_story_updates,
     source_health,
     source_retry_at,
+    story_publications,
 )
 
 _RETRY_DELAY = timedelta(minutes=5)
@@ -88,6 +97,7 @@ def run_cycle(
     process_pending: Callable[[Connection], None] | None = None,
 ) -> CycleResult:
     """Poll available feeds, import cached entries and then run pending work."""
+    config = apply_folder_sources(config, data_dir)
     feeds = rss_sources(config)
     database = data_dir / "gleanerd.sqlite3"
     if not feeds and not database.exists():
@@ -95,21 +105,36 @@ def run_cycle(
 
     data_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     with closing(open_database(database)) as db:
-        result = _import_feeds(db, data_dir, feeds, clock) if feeds else CycleResult(0)
-        pending = pending_publications(db, limit=_PENDING_BATCH)
-        groups = group_exact_copies(pending)
+        if feeds:
+            with measure("source_ingestion"):
+                result = _import_feeds(db, data_dir, feeds, clock)
+            count(
+                "source_ingestion",
+                received=result.received,
+                unavailable_feeds=len(result.unavailable_feeds),
+            )
+        else:
+            result = CycleResult(0)
+        with measure("exact_copy_batch_summary"):
+            pending = pending_publications(db, limit=_PENDING_BATCH)
+            groups = group_exact_copies(pending)
         result = replace(result, exact_repeats=len(pending) - len(groups))
         client = configured_model(config)
         if process_pending is not None:
             process_pending(db)
         elif client:
-            processed = process_batch(
-                db, config, client, now=clock(), limit=_PENDING_BATCH
-            )
+            with measure("grouping"):
+                processed = process_batch(
+                    db, config, client, now=clock(), limit=_PENDING_BATCH
+                )
             result = replace(
                 result, processed=processed.processed, deferred=processed.deferred
             )
-        select_stories(db, config, client=client, limit=_PENDING_BATCH)
+        elif reopened := reopen_ignored_publications(db, {}):
+            count("early_criteria", reopened=reopened)
+        with measure("profile_selection"):
+            saved = select_stories(db, config, client=client, limit=_PENDING_BATCH)
+        count("profile_selection", saved=saved)
     return result
 
 
@@ -164,13 +189,25 @@ def _pending_parts(db: Connection, config: Config, draft_key: str) -> list[Diges
     client = configured_model(config)
     profile = selection_profile_key(config, client)
     routes = sorted(config.destinations.items())
-    draft_profile = sha256(
-        json.dumps([profile, routes], separators=(",", ":")).encode()
-    ).hexdigest()
-    eligible = {
+    ordered = [
         (topic, update.story_id, update.number)
         for topic, update in selected_story_updates(db, profile, limit=_PENDING_BATCH)
-    }
+    ]
+    draft_scope: list[object] = [profile, routes]
+    if config.criteria_mode == "apply":
+        # A late highlight can change eligibility, priority, or the attribution links.
+        links = {
+            story: [
+                (item.id, item.revision, kind)
+                for item, kind in story_publications(db, story)
+            ]
+            for story in dict.fromkeys(story for _, story, _ in ordered)
+        }
+        draft_scope.extend((ordered, links))
+    draft_profile = sha256(
+        json.dumps(draft_scope, separators=(",", ":")).encode()
+    ).hexdigest()
+    eligible = set(ordered)
     cached = read_draft(db, draft_key, draft_profile)
     if cached:
         if all(
@@ -178,11 +215,13 @@ def _pending_parts(db: Connection, config: Config, draft_key: str) -> list[Diges
             for part in cached
             for story, number in part.updates
         ):
+            count("digest_preparation", cached_parts=len(cached))
             return cached
         clear_draft(db, draft_key, draft_profile)
 
     entries = build_digest_entries(db, config, client=client)
     parts = render_topic_parts(entries, config.destinations)
+    count("digest_preparation", entries=len(entries), parts=len(parts))
     return save_draft(db, draft_key, draft_profile, parts) if parts else []
 
 
@@ -269,9 +308,12 @@ def _run_export(
             else None
         )
         if not scheduled or (slot is not None and not edition_exists(db, slot)):
-            parts = _pending_parts(db, config, slot or "manual-preview")
-            if parts:
-                stage_edition(db, slot or _manual_edition_key(parts), parts, now=now)
+            with measure("digest_preparation"):
+                parts = _pending_parts(db, config, slot or "manual-preview")
+                if parts:
+                    stage_edition(
+                        db, slot or _manual_edition_key(parts), parts, now=now
+                    )
         if not ready_to_send(db, clock()):
             return DispatchResult(uncertain=recovered, rejected=rejected)
         if sender is None:
@@ -340,11 +382,28 @@ def _print_status() -> None:
 
 async def listen_telegram(config: Config, *, data_dir: Path = Path(".local")) -> None:
     inputs = telegram_sources(config)
-    if not inputs:
+    if not inputs and not config.telegram_folders:
         return
     outputs = config.export_channels.union(config.destinations.values())
     async with open_user_client(data_dir / "telegram.session") as client:
         with closing(open_database(data_dir / "gleanerd.sqlite3")) as db:
+            if config.telegram_folders:
+                try:
+                    groups = await discover_folder_sources(client, config, db)
+                except TelegramSourceError as error:
+                    save_folder_sources(config, data_dir, {})
+                    if not inputs:
+                        raise
+                    print(error, file=sys.stderr)
+                    groups = {}
+                else:
+                    save_folder_sources(config, data_dir, groups)
+                inputs = telegram_sources(apply_folder_sources(config, data_dir))
+                for key, group in groups.items():
+                    print(
+                        f"Telegram folder '{key}': {len(group)} configured channels.",
+                        flush=True,
+                    )
             claimed_channels: set[int] = set()
             async with asyncio.TaskGroup() as tasks:
                 recoveries = [
@@ -396,10 +455,46 @@ def main(argv: Sequence[str] | None = None) -> int:
         action="store_true",
         help="Send selected entries to configured Telegram channels.",
     )
+    mode.add_argument(
+        "--feedback-stories",
+        nargs="?",
+        const=20,
+        type=int,
+        metavar="COUNT",
+        help="List recent story IDs and feedback. Defaults to 20 stories.",
+    )
+    mode.add_argument(
+        "--feedback",
+        nargs=2,
+        metavar=("STORY_ID", "JUDGMENT"),
+        help="Record interesting, irrelevant, or incorrectly-grouped feedback.",
+    )
+    mode.add_argument(
+        "--suggest-profile",
+        action="store_true",
+        help="Review suggested interest edits.",
+    )
+    parser.add_argument(
+        "--feedback-term", help="Optional phrase for profile suggestions."
+    )
     args = parser.parse_args(argv)
+    if args.feedback_term is not None and not args.feedback:
+        parser.error("--feedback-term requires --feedback.")
+    if args.feedback_stories is not None and args.feedback_stories < 1:
+        parser.error("--feedback-stories requires a positive count.")
 
     try:
         config = load_config(args.config)
+        if not args.listen_telegram:
+            config = apply_folder_sources(config, Path(".local"))
+        if args.feedback_stories is not None or args.feedback or args.suggest_profile:
+            run_feedback(
+                config,
+                limit=args.feedback_stories,
+                rating=args.feedback,
+                term=args.feedback_term,
+            )
+            return 0
         if args.preview_digest:
             for part in preview_telegram(config):
                 status = f" [{part.status}]" if part.status else ""
@@ -418,8 +513,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.listen_telegram:
             asyncio.run(listen_telegram(config))
             return 0
-        result = run_cycle(config)
-        scheduled = export_due_digest(config)
+        with observe_cycle():
+            result = run_cycle(config)
+            count(
+                "cycle",
+                received=result.received,
+                processed=result.processed,
+                deferred=result.deferred,
+            )
+            scheduled = export_due_digest(config)
     except (ConfigError, TelegramSourceError) as error:
         parser.error(str(error))
 

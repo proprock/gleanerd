@@ -36,7 +36,14 @@ Candidate retrieval reads processed stories with recent supporting publications.
 The lookback is measured from when the application retrieved the publication.
 `processing.lookback_hours` sets the window and `processing.candidate_limit`
 caps the shortlist. A match carries the shared links, names, dates, identifiers
-and words as evidence. Retrieving a candidate leaves the publication pending.
+and words as evidence. If an incoming publication names a formal reference,
+shared names alone are insufficient. A candidate needs a shared link, shared
+identifier, both a shared name and date, or three shared words other than the
+matched names. If both sides cite distinct letter-prefixed notice IDs, the
+candidate needs a shared link or stronger lexical evidence: a shared name
+and at least five shared words beyond the matched names. The check considers
+recent publications for the whole story, since a retelling can omit its ID.
+Retrieving a candidate leaves the publication pending.
 
 Model requests use the configured Chat Completions endpoint. A model name is
 required to enable inference. The adapter sends one request at a time, with up
@@ -45,24 +52,51 @@ to five comparison candidates and up to 3,000 characters per publication.
 literal loopback addresses. Non-loopback endpoints require HTTPS and explicit
 `processing = "external"` permission for every publication sent. The adapter
 uses no proxy or redirect. Disabled and unknown sources do not enter inference.
-An unavailable endpoint or invalid output leaves stored pending work ready
-for retry.
+The model receives short request-local candidate labels. The application maps
+validated labels back to stable story IDs and checks the cited publication
+IDs. An unavailable endpoint or invalid output leaves stored pending work
+ready for retry.
+
+The source criteria evaluator uses a single authorized loopback request
+for all applicable named prompts. It stores one current evaluation per
+publication. The cache key includes the publication revision, configured
+prompts, actions, model and endpoint. A valid highlight wins simultaneous
+ignore matches. A positive ignore can propose exclusion. A miss or
+uncertainty permits ordinary processing. A failed request produces no cached
+decision, and an evaluation racing a publication edit cannot apply to the
+new revision. The database keeps criterion names and the rules version
+rather than the prompts or replies. In apply mode a confirmed ignore can
+suppress a new group when no stored candidate is available. The publication
+and its decision remain stored. A changed model, changed bindings or
+disabled criteria return suppressed items to pending. A processed,
+highlighted copy can make its story eligible for selection and raise its
+priority. The ordinary topic router still needs an enabled destination.
 
 Pending batches are assigned to stories when inference is enabled. Exact
 repeats attach their source without opening another story update. A material
 update or correction adds an eligible version with its contributing
 publication and a bounded excerpt. The model sees authorized current excerpts
-and previously shown facts. Uncertain decisions and distinct opinions become
-separate stories. A failed comparison leaves its publication pending while
+and previously shown facts. Identical bounded text for the same publication
+is sent once per candidate, with the current excerpt taking precedence.
+Different text from a prior revision and evidence from other publications
+are retained. Uncertain decisions and distinct opinions become separate stories. A failed comparison leaves its publication pending while
 other groups can proceed.
 
 Selection stores relevance, one primary topic, secondary tags and a short
 reason. The local rules match phrases in the story excerpt with case and
 punctuation normalized. Exceptions take precedence over exclusions, and
 topic priority breaks ties between matching topics. An authorized loopback
-model can interpret unmatched free-text rules. Profiles stay local. Editing
+model can interpret unresolved free-text rules, including a paraphrased
+exception. If the model cannot resolve a story with an explicit exclusion,
+the application saves that exclusion and its reason. Profiles stay local. Editing
 the profile makes existing selections eligible for reevaluation on the next
 cycle.
+
+The local feedback commands read story IDs and store one judgment per story
+in the application database. Agreement on a phrase across at least two
+stories can suggest a profile edit. Grouping judgments and conflicting votes
+do not produce filter rules. Suggestions read the current TOML and leave
+applying the edit to the reader.
 
 Digest entries use a bounded extract from the corresponding material
 update. The adapter verifies the cited publication ID and requires complete
@@ -91,6 +125,13 @@ Use a numeric Bot API chat ID for a private channel. For convenience, also accep
 
 Process incoming Russian and English texts directly. Keep each digest entry in the language of its supporting publication. A topic channel can contain both languages. For a cross-language repeat, retain the selected original and link the other coverage. If another source adds a material fact or correction, summarize that contribution in its own language and attach its link.
 
+For the initial digest entry, a Telegram forward reference from the
+representative publication or its exact copies identifies the upstream post.
+Place an unambiguous upstream link first, including when that post was not
+ingested. Use the stored public URL when the matching original belongs to the
+story. Keep copy and forward links for attribution. Material updates and
+corrections keep their own contributing source first.
+
 The export formatter builds one sequence of Telegram HTML parts per primary
 topic. It escapes publication text and link attributes, splits between
 entries and shortens oversized entries while retaining the representative
@@ -107,7 +148,7 @@ Use a local application SQLite database. Keep reader's feed cache and Telethon's
 | Story | Stable ID, current short description, topic, relevance and update number |
 | Story source | Story ID, publication ID, contribution such as repeat or correction |
 | Delivery | Destination, edition or story update key, rendered payload, status and returned message ID |
-| Feedback (later) | Story ID and explicit user judgement |
+| Feedback | Stable story ID, current judgment and optional profile phrase |
 
 The RSS adapter refreshes each enabled feed through reader and then streams
 its cached entries into the application database, even after a failed refresh.
@@ -122,6 +163,11 @@ posted the item. When a forward identifies another channel and message ID,
 the adapter stores that reference separately from the posting channel's own
 text and link. The listener excludes configured export channels by resolved ID
 and active usernames.
+
+The listener can resolve configured Telegram dialog folders at startup.
+It stores the resolved membership in a private local snapshot for the
+separate processing and export cycle. The configured folder policy controls
+processing, and Telegram peer IDs preserve existing source keys and cursors.
 
 The first storage schema lives in `gleanerd.storage`. Register each source
 before saving its publications. A source key is bound to its original kind and

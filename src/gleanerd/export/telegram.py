@@ -82,7 +82,7 @@ def render_topic_parts(
 def _render_entry(entry: DigestEntry, max_units: int) -> tuple[str, int]:
     description = entry.description.strip()
     links = [
-        (link.source_id or entry.source_id, link.url)
+        (link.label or entry.source_id, link.url)
         for link in entry.source_links
         if is_source_url(link.url)
         and len(_anchor("1", link.url).encode()) <= _TELEGRAM_HTML_LIMIT

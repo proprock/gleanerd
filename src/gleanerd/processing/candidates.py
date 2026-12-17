@@ -74,13 +74,18 @@ class MatchEvidence:
     words: tuple[str, ...] = ()
 
     @property
-    def qualifies(self) -> bool:
-        return bool(
-            self.links
-            or self.identifiers
-            or (self.names and self.dates)
-            or len(self.words) >= 3
+    def has_event_anchor(self) -> bool:
+        return bool(self.links or self.identifiers or (self.names and self.dates))
+
+    def qualifies(self, *, incoming_has_identifier: bool) -> bool:
+        if self.has_event_anchor:
+            return True
+        words = (
+            set(self.words).difference(self.names)
+            if incoming_has_identifier
+            else self.words
         )
+        return len(words) >= 3
 
     @property
     def score(self) -> int:
@@ -151,9 +156,18 @@ def find_candidates(
     channel_ids = telegram_channel_ids(db)
     incoming = _signals(publication, channel_ids)
     since = now - timedelta(hours=settings.lookback_hours)
+    incoming_notices = {
+        identifier for identifier in incoming.identifiers if "-" in identifier
+    }
+    story_notices: dict[str, set[str]] = {}
     best: dict[str, StoryCandidate] = {}
+    best_with_details: dict[str, StoryCandidate] = {}
     for story, item in recent_story_publications(db, since=since):
         recent = _signals(item.publication, channel_ids)
+        if incoming_notices:
+            story_notices.setdefault(story.id, set()).update(
+                identifier for identifier in recent.identifiers if "-" in identifier
+            )
         evidence = MatchEvidence(
             links=tuple(sorted(incoming.links & recent.links)),
             names=tuple(sorted(incoming.names & recent.names)),
@@ -161,10 +175,31 @@ def find_candidates(
             identifiers=tuple(sorted(incoming.identifiers & recent.identifiers)),
             words=tuple(sorted(incoming.words & recent.words)),
         )
-        if not evidence.qualifies:
+        if not evidence.qualifies(incoming_has_identifier=bool(incoming.identifiers)):
             continue
+        candidate = StoryCandidate(story, item, evidence)
         if story.id not in best or evidence.score > best[story.id].evidence.score:
-            best[story.id] = StoryCandidate(story, item, evidence)
+            best[story.id] = candidate
+        if incoming_notices and (
+            evidence.links
+            or (
+                any(
+                    len(name) >= 4 and name not in _STOP_WORDS
+                    for name in evidence.names
+                )
+                and len(set(evidence.words) - set(evidence.names)) >= 5
+            )
+        ):
+            previous = best_with_details.get(story.id)
+            if previous is None or evidence.score > previous.evidence.score:
+                best_with_details[story.id] = candidate
+    for story_id, notices in story_notices.items():
+        if story_id in best and notices and notices.isdisjoint(incoming_notices):
+            # A retelling can omit the notice number even when the story has one.
+            if story_id in best_with_details:
+                best[story_id] = best_with_details[story_id]
+            else:
+                del best[story_id]
     return sorted(
         best.values(),
         key=lambda candidate: (-candidate.evidence.score, candidate.story.id),
