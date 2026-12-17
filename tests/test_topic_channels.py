@@ -197,3 +197,46 @@ def test_an_unreachable_telegram_never_creates_a_duplicate(tmp_path):
     with pytest.raises(FloodWaitError):
         _ensure(down, tmp_path)
     assert down.kinds() == ["GetChannelsRequest"]
+
+
+def _ensure_labeling(client, tmp_path, *, bot="gleaner_bot", config=_CONFIG):
+    from gleanerd.export.channels import ensure_labeling_channel
+
+    return asyncio.run(
+        ensure_labeling_channel(cast(TelegramClient, client), config, tmp_path, bot=bot)
+    )
+
+
+def test_labeling_channel_allows_the_three_answer_reactions(tmp_path):
+    from gleanerd.export.channels import labeling_channel
+
+    client = FakeTelegram()
+
+    notes = _ensure_labeling(client, tmp_path)
+
+    create, reactions, _, _, folder = cast(list, client.requests)
+    assert create.title == "Разметка"
+    assert reactions.reactions_limit == 1
+    assert [r.emoticon for r in reactions.available_reactions.reactions] == [
+        "👍",
+        "👎",
+        "🤔",
+    ]
+    assert [p.channel_id for p in folder.filter.include_peers] == [500]
+    assert "Created Telegram channel 'Разметка'" in notes[0]
+    assert labeling_channel(tmp_path) == -1000000000500
+    assert apply_topic_channels(_CONFIG, tmp_path).destinations == {}
+
+
+def test_labeling_channel_is_kept_beside_the_topic_channels(tmp_path):
+    client = FakeTelegram()
+    _ensure(client, tmp_path)
+    _ensure_labeling(client, tmp_path)
+    client.requests.clear()
+
+    assert _ensure(client, tmp_path) == []
+    assert _ensure_labeling(client, tmp_path) == []
+    assert list(client.channels) == [500, 501]
+    assert apply_topic_channels(_CONFIG, tmp_path).destinations == {
+        "opensource": -1000000000500
+    }

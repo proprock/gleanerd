@@ -216,6 +216,11 @@ discuss). Created channel IDs are kept in `.local/telegram-channels.json`, so
 a renamed title keeps its channel. Stories of a topic wait until its channel
 exists. A removed topic's channel is left alone; delete it by hand.
 
+In the same folder the listener also creates the labeling channel
+«Разметка» for the owner's questionnaires (L117). It allows one reaction per
+post from 👍 (the shown decision is right), 👎 (it is wrong) and 🤔 (skip a
+hard case); a reply with a number names the right answer instead.
+
 News is published as the Telegram reader account through MTProto, using an
 owner-only temporary copy of its session. The account needs permission to post
 in each destination, and to delete posts for test undo. The Telegram bot

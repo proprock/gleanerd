@@ -16,7 +16,7 @@ from gleanerd.publications import Publication
 
 # Bump when the schema changes. During development an older database is
 # recreated rather than migrated (see AGENTS.md).
-SCHEMA_VERSION = 39
+SCHEMA_VERSION = 40
 
 _TABLES = """
 CREATE TABLE IF NOT EXISTS sources (
@@ -272,6 +272,44 @@ CREATE TABLE IF NOT EXISTS telegram_reaction_targets (
             AND publication_id IS NULL AND revision IS NULL)
         OR (story_id IS NULL AND number IS NULL
             AND publication_id IS NOT NULL AND revision IS NOT NULL))
+);
+
+-- Questionnaire items in the labeling channel (L117). A question shows the
+-- current decision and an alternative; an assistant item shows a decision
+-- the owner only confirms or corrects. Answers are topic keys or 'ignore';
+-- options lists them in the order the owner's numbered reply uses.
+CREATE TABLE IF NOT EXISTS label_questions (
+    id INTEGER PRIMARY KEY,
+    batch TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('question', 'assistant')),
+    story_id TEXT NOT NULL,
+    number INTEGER NOT NULL,
+    shown_answer TEXT NOT NULL,
+    shown_reason TEXT NOT NULL,
+    alternative TEXT,
+    alternative_reason TEXT,
+    options TEXT NOT NULL,
+    destination INTEGER,
+    message_id INTEGER,
+    news_message_ids TEXT,
+    outcome TEXT CHECK (
+        outcome IN ('shown', 'alternative', 'skipped', 'returned', 'replied')
+    ),
+    FOREIGN KEY (story_id, number) REFERENCES story_updates (story_id, number),
+    CHECK ((kind = 'question') = (alternative IS NOT NULL))
+);
+
+-- Accepted labels of story versions: the owner's answers and the
+-- assistant's decisions the owner left uncorrected.
+CREATE TABLE IF NOT EXISTS labels (
+    story_id TEXT NOT NULL,
+    number INTEGER NOT NULL,
+    answer TEXT NOT NULL,
+    origin TEXT NOT NULL CHECK (origin IN ('owner', 'assistant_confirmed')),
+    question_id INTEGER NOT NULL REFERENCES label_questions (id),
+    labeled_at TEXT NOT NULL,
+    PRIMARY KEY (story_id, number),
+    FOREIGN KEY (story_id, number) REFERENCES story_updates (story_id, number)
 );
 
 CREATE TABLE IF NOT EXISTS telegram_reaction_observations (

@@ -5,7 +5,9 @@ broadcast channel named by the topic's title, the reactions it allows, the
 service bot as its administrator and the output Telegram folder holding it.
 Created channel IDs are kept in a private state file, written right after
 creation, so an interrupted start or a renamed title creates no duplicate.
-A channel of a removed topic is left alone.
+A channel of a removed topic is left alone. The labeling channel («Разметка»),
+where the owner answers questionnaires, is kept the same way under its own
+state key.
 """
 
 import json
@@ -45,6 +47,11 @@ from gleanerd.config import Config, ConfigError
 from gleanerd.reactions import REACTION_MEANINGS
 
 _STATE = "telegram-channels.json"
+# Topic keys contain a dot, so this key cannot collide with a topic.
+_LABELING = "labeling"
+LABELING_TITLE = "Разметка"
+# 👍 the shown decision is right, 👎 it is wrong, 🤔 skip a hard case.
+LABELING_REACTIONS = ("👍", "👎", "🤔")
 # Telegram allows at most this many chats in a folder.
 _FOLDER_LIMIT = 100
 # Filter IDs 0 and 1 are reserved for the main list and the archive.
@@ -82,6 +89,13 @@ def _save_state(data_dir: Path, state: dict[str, dict[str, object]]) -> None:
             temporary.replace(data_dir / _STATE)
         finally:
             temporary.unlink(missing_ok=True)
+
+
+def labeling_channel(data_dir: Path) -> int | None:
+    """The labeling channel the listener created, if any."""
+    entry = _load_state(data_dir).get(_LABELING)
+    channel = None if entry is None else entry["channel"]
+    return channel if type(channel) is int else None
 
 
 def apply_topic_channels(config: Config, data_dir: Path) -> Config:
@@ -141,13 +155,15 @@ async def _create_channel(client: TelegramClient, title: str) -> Channel:
     return channel
 
 
-async def _set_up(client: TelegramClient, channel: Channel, bot: str) -> None:
+async def _set_up(
+    client: TelegramClient, channel: Channel, bot: str, reactions: tuple[str, ...]
+) -> None:
     try:
         await client(
             SetChatAvailableReactionsRequest(
                 peer=utils.get_input_peer(channel),
                 available_reactions=ChatReactionsSome(
-                    [ReactionEmoji(emoticon) for emoticon in REACTION_MEANINGS]
+                    [ReactionEmoji(emoticon) for emoticon in reactions]
                 ),
                 reactions_limit=1,
             )
@@ -229,32 +245,83 @@ async def ensure_topic_channels(
     if not config.managed_topics:
         return []
     state = _load_state(data_dir)
-    notes = []
-    channels = []
-    for topic, title in config.managed_topics.items():
-        entry = state.get(topic)
-        channel = await _existing_channel(client, entry) if entry else None
-        if entry is None or channel is None:
-            channel = await _create_channel(client, title)
-            entry = {
-                "channel": utils.get_peer_id(channel),
-                "access_hash": channel.access_hash,
-                "ready": False,
-            }
-            state[topic] = entry
-            _save_state(data_dir, state)
-            notes.append(f"Created Telegram channel '{title}' for topic '{topic}'.")
-        channels.append(channel)
-        if entry["ready"] is not True:
-            if bot is None:
-                notes.append(
-                    f"Channel '{title}' waits for the service bot: set "
-                    "GLEANERD_TELEGRAM_BOT_TOKEN and restart the listener."
-                )
-                continue
-            await _set_up(client, channel, bot)
-            entry["ready"] = True
-            _save_state(data_dir, state)
+    notes: list[str] = []
+    channels = [
+        await _ensure_channel(
+            client,
+            data_dir,
+            state,
+            key=topic,
+            title=title,
+            reactions=tuple(REACTION_MEANINGS),
+            bot=bot,
+            notes=notes,
+        )
+        for topic, title in config.managed_topics.items()
+    ]
     if await _add_to_folder(client, config.output_folder, channels):
         notes.append(f"Updated the Telegram folder '{config.output_folder}'.")
     return notes
+
+
+async def ensure_labeling_channel(
+    client: TelegramClient, config: Config, data_dir: Path, *, bot: str | None
+) -> list[str]:
+    """Create the labeling channel in the output folder if it is missing.
+
+    Like the topic channels, it exists only when the listener manages output.
+    """
+    if not config.managed_topics:
+        return []
+    state = _load_state(data_dir)
+    notes: list[str] = []
+    channel = await _ensure_channel(
+        client,
+        data_dir,
+        state,
+        key=_LABELING,
+        title=LABELING_TITLE,
+        reactions=LABELING_REACTIONS,
+        bot=bot,
+        notes=notes,
+    )
+    if await _add_to_folder(client, config.output_folder, [channel]):
+        notes.append(f"Updated the Telegram folder '{config.output_folder}'.")
+    return notes
+
+
+async def _ensure_channel(
+    client: TelegramClient,
+    data_dir: Path,
+    state: dict[str, dict[str, object]],
+    *,
+    key: str,
+    title: str,
+    reactions: tuple[str, ...],
+    bot: str | None,
+    notes: list[str],
+) -> Channel:
+    """Find or create one channel, set it up once the bot is known."""
+    entry = state.get(key)
+    channel = await _existing_channel(client, entry) if entry else None
+    if entry is None or channel is None:
+        channel = await _create_channel(client, title)
+        entry = {
+            "channel": utils.get_peer_id(channel),
+            "access_hash": channel.access_hash,
+            "ready": False,
+        }
+        state[key] = entry
+        _save_state(data_dir, state)
+        notes.append(f"Created Telegram channel '{title}' for '{key}'.")
+    if entry["ready"] is not True:
+        if bot is None:
+            notes.append(
+                f"Channel '{title}' waits for the service bot: set "
+                "GLEANERD_TELEGRAM_BOT_TOKEN and restart the listener."
+            )
+            return channel
+        await _set_up(client, channel, bot, reactions)
+        entry["ready"] = True
+        _save_state(data_dir, state)
+    return channel

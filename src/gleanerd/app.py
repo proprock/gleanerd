@@ -37,7 +37,11 @@ from gleanerd.digest import (
     is_source_url,
 )
 from gleanerd.export.bot import BotSender
-from gleanerd.export.channels import apply_topic_channels, ensure_topic_channels
+from gleanerd.export.channels import (
+    apply_topic_channels,
+    ensure_labeling_channel,
+    ensure_topic_channels,
+)
 from gleanerd.export.delivery import (
     DispatchResult,
     delivery_status,
@@ -1114,9 +1118,9 @@ async def _listen(
 ) -> None:
     async with open_user_client(data_dir / "telegram.session") as client:
         try:
-            notes = await ensure_topic_channels(
-                client, config, data_dir, bot=_bot_username()
-            )
+            bot = _bot_username()
+            notes = await ensure_topic_channels(client, config, data_dir, bot=bot)
+            notes += await ensure_labeling_channel(client, config, data_dir, bot=bot)
         except (ConfigError, ValueError, RPCError, OSError) as error:
             # Reading news goes on; channels are created on a later start.
             print(
