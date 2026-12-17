@@ -91,14 +91,15 @@ def record_reactions(db: Connection, path: Path) -> int:
     for message in messages:
         row = db.execute(
             """
-            SELECT reactions FROM telegram_reaction_observations
+            SELECT reaction FROM telegram_reaction_observations
             WHERE destination = ? AND message_id = ? ORDER BY id DESC LIMIT 1
             """,
             (message["destination"], message["message_id"]),
         ).fetchone()
         if row is None:
             continue
-        reactions = json.loads(row[0]) or None
+        # The memory file keeps a list, as labels recorded before one reaction.
+        reactions = [row[0]] if row[0] else None
         if reactions != message["reactions"]:
             message["reactions"] = reactions
             changed += 1

@@ -41,21 +41,17 @@ def test_routes_only_to_primary_topic_and_preserves_languages(tmp_path):
         save_processing_result,
         save_publication,
         save_source,
-        story_selections,
     )
 
     config = Config(
         destinations={"technology": -1001234567890, "science": -1001234567891},
         topics={
-            "technology": {
-                "priority": 2,
-                "terms": ["операционной системы", "software"],
-            },
-            "science": {"priority": 1, "terms": ["телескопа", "telescope"]},
+            "technology": {"keywords": ["операционной системы", "software"]},
+            "science": {"keywords": ["телескопа", "telescope"]},
         },
     )
     contents = [
-        ("ru", "Обновление операционной системы для телескопа."),
+        ("ru", "Обновление операционной системы."),
         ("en", "New software release."),
         ("en", "The telescope collected more data."),
     ]
@@ -83,7 +79,6 @@ def test_routes_only_to_primary_topic_and_preserves_languages(tmp_path):
                 record_update=True,
             )
         assert select_stories(db, config, client=None, limit=10) == 3
-        assert story_selections(db)[0].secondary_tags == ("science",)
         entries = build_digest_entries(db, config, client=None)
 
     class FakeSender:
@@ -428,7 +423,7 @@ def test_cached_debug_preview_tracks_system_timezone(tmp_path, monkeypatch):
         return
     config = Config(
         sources={"news": {}},
-        topics={"tech": {"terms": ["telescope"]}},
+        topics={"tech": {"keywords": ["telescope"]}},
         destinations={"tech": -100123},
         telegram_debug=True,
     )

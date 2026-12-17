@@ -61,8 +61,8 @@ class MtprotoSender:
 
     def read_reactions(
         self, destination: Destination, message_ids: tuple[int, ...], /
-    ) -> dict[int, tuple[str, ...] | None]:
-        """Read the session owner's reactions to existing channel messages."""
+    ) -> dict[int, str | None]:
+        """Read the session owner's latest reaction to existing channel messages."""
         if not message_ids:
             return {}
         channel = self._destination(destination)
@@ -74,10 +74,15 @@ class MtprotoSender:
                 "Telegram did not confirm the requested output messages."
             )
         requested = set(message_ids)
-        return {
-            message.id: _own_reactions(message)
+        readings = {
+            message.id: _own_reaction(message)
             for message in fetched
             if isinstance(message, Message) and message.id in requested
+        }
+        return {
+            message_id: reaction
+            for message_id, (readable, reaction) in readings.items()
+            if readable
         }
 
     def send_captioned_media(
@@ -270,24 +275,30 @@ class MtprotoSender:
         raise UncertainDelivery("Telegram did not confirm the MTProto operation.")
 
 
-def _own_reactions(message: Message) -> tuple[str, ...] | None:
+_VARIATION_SELECTOR = "\ufe0f"
+
+
+def _own_reaction(message: Message) -> tuple[bool, str | None]:
+    """Whether the reactions are readable, and the reader's latest one."""
     reactions = message.reactions
     if reactions is None:
-        return ()
+        return True, None
     if reactions.min or reactions.reactions_as_tags:
-        return None
-    chosen = set()
+        return False, None
+    latest: tuple[int, str] | None = None
     for result in reactions.results:
         if result.chosen_order is None:
             continue
         reaction = result.reaction
         if isinstance(reaction, ReactionEmoji):
-            chosen.add(reaction.emoticon)
+            code = reaction.emoticon.replace(_VARIATION_SELECTOR, "")
         elif isinstance(reaction, ReactionCustomEmoji):
-            chosen.add(f"custom:{reaction.document_id}")
+            code = f"custom:{reaction.document_id}"
         else:
-            return None
-    return tuple(sorted(chosen))
+            return False, None
+        if latest is None or result.chosen_order > latest[0]:
+            latest = (result.chosen_order, code)
+    return True, latest[1] if latest else None
 
 
 def _positive_message_id(message: object) -> int | None:

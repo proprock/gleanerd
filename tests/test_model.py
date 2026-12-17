@@ -127,27 +127,58 @@ def test_timeout_leaves_publication_pending_for_retry(tmp_path):
         assert pending_publications(db, limit=1) == [item]
 
 
-def test_valid_topic_selection_keeps_result_when_reason_is_too_long():
+def test_topic_choice_sends_a_closed_list_and_shortens_the_reason():
     from gleanerd.model import ModelClient, ModelSettings, ModelSource
 
-    reason = "The publication matches the configured interest. " * 12
-    response = {
-        "primary_topic": "science",
-        "secondary_tags": [],
-        "relevance": 1,
-        "reason": reason,
-    }
+    reason = "The publication reports a telescope discovery. " * 12
+    endpoint = _Endpoint(json.dumps({"topic": "science", "reason": reason}))
     client = ModelClient(
-        ModelSettings("http://127.0.0.1:8080/v1", "fixture"),
-        opener=_Endpoint(json.dumps(response)),
+        ModelSettings("http://127.0.0.1:8080/v1", "fixture"), opener=endpoint
     )
 
-    selection = client.select(
-        ModelSource(1, "A new telescope.", "local"), {}, ("science",)
+    topic, short = client.choose_topic(
+        ModelSource(1, "A new telescope.", "local"),
+        {"science": "Science: astronomy", "games": "Games"},
     )
 
-    assert selection.primary_topic == "science"
-    assert 0 < len(selection.reason) <= 300 and selection.reason.endswith("…")
+    assert topic == "science"
+    assert 0 < len(short) <= 300 and short.endswith("…")
+    ((request, _),) = endpoint.requests
+    schema = json.loads(request.data)["response_format"]["json_schema"]["schema"]
+    assert schema["properties"]["topic"]["enum"] == ["science", "games", None]
+
+
+def test_embeddings_use_the_configured_model_on_the_same_endpoint():
+    from gleanerd.model import ModelClient, ModelSettings
+
+    class Endpoint:
+        def __init__(self):
+            self.requests = []
+
+        def open(self, request, *, timeout):
+            self.requests.append((request.full_url, json.loads(request.data)))
+            vector = [-0.012345678901234567] * 767
+            body = {
+                "data": [{"embedding": [1.0, *vector]}, {"embedding": [0.0, *vector]}]
+            }
+            return io.BytesIO(json.dumps(body).encode())
+
+    endpoint = Endpoint()
+    client = ModelClient(
+        ModelSettings(
+            "http://127.0.0.1:8080/v1", "chat", embedding="embeddinggemma:300m"
+        ),
+        opener=endpoint,
+    )
+
+    first, second = client.embed(["one", "two"])
+    assert (first[0], second[0], len(first)) == (1.0, 0.0, 768)
+    assert endpoint.requests == [
+        (
+            "http://127.0.0.1:8080/v1/embeddings",
+            {"model": "embeddinggemma:300m", "input": ["one", "two"]},
+        )
+    ]
 
 
 def test_comparison_resolves_candidate_alias_to_stored_story():
@@ -213,14 +244,6 @@ _CANDIDATES = {"rail": ModelSource(800, "The train service stopped.", "local")}
 _UPDATE = {"decision": "update", "story_id": "S1", "publication_ids": [1, 2]}
 
 
-_SELECTION = {
-    "primary_topic": "rail",
-    "secondary_tags": [],
-    "relevance": 1,
-    "reason": "Train schedules changed.",
-}
-
-
 class _Endpoint_failure_details:
     def __init__(self, value):
         self.value = value
@@ -282,14 +305,13 @@ def test_comparison_reference_failures(story, ids):
     "value",
     [
         [],
-        {**_SELECTION, "primary_topic": "foreign"},
-        {**_SELECTION, "secondary_tags": ["rail"]},
-        {**_SELECTION, "relevance": True},
-        {**_SELECTION, "reason": "  "},
+        {"topic": "foreign", "reason": "Wrong."},
+        {"topic": "rail", "reason": "  "},
+        {"topic": "rail", "reason": "Fine.", "extra": 1},
     ],
-    ids=["shape", "topic", "tags", "relevance", "reason"],
+    ids=["shape", "topic", "reason", "extra"],
 )
-def test_selection_failures(value):
+def test_topic_choice_failures(value):
     endpoint = _Endpoint_failure_details(value)
     client = ModelClient(_SETTINGS, opener=endpoint)
     with (
@@ -297,7 +319,7 @@ def test_selection_failures(value):
         pytest.raises(ModelResponseError),
         observe_model("model_selection"),
     ):
-        client.select(_INCOMING, {}, ("rail",))
+        client.choose_topic(_INCOMING, {"rail": "Rail"})
     assert stages["model_selection"].failures["invalid_response"] == 1
     assert len(endpoint.requests) == 1
 

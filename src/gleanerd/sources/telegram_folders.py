@@ -110,6 +110,7 @@ async def discover_folder_sources(
     outputs: set[Destination] = set(config.export_channels)
     outputs.update(config.destinations.values())
     groups = {}
+    seen: dict[int, tuple[str, str]] = {}
     for key, settings in config.telegram_folders.items():
         matches = by_title.get(settings.title, [])
         if len(matches) != 1:
@@ -122,6 +123,13 @@ async def discover_folder_sources(
             destinations = channel_destinations(channel)
             if not outputs.isdisjoint(destinations):
                 continue
+            if channel.id in seen:
+                title, other = seen[channel.id]
+                raise TelegramSourceError(
+                    f"Channel '{title}' is in Telegram folders '{other}' and "
+                    f"'{settings.title}'. Keep it in one folder."
+                )
+            seen[channel.id] = (channel.title, settings.title)
             explicit_source = next(
                 (
                     source
@@ -211,6 +219,8 @@ def apply_folder_sources(config: Config, data_dir: Path) -> Config:
                     "kind": "telegram",
                     "channel": channel,
                     "processing": folder.processing,
+                    # The first folder in configuration order chooses the topics.
+                    "folder": previous["folder"] if previous else key,
                 }
     return replace(
         config,

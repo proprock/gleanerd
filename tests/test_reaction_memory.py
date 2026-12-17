@@ -59,8 +59,8 @@ def test_sync_records_the_latest_observed_owner_reactions(tmp_path):
         )
         db.executemany(
             """INSERT INTO telegram_reaction_observations
-            (destination, message_id, observed_at, reactions) VALUES ('-100', 5, ?, ?)""",
-            [("t1", '["👍"]'), ("t2", '["👎"]')],
+            (destination, message_id, observed_at, reaction) VALUES ('-100', 5, ?, ?)""",
+            [("t1", "👍"), ("t2", "👎")],
         )
         memory = _memory(tmp_path / "labels.json", _message(5, ["https://a"], None))
         assert record_reactions(db, memory) == 1

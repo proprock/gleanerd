@@ -267,10 +267,18 @@ def test_mtproto_exact_test_sample_uses_original_media_and_code(
 ):
     path = tmp_path / "config.toml"
     path.write_text("""
-        [topics.tech]
-        terms = ["python"]
+        [telegram.folders.news]
+        title = "News"
+        [sources.news]
+        kind = "rss"
+        url = "https://example.test/news"
+        enabled = false
+        processing = "disabled"
+        folder = "news"
+        [telegram.folders.news.topics.tech]
+        keywords = ["python"]
         [export.telegram]
-        [topics.tech.telegram]
+        [telegram.folders.news.topics.tech.telegram]
         channel = -1001234567890
     """)
     config = replace(load_config(path), telegram_debug=debug)
@@ -333,7 +341,7 @@ def test_mtproto_exact_test_sample_uses_original_media_and_code(
 
     monkeypatch.setattr("gleanerd.app.open_mtproto_sender", open_sender)
     result = export_test_digest(
-        config, "tech", sources=urls, with_code=True, data_dir=tmp_path
+        config, "news.tech", sources=urls, with_code=True, data_dir=tmp_path
     )
     assert result.sent == (4 if debug else 2)
     assert "Python test 3" in sender.parts[0]
@@ -351,7 +359,7 @@ def test_mtproto_exact_test_sample_uses_original_media_and_code(
             == 0
         )
     assert undo_test_digest(data_dir=tmp_path) == (4 if debug else 2)
-    assert opened == [(tmp_path, (config.destinations["tech"],))] * 2
+    assert opened == [(tmp_path, (config.destinations["news.tech"],))] * 2
     assert sender.deleted == ([4, 3, 2, 1] if debug else [2, 1])
 
 
@@ -362,11 +370,19 @@ def test_normal_export_code_matches_preview_and_is_opt_in(tmp_path, monkeypatch)
 
     config_path = tmp_path / "config.toml"
     config_path.write_text("""
-        [topics.tech]
-        terms = ["python"]
+        [telegram.folders.news]
+        title = "News"
+        [sources.news]
+        kind = "rss"
+        url = "https://example.test/news"
+        enabled = false
+        processing = "disabled"
+        folder = "news"
+        [telegram.folders.news.topics.tech]
+        keywords = ["python"]
         [export.telegram]
         include_code = true
-        [topics.tech.telegram]
+        [telegram.folders.news.topics.tech.telegram]
         channel = -1001234567890
     """)
     config = load_config(config_path)
@@ -429,10 +445,18 @@ def test_cli_exports_story_file_in_exact_order_with_debug_labels(tmp_path, monke
     monkeypatch.chdir(tmp_path)
     config = tmp_path / "config.toml"
     config.write_text("""
-        [topics.tech]
+        [telegram.folders.news]
+        title = "News"
+        [sources.news]
+        kind = "rss"
+        url = "https://example.test/news"
+        enabled = false
+        processing = "disabled"
+        folder = "news"
+        [telegram.folders.news.topics.tech]
         [export.telegram]
         debug = true
-        [topics.tech.telegram]
+        [telegram.folders.news.topics.tech.telegram]
         channel = -1001234567890
     """)
     local = tmp_path / ".local"
@@ -483,7 +507,7 @@ def test_cli_exports_story_file_in_exact_order_with_debug_labels(tmp_path, monke
                 "--config",
                 str(config),
                 "--test-send-digest",
-                "tech",
+                "news.tech",
                 "--test-digest-file",
                 str(file),
             ]
@@ -520,7 +544,7 @@ def message(message_id, reactions=None):
     return Message(message_id, PeerChannel(123), NOW, "News", reactions=reactions)
 
 
-def test_read_reactions_uses_only_the_readers_choices():
+def test_read_reactions_keeps_the_readers_latest_choice():
     client = ReactionClient(
         message(
             7,
@@ -538,9 +562,9 @@ def test_read_reactions_uses_only_the_readers_choices():
     with Runner() as runner:
         sender = MtprotoSender(runner, cast(TelegramClient, client), [DESTINATION])
         assert sender.read_reactions(DESTINATION, (7, 8, 9)) == {
-            7: ("custom:123456", "👍"),
-            8: (),
-            9: (),
+            7: "custom:123456",
+            8: None,
+            9: None,
         }
     assert client.reads == [(client.channel, [7, 8, 9])]
 
@@ -553,7 +577,15 @@ def test_read_reactions_distinguishes_unavailable_and_incomplete_from_empty():
     )
     with Runner() as runner:
         sender = MtprotoSender(runner, cast(TelegramClient, client), [DESTINATION])
-        assert sender.read_reactions(DESTINATION, (7, 8, 9)) == {7: None, 8: None}
+        assert sender.read_reactions(DESTINATION, (7, 8, 9)) == {}
+
+
+def test_read_reaction_drops_the_emoji_variation_selector():
+    chosen = ReactionCount(ReactionEmoji("✍️"), 1, chosen_order=0)
+    client = ReactionClient(message(7, MessageReactions([chosen])))
+    with Runner() as runner:
+        sender = MtprotoSender(runner, cast(TelegramClient, client), [DESTINATION])
+        assert sender.read_reactions(DESTINATION, (7,)) == {7: "✍"}
 
 
 def test_test_export_sends_every_selected_story_in_its_own_message(
@@ -561,9 +593,17 @@ def test_test_export_sends_every_selected_story_in_its_own_message(
 ):
     path = tmp_path / "config.toml"
     path.write_text("""
-        [topics.tech]
-        terms = ["python"]
-        [topics.tech.telegram]
+        [telegram.folders.news]
+        title = "News"
+        [sources.news]
+        kind = "rss"
+        url = "https://example.test/news"
+        enabled = false
+        processing = "disabled"
+        folder = "news"
+        [telegram.folders.news.topics.tech]
+        keywords = ["python"]
+        [telegram.folders.news.topics.tech.telegram]
         channel = -1001234567890
     """)
     config = load_config(path)
@@ -600,7 +640,7 @@ def test_test_export_sends_every_selected_story_in_its_own_message(
         yield Sender()
 
     monkeypatch.setattr("gleanerd.app.open_mtproto_sender", open_sender)
-    assert export_test_digest(config, "tech", data_dir=tmp_path).sent == 12
+    assert export_test_digest(config, "news.tech", data_dir=tmp_path).sent == 12
     shown = [[name for name in names if name in html] for html in sent]
     assert all(len(found) == 1 for found in shown)
     assert sorted(found for (found,) in shown) == names

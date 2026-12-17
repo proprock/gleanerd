@@ -35,12 +35,21 @@ def test_preview_does_not_consume_edition_and_export_includes_new_sources(
     config_file = tmp_path / "config.toml"
     config_file.write_text("""
         [sources.news]
+        folder = "news"
         processing = "local"
-        [topics.science]
-        terms = ["telescope"]
+        [telegram.folders.news]
+        title = "News"
+        [sources.late]
+        kind = "rss"
+        url = "https://example.test/late"
+        enabled = false
+        processing = "disabled"
+        folder = "news"
+        [telegram.folders.news.topics.science]
+        keywords = ["telescope"]
         [processing]
         announcement_mode = "summary"
-        [topics.science.telegram]
+        [telegram.folders.news.topics.science.telegram]
         channel = -1001234567890
         [export.schedule]
         interval_hours = 1
@@ -51,7 +60,11 @@ def test_preview_does_not_consume_edition_and_export_includes_new_sources(
         def open(self, request, *, timeout):
             raise AssertionError("Existing updates must not invoke the model at export")
 
-    client = ModelClient(
+    class Client(ModelClient):
+        def choose_topic(self, source, topics):
+            return next(iter(topics)), "Fixture topic."
+
+    client = Client(
         ModelSettings("http://127.0.0.1:8080/v1", "fixture"), opener=Endpoint()
     )
     monkeypatch.setattr("gleanerd.app.configured_model", lambda config: client)
@@ -105,7 +118,7 @@ def test_preview_does_not_consume_edition_and_export_includes_new_sources(
         assert save_processing_result(
             db,
             item,
-            Story("first", "The telescope detected a comet.", "science", 1, 1),
+            Story("first", "The telescope detected a comet.", "news.science", 1, 1),
             contribution="repeat",
         )
 
@@ -157,15 +170,29 @@ def test_hourly_window_previews_a_ready_retry_from_a_prior_day(tmp_path):
 
     config_file = tmp_path / "config.toml"
     config_file.write_text("""
-        [topics.science]
-        [topics.science.telegram]
+        [telegram.folders.news]
+        title = "News"
+        [sources.news]
+        kind = "rss"
+        url = "https://example.test/news"
+        enabled = false
+        processing = "disabled"
+        folder = "news"
+        [sources.late]
+        kind = "rss"
+        url = "https://example.test/late"
+        enabled = false
+        processing = "disabled"
+        folder = "news"
+        [telegram.folders.news.topics.science]
+        [telegram.folders.news.topics.science.telegram]
         channel = -1001234567890
         [export.schedule]
         interval_hours = 1
     """)
     config = load_config(config_file)
     prior = _DUE - timedelta(days=1)
-    part = DigestPart("science", _CHANNEL, "Persisted <b>HTML</b>", 14, ())
+    part = DigestPart("news.science", _CHANNEL, "Persisted <b>HTML</b>", 14, ())
     sent = []
 
     class Sender:
@@ -204,8 +231,22 @@ def test_saved_part_is_not_sent_after_destination_changes(tmp_path):
 
     config_file = tmp_path / "config.toml"
     config_file.write_text("""
-        [topics.science]
-        [topics.science.telegram]
+        [telegram.folders.news]
+        title = "News"
+        [sources.news]
+        kind = "rss"
+        url = "https://example.test/news"
+        enabled = false
+        processing = "disabled"
+        folder = "news"
+        [sources.late]
+        kind = "rss"
+        url = "https://example.test/late"
+        enabled = false
+        processing = "disabled"
+        folder = "news"
+        [telegram.folders.news.topics.science]
+        [telegram.folders.news.topics.science.telegram]
         channel = -1001234567891
         [export.schedule]
         interval_hours = 1
@@ -218,7 +259,7 @@ def test_saved_part_is_not_sent_after_destination_changes(tmp_path):
             pytest.fail("An obsolete destination must never be contacted.")
 
     with closing(open_database(path)) as db:
-        part = DigestPart("science", _CHANNEL, "Persisted part", 14, ())
+        part = DigestPart("news.science", _CHANNEL, "Persisted part", 14, ())
         assert stage_edition(db, "daily/2026-12-10", [part], now=_DUE)
 
     report = export_due_digest(
@@ -235,10 +276,19 @@ NOW = datetime(2026, 12, 1, 12, 10, tzinfo=UTC)
 
 BASE_CONFIG = """
 [sources.news]
+folder = "news"
 processing = "local"
-[topics.science]
-terms = ["telescope"]
-[topics.science.telegram]
+[telegram.folders.news]
+title = "News"
+[sources.late]
+kind = "rss"
+url = "https://example.test/late"
+enabled = false
+processing = "disabled"
+folder = "news"
+[telegram.folders.news.topics.science]
+keywords = ["telescope"]
+[telegram.folders.news.topics.science.telegram]
 channel = -1001234567890
 """
 
@@ -400,19 +450,33 @@ def test_stream_and_hourly_schedule_are_mutually_exclusive(tmp_path):
 def test_stream_routes_two_batches_once_across_retry_and_empty_cycle(tmp_path):
     path = tmp_path / "config.toml"
     path.write_text("""
-        [topics.science]
-        terms = ["telescope"]
-        [topics.travel]
-        terms = ["airline"]
-        [topics.sport]
-        terms = ["football"]
+        [telegram.folders.news]
+        title = "News"
+        [sources.news]
+        kind = "rss"
+        url = "https://example.test/news"
+        enabled = false
+        processing = "disabled"
+        folder = "news"
+        [sources.late]
+        kind = "rss"
+        url = "https://example.test/late"
+        enabled = false
+        processing = "disabled"
+        folder = "news"
+        [telegram.folders.news.topics.science]
+        keywords = ["telescope"]
+        [telegram.folders.news.topics.travel]
+        keywords = ["airline"]
+        [telegram.folders.news.topics.sport]
+        keywords = ["football"]
         [export.telegram]
         mode = "stream"
-        [topics.science.telegram]
+        [telegram.folders.news.topics.science.telegram]
         channel = -1001234567890
-        [topics.travel.telegram]
+        [telegram.folders.news.topics.travel.telegram]
         channel = -1001234567891
-        [topics.sport.telegram]
+        [telegram.folders.news.topics.sport.telegram]
         channel = -1001234567892
     """)
     config = load_config(path)
@@ -480,16 +544,29 @@ def test_stream_routes_two_batches_once_across_retry_and_empty_cycle(tmp_path):
 def test_stream_export_routes_each_article_once_after_retry(tmp_path):
     path = tmp_path / "config.toml"
     path.write_text("""
-        [topics.tech]
-        terms = ["engine"]
-        [topics.games]
-        terms = ["console"]
-        priority = 10
+        [telegram.folders.news]
+        title = "News"
+        [sources.news]
+        kind = "rss"
+        url = "https://example.test/news"
+        enabled = false
+        processing = "disabled"
+        folder = "news"
+        [sources.late]
+        kind = "rss"
+        url = "https://example.test/late"
+        enabled = false
+        processing = "disabled"
+        folder = "news"
+        [telegram.folders.news.topics.tech]
+        keywords = ["engine"]
+        [telegram.folders.news.topics.games]
+        keywords = ["console"]
         [export.telegram]
         mode = "stream"
-        [topics.tech.telegram]
+        [telegram.folders.news.topics.tech.telegram]
         channel = -1001234567890
-        [topics.games.telegram]
+        [telegram.folders.news.topics.games.telegram]
         channel = -1001234567891
     """)
     config = load_config(path)

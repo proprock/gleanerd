@@ -3,23 +3,25 @@ import re
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from hashlib import sha256
+from math import sqrt
 from sqlite3 import Connection
 
-from gleanerd.config import UNCERTAIN_TOPIC, Config, ConfigError, source_processing
-from gleanerd.metrics import count, observing_cycle, queue
-from gleanerd.model import (
-    FolderSelectionSource,
-    ModelClient,
-    ModelError,
-    ModelSelection,
-    ModelSource,
-    observe_model,
+from gleanerd.config import (
+    Config,
+    ConfigError,
+    TopicChoice,
+    source_folder,
+    source_processing,
+    topic_is_uncertain,
 )
+from gleanerd.metrics import count, observing_cycle, queue
+from gleanerd.model import ModelClient, ModelError, ModelSource, observe_model
 from gleanerd.processing.criteria import active_criteria_keys, story_has_highlight
 from gleanerd.storage import (
     StorySelection,
     StoryUpdate,
     defer_story_selection,
+    first_story_update,
     get_publication,
     latest_story_update,
     queue_snapshot,
@@ -34,8 +36,9 @@ _WORD = re.compile(r"[^\W_]+", re.UNICODE)
 @dataclass(frozen=True)
 class TopicRule:
     key: str
-    priority: int
-    terms: tuple[str, ...]
+    # "<title>: <description>", what embeddings and the model compare.
+    description: str
+    keywords: tuple[str, ...]
 
 
 @dataclass(frozen=True)
@@ -46,27 +49,32 @@ class InterestProfile:
     topics: tuple[TopicRule, ...]
 
 
-def load_profile(config: Config) -> InterestProfile:
+def load_profile(config: Config, folder: str | None = None) -> InterestProfile:
+    """The reader's interests with the chosen topics of one input folder.
+
+    Uncertain and fixed-folder topics are not chosen, so they are left out.
+    """
     topics = []
     for key, raw in config.topics.items():
         if not isinstance(raw, dict):
             raise ConfigError(f"Topic '{key}' requires a configuration table.")
-        if not raw.get("enabled", True) or key == UNCERTAIN_TOPIC:
+        if (
+            not raw.get("enabled", True)
+            or config.topic_folders.get(key) != folder
+            or topic_is_uncertain(config, key)
+            or raw.get("fixed") is True
+        ):
             continue
-        priority = raw.get("priority", 0)
-        if type(priority) is not int:
-            raise ConfigError(f"Topic '{key}' requires an integer priority.")
-        default_terms = [key.replace("_", " ").replace("-", " ")]
-        topics.append(
-            TopicRule(
-                key, priority, _rules(raw.get("terms", default_terms), f"{key}.terms")
-            )
-        )
+        title = raw.get("title") or key.rsplit(".", 1)[-1]
+        description = raw.get("description") or title
+        text = title if description == title else f"{title}: {description}"
+        keywords = _rules(raw.get("keywords", []), f"{key}.keywords")
+        topics.append(TopicRule(key, text, keywords))
     return InterestProfile(
         _rules(config.interests.get("include", []), "interests.include"),
         _rules(config.interests.get("exclude", []), "interests.exclude"),
         _rules(config.interests.get("exceptions", []), "interests.exceptions"),
-        tuple(sorted(topics, key=lambda rule: (-rule.priority, rule.key))),
+        tuple(sorted(topics, key=lambda rule: rule.key)),
     )
 
 
@@ -90,40 +98,100 @@ def match_profile_rule(text: str, rules: tuple[str, ...]) -> str | None:
     return None
 
 
-def _local_selection(
+def _interest_gate(
+    db: Connection,
+    config: Config,
+    client: ModelClient | None,
     story_id: str,
     text: str,
     profile: InterestProfile,
     *,
-    highlighted: bool = False,
-) -> tuple[StorySelection, bool]:
-    body = f" {normalize_phrase(text)} "
-    exception = match_profile_rule(body, profile.exceptions)
-    exclusion = match_profile_rule(body, profile.exclude)
-    inclusion = match_profile_rule(body, profile.include)
-    if exclusion and not exception and not highlighted:
-        return StorySelection(
-            story_id, None, (), 0.0, f"Excluded by '{exclusion}'."
-        ), False
+    highlighted: bool,
+) -> StorySelection | None:
+    """A rejection by the reader's interests, or None when the story may pass.
 
-    topics = tuple(
-        rule.key for rule in profile.topics if match_profile_rule(body, rule.terms)
+    A literal exclusion stands unless a configured exception applies, literally
+    or, as judged by the local model, in other words.
+    """
+    if highlighted:
+        return None
+    body = f" {normalize_phrase(text)} "
+    if match_profile_rule(body, profile.exceptions):
+        return None
+    if exclusion := match_profile_rule(body, profile.exclude):
+        rejected = StorySelection(
+            story_id, None, (), 0.0, f"Excluded by '{exclusion}'."
+        )
+        update = latest_story_update(db, story_id)
+        if not (profile.exceptions and client and client.settings.local and update):
+            return rejected
+        permission = source_processing(config, update.source_id)
+        if not client.allows(permission):
+            return rejected
+        try:
+            with observe_model("model_selection"):
+                exception = client.select_exception(
+                    ModelSource(update.publication_id, text, permission),
+                    profile.exceptions,
+                )
+        except ModelError:
+            return rejected
+        return None if exception else rejected
+    if profile.include and not match_profile_rule(body, profile.include):
+        return StorySelection(story_id, None, (), 0.0, "No inclusion rule matched.")
+    return None
+
+
+def _keyword_topic(text: str, topics: tuple[TopicRule, ...]) -> TopicRule | None:
+    body = f" {normalize_phrase(text)} "
+    return next(
+        (rule for rule in topics if match_profile_rule(body, rule.keywords)), None
     )
-    if not topics:
-        return StorySelection(
-            story_id, None, (), 0.0, "No enabled topic matched."
-        ), True
-    if profile.include and not inclusion and not exception and not highlighted:
-        return StorySelection(
-            story_id, None, (), 0.0, "No inclusion rule matched."
-        ), True
-    if exception:
-        reason = f"Included by exception '{exception}'."
-    elif inclusion:
-        reason = f"Included by '{inclusion}'."
-    else:
-        reason = f"Matched topic '{topics[0]}'."
-    return StorySelection(story_id, topics[0], topics[1:], 1.0, reason), False
+
+
+def _cosine(first: list[float], second: list[float]) -> float:
+    dot = sum(a * b for a, b in zip(first, second, strict=True))
+    norm = sqrt(sum(a * a for a in first)) * sqrt(sum(b * b for b in second))
+    return dot / norm if norm else 0.0
+
+
+# The classification prompt of EmbeddingGemma; the L90 check measured with it.
+_EMBEDDING_PREFIX = "task: classification | query: "
+
+
+class _TopicRanker:
+    """Ranks a story's topics by embedding similarity plus keyword weight."""
+
+    def __init__(self, client: ModelClient, choice: TopicChoice) -> None:
+        self.client = client
+        self.choice = choice
+        self.vectors: dict[str, list[float]] = {}
+
+    def rank(
+        self, text: str, topics: tuple[TopicRule, ...]
+    ) -> list[tuple[float, TopicRule]]:
+        missing = [
+            rule.description for rule in topics if rule.description not in self.vectors
+        ]
+        if missing:
+            vectors = self.client.embed([_EMBEDDING_PREFIX + text for text in missing])
+            for description, vector in zip(missing, vectors, strict=True):
+                self.vectors[description] = vector
+        (story,) = self.client.embed([_EMBEDDING_PREFIX + text])
+        body = f" {normalize_phrase(text)} "
+        scored = [
+            (
+                _cosine(story, self.vectors[rule.description])
+                + (
+                    self.choice.keyword_weight
+                    if match_profile_rule(body, rule.keywords)
+                    else 0.0
+                ),
+                rule,
+            )
+            for rule in topics
+        ]
+        return sorted(scored, key=lambda item: (-item[0], item[1].key))
 
 
 def _selection_key(
@@ -131,73 +199,112 @@ def _selection_key(
 ) -> str:
     privacy = {key: source_processing(config, key) for key in config.sources}
     semantic_model = client.settings.name if client and client.settings.local else None
+    embedding = client.settings.embedding if client and client.settings.local else None
     state = {
         "profile": profile_data,
-        "selection_revision": 3,
+        "selection_revision": 5,
         "inference": semantic_model,
+        "embedding": embedding,
+        "topic_choice": asdict(config.topic_choice),
+        "fixed": {
+            key: list(folder.require)
+            for key, folder in config.telegram_folders.items()
+            if folder.fixed
+        },
+        "source_routes": {
+            key: [settings.get("topic"), settings.get("require")]
+            for key, settings in config.sources.items()
+            if isinstance(settings, dict)
+            and ("topic" in settings or "require" in settings)
+        },
         "permissions": privacy,
     }
     if client and (criteria_keys := active_criteria_keys(config, client)):
         state["source_criteria"] = criteria_keys
-    if config.keep_uncertain_sources and _routes_uncertain(config):
+    if config.keep_uncertain_sources and any(
+        topic_is_uncertain(config, topic) for topic in config.topics
+    ):
         state["keep_uncertain_sources"] = sorted(config.keep_uncertain_sources)
     return sha256(
         json.dumps(state, ensure_ascii=False, sort_keys=True).encode()
     ).hexdigest()
 
 
+def _folder_profiles(config: Config) -> dict[str | None, InterestProfile]:
+    folders: set[str | None] = {None, *config.topic_folders.values()}
+    return {folder: load_profile(config, folder) for folder in folders}
+
+
+def _profiles_data(profiles: dict[str | None, InterestProfile]) -> object:
+    return {str(folder): asdict(profile) for folder, profile in profiles.items()}
+
+
 def selection_profile_key(config: Config, client: ModelClient | None) -> str:
-    return _selection_key(config, asdict(load_profile(config)), client)
+    return _selection_key(config, _profiles_data(_folder_profiles(config)), client)
 
 
-def _routes_uncertain(config: Config) -> bool:
-    topic = config.topics.get(UNCERTAIN_TOPIC)
-    return isinstance(topic, dict) and topic.get("enabled", True) is not False
+def _uncertain_topic(config: Config, folder: str | None) -> str | None:
+    return next(
+        (
+            topic
+            for topic in config.topics
+            if config.topic_folders.get(topic) == folder
+            and topic_is_uncertain(config, topic)
+        ),
+        None,
+    )
 
 
-def _folder_source(
-    db: Connection,
-    config: Config,
-    client: ModelClient,
-    update: StoryUpdate,
-    source: ModelSource,
-) -> FolderSelectionSource | None:
-    """Return a source whose undecided topic goes to the uncertain topic."""
-    if update.source_id not in config.keep_uncertain_sources or not _routes_uncertain(
-        config
-    ):
-        return None
+def _keeps_uncertain(
+    db: Connection, config: Config, client: ModelClient, update: StoryUpdate
+) -> bool:
+    """Whether a story whose topic is undecided goes to the uncertain topic."""
+    if update.source_id not in config.keep_uncertain_sources:
+        return False
     item = get_publication(db, update.publication_id)
     if not item:
-        return None
+        return False
     if rule := active_criteria_keys(config, client).get(update.source_id):
         evaluation = read_criterion_evaluation(db, item, rule)
         if not evaluation or evaluation.decision == "ignore":
-            return None
-    return FolderSelectionSource(
-        source.id, source.text, source.permission, item.publication.has_media
-    )
+            return False
+    return True
 
 
-def _folder_selection(
-    client: ModelClient,
-    folder: FolderSelectionSource,
-    profile: object,
-    topic: str | None,
-) -> ModelSelection:
-    """Route a folder post by the curated-folder check.
+def _fixed_route(
+    config: Config, source_id: str, folder: str | None
+) -> tuple[str | None, tuple[str, ...]]:
+    """A topic set without choice and the markers a post must contain.
 
-    ``topic`` is the single model topic, or None when the topic selection
-    already found no topic among several.
+    A source's own topic and require override its folder's.
     """
-    verdict, reason = client.check_folder(folder, profile)
-    if verdict is False:
-        return ModelSelection(None, (), 0.0, reason)
-    if verdict and topic:
-        return ModelSelection(topic, (), 1.0, reason)
-    return ModelSelection(
-        UNCERTAIN_TOPIC, (), 1.0, "Kept uncertain folder item. " + reason
-    )
+    settings = config.sources.get(source_id)
+    own = settings if isinstance(settings, dict) else {}
+    folder_settings = config.telegram_folders.get(folder) if folder else None
+    topic = None
+    if isinstance(own.get("topic"), str):
+        topic = f"{folder}.{own['topic']}"
+    elif folder_settings and folder_settings.fixed:
+        topic = f"{folder}.all"
+    require = own.get("require")
+    if isinstance(require, list):
+        markers = tuple(str(marker) for marker in require)
+    else:
+        markers = folder_settings.require if folder_settings else ()
+    return topic, markers
+
+
+def _missing_marker(
+    db: Connection, story_id: str, publication_id: int, markers: tuple[str, ...]
+) -> StorySelection | None:
+    if not markers:
+        return None
+    item = get_publication(db, publication_id)
+    text = item.publication.text.casefold() if item else ""
+    if any(marker.casefold() in text for marker in markers):
+        return None
+    listed = ", ".join(f"'{marker}'" for marker in markers)
+    return StorySelection(story_id, None, (), 0.0, f"No required marker {listed}.")
 
 
 def select_stories(
@@ -210,15 +317,22 @@ def select_stories(
 ) -> int:
     if limit < 1:
         raise ValueError("The story selection limit must be positive.")
-    profile = load_profile(config)
-    profile_data = asdict(profile)
-    if not profile.topics and not config.topics:
+    if not config.topics:
         return 0
-    profile_key = _selection_key(config, profile_data, client)
+    profiles = _folder_profiles(config)
+    profile_key = _selection_key(config, _profiles_data(profiles), client)
+    ranker = (
+        _TopicRanker(client, config.topic_choice)
+        if client and client.settings.local and client.settings.embedding
+        else None
+    )
     saved = 0
     batch = stories_for_selection(db, profile_key, limit=limit)
     now = now or datetime.now(UTC)
     for story_id, number, excerpt, _ in batch:
+        first = first_story_update(db, story_id)
+        folder = source_folder(config, first.source_id) if first else None
+        profile = profiles.get(folder) or load_profile(config, folder)
         highlighted = (
             config.criteria_mode == "apply"
             and bool(config.source_criteria)
@@ -226,70 +340,25 @@ def select_stories(
             and client.settings.local
             and story_has_highlight(db, config, client, story_id)
         )
-        selection, needs_model = _local_selection(
-            story_id, excerpt, profile, highlighted=highlighted
+        selection = _interest_gate(
+            db, config, client, story_id, excerpt, profile, highlighted=highlighted
         )
-        if (
-            client
-            and client.settings.local
-            and profile.topics
-            and not selection.primary_topic
-            and (needs_model or profile.exceptions)
-            and (update := latest_story_update(db, story_id))
-            and client.allows(permission := source_processing(config, update.source_id))
-        ):
-            try:
-                with observe_model("model_selection"):
-                    source = ModelSource(update.publication_id, excerpt, permission)
-                    local_route = None
-                    if not needs_model:
-                        local_route, _ = _local_selection(
-                            story_id, excerpt, profile, highlighted=True
-                        )
-                    if local_route and local_route.primary_topic:
-                        result = client.select_exception(
-                            source,
-                            profile.exceptions,
-                            (local_route.primary_topic, *local_route.secondary_tags),
-                        )
-                    else:
-                        folder = (
-                            _folder_source(db, config, client, update, source)
-                            if needs_model and not profile.include
-                            else None
-                        )
-                        model_profile = (
-                            asdict(InterestProfile((), (), (), profile.topics))
-                            if highlighted
-                            else profile_data
-                        )
-                        keys = tuple(rule.key for rule in profile.topics)
-                        if folder and len(keys) == 1:
-                            result = _folder_selection(
-                                client, folder, model_profile, keys[0]
-                            )
-                        else:
-                            result = client.select(
-                                source, model_profile, keys, binary=len(keys) == 1
-                            )
-                            if folder and not result.primary_topic:
-                                result = _folder_selection(
-                                    client, folder, model_profile, None
-                                )
-            except ModelError:
-                if needs_model:
-                    defer_story_selection(db, story_id, number)
-                    count("profile_selection", deferred=1)
-                    continue
-            else:
-                if needs_model or result.primary_topic:
-                    selection = StorySelection(
-                        story_id,
-                        result.primary_topic,
-                        result.secondary_tags,
-                        result.relevance,
-                        result.reason,
-                    )
+        fixed, markers = (
+            _fixed_route(config, first.source_id, folder) if first else (None, ())
+        )
+        if selection is None and first:
+            selection = _missing_marker(db, story_id, first.publication_id, markers)
+        if selection is None and fixed:
+            selection = StorySelection(story_id, fixed, (), 1.0, "Fixed route.")
+        elif selection is None:
+            choice = _choose_topic(
+                db, config, client, ranker, story_id, excerpt, profile, folder
+            )
+            if choice is None:
+                defer_story_selection(db, story_id, number)
+                count("profile_selection", deferred=1)
+                continue
+            selection = choice
         if highlighted and selection.primary_topic:
             selection = StorySelection(
                 story_id,
@@ -304,3 +373,54 @@ def select_stories(
     if observing_cycle():
         queue("profile_selection", queue_snapshot(db, now, selection=True))
     return saved
+
+
+def _choose_topic(
+    db: Connection,
+    config: Config,
+    client: ModelClient | None,
+    ranker: _TopicRanker | None,
+    story_id: str,
+    text: str,
+    profile: InterestProfile,
+    folder: str | None,
+) -> StorySelection | None:
+    """Choose among the folder's topics; None defers after a model failure."""
+    if not profile.topics:
+        return StorySelection(story_id, None, (), 0.0, "No enabled topic.")
+    update = latest_story_update(db, story_id)
+    permission = source_processing(config, update.source_id) if update else "disabled"
+    if not (client and client.settings.local and update and client.allows(permission)):
+        if rule := _keyword_topic(text, profile.topics):
+            return StorySelection(
+                story_id, rule.key, (), 1.0, f"Matched a keyword of '{rule.key}'."
+            )
+        return StorySelection(
+            story_id, None, (), 0.0, "No keyword matched and no local model may decide."
+        )
+    candidates = profile.topics
+    try:
+        with observe_model("model_selection"):
+            if ranker and len(candidates) > 1:
+                ranked = ranker.rank(text, candidates)
+                lead = ranked[0][0] - ranked[1][0]
+                if lead >= config.topic_choice.margin:
+                    key = ranked[0][1].key
+                    return StorySelection(
+                        story_id, key, (), 1.0, f"Closest topic '{key}' by {lead:.2f}."
+                    )
+                candidates = tuple(rule for _, rule in ranked[:3])
+            source = ModelSource(update.publication_id, text, permission)
+            key, reason = client.choose_topic(
+                source, {rule.key: rule.description for rule in candidates}
+            )
+    except ModelError:
+        return None
+    if key is not None:
+        return StorySelection(story_id, key, (), 1.0, reason)
+    uncertain = _uncertain_topic(config, folder)
+    if uncertain and _keeps_uncertain(db, config, client, update):
+        return StorySelection(
+            story_id, uncertain, (), 1.0, "Kept uncertain folder item. " + reason
+        )
+    return StorySelection(story_id, None, (), 0.0, "No topic fits. " + reason)

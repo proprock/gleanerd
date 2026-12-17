@@ -147,10 +147,22 @@ def test_output_channel_is_excluded_after_resolving_input_alias():
     ]
 
 
-def test_cli_listener_registers_new_messages_and_edits(tmp_path, monkeypatch):
+@pytest.mark.parametrize("channel_setup_fails", [False, True])
+def test_cli_listener_registers_new_messages_and_edits(
+    tmp_path, monkeypatch, channel_setup_fails
+):
     from telethon import events
 
     from gleanerd.app import main
+    from gleanerd.config import ConfigError
+
+    if channel_setup_fails:
+
+        async def failing_setup(*args, **kwargs):
+            raise ConfigError("Telegram did not confirm the channel.")
+
+        # Output channel setup never stops reading news.
+        monkeypatch.setattr("gleanerd.app.ensure_topic_channels", failing_setup)
 
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("TELEGRAM_API_ID", "123")

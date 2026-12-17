@@ -94,6 +94,12 @@ def stage_edition(
                     version,
                 ).fetchone():
                     return False
+            for publication in part.rejected:
+                if db.execute(
+                    "SELECT 1 FROM delivery_trash WHERE publication_id=? AND revision=?",
+                    publication,
+                ).fetchone():
+                    return False
         created = db.execute(
             "INSERT INTO delivery_editions VALUES (?, ?) ON CONFLICT DO NOTHING",
             (key, _timestamp(now)),
@@ -117,6 +123,13 @@ def stage_edition(
                     "INSERT INTO delivery_albums VALUES (?,?,?,?)",
                     (str(part.destination), part_key, peer, json.dumps(ids)),
                 )
+            db.executemany(
+                "INSERT INTO delivery_trash VALUES (?, ?, ?, ?)",
+                (
+                    (publication, revision, str(part.destination), part_key)
+                    for publication, revision in part.rejected
+                ),
+            )
             db.executemany(
                 "INSERT INTO delivery_updates (story_id, number, destination, delivery_key) VALUES (?, ?, ?, ?)",
                 (

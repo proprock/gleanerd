@@ -37,7 +37,7 @@ _CORRECTION = "Correction: the telescope detected 52 new objects."
 
 _CONFIG = Config(
     sources={key: {"processing": "local"} for key in ("ru", "en", "fix")},
-    topics={"science": {"terms": ["телескоп", "telescope"]}},
+    topics={"science": {"keywords": ["телескоп", "telescope"]}},
     destinations={"science": -1001234567890},
 )
 
@@ -51,6 +51,10 @@ class _SummaryEndpoint:
         data = json.loads(json.loads(request.data)["messages"][1]["content"])
         self.requests.append(data)
         source = data.get("publication", {})
+        if "topics" in data:
+            choice = {"topic": next(iter(data["topics"])), "reason": "Fixture."}
+            body = {"choices": [{"message": {"content": json.dumps(choice)}}]}
+            return io.BytesIO(json.dumps(body).encode())
         reply = self.reply or {
             "text": source["text"].split(".")[0] + ".",
             "publication_ids": [source["publication_id"]],
@@ -174,7 +178,8 @@ def test_invalid_summary_falls_back_to_attributed_source_excerpt(tmp_path, reply
             ("ru", "https://ru.example.org/story")
         ]
         assert entry.source_links[0].publication_id == 1
-        assert len(endpoint.requests) == 1
+        summaries = [data for data in endpoint.requests if "topics" not in data]
+        assert len(summaries) == 1
 
 
 def test_digest_leads_with_the_telegram_original_even_when_copy_is_ingested_first(
@@ -184,7 +189,7 @@ def test_digest_leads_with_the_telegram_original_even_when_copy_is_ingested_firs
     from gleanerd.export.telegram import render_topic_parts
 
     config = Config(
-        topics={"science": {"terms": ["телескоп"]}},
+        topics={"science": {"keywords": ["телескоп"]}},
         destinations={"science": -1001234567890},
     )
     with closing(open_database(tmp_path / "test.sqlite3")) as db:
@@ -233,7 +238,7 @@ def test_digest_keeps_telegram_reference_when_original_is_not_ingested(tmp_path)
     from gleanerd.digest import build_digest_entries
     from gleanerd.export.telegram import render_topic_parts
 
-    config = Config(topics={"science": {"terms": ["телескоп"]}})
+    config = Config(topics={"science": {"keywords": ["телескоп"]}})
     with closing(open_database(tmp_path / "test.sqlite3")) as db:
         save_source(db, Source("news", "telegram", "200"))
         save_publication(
@@ -275,17 +280,15 @@ def test_digest_keeps_telegram_reference_when_original_is_not_ingested(tmp_path)
 def test_permission_change_preserves_settled_semantic_answer(tmp_path):
     from dataclasses import replace
 
-    from gleanerd.model import ModelSelection
-
     class Model(ModelClient):
         calls = 0
 
-        def select(self, source, profile, topics, *, binary=False):
+        def choose_topic(self, source, topics):
             self.calls += 1
-            return ModelSelection("science", (), 1, "Relevant.")
+            return next(iter(topics)), "Relevant."
 
     client = Model(ModelSettings("http://127.0.0.1:8080/v1", "fixture"))
-    config = replace(_CONFIG, topics={"science": {"terms": ["astronomy"]}})
+    config = replace(_CONFIG, topics={"science": {"keywords": ["astronomy"]}})
     with closing(open_database(tmp_path / "cache.db")) as db:
         _store(db, [("ru", _RUSSIAN, "ru", "original")])
         select_stories(db, config, client=client, limit=1)

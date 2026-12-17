@@ -33,16 +33,20 @@ def cycle(tmp_path, monkeypatch, capsys):
     config = tmp_path / "config.toml"
     config.write_text("""
         [sources.news]
+        folder = "news"
         kind = "telegram"
         channel = "fixture_news"
         processing = "local"
         [sources.copies]
+        folder = "news"
         kind = "telegram"
         channel = "fixture_copies"
         processing = "local"
-        [topics.science]
-        terms = ["telescope"]
-        [topics.science.telegram]
+        [telegram.folders.news]
+        title = "News"
+        [telegram.folders.news.topics.science]
+        keywords = ["telescope"]
+        [telegram.folders.news.topics.science.telegram]
         channel = -1001234567890
         [export.schedule]
         interval_hours = 1
@@ -82,6 +86,15 @@ def test_cycle_reports_stage_counts_without_private_text(cycle, monkeypatch):
         def open(self, request, *, timeout):
             request_data = json.loads(request.data)
             data = json.loads(request_data["messages"][1]["content"])
+            if "topics" in data:
+                content = json.dumps(
+                    {"topic": next(iter(data["topics"])), "reason": "Fixture."}
+                )
+                return io.BytesIO(
+                    json.dumps(
+                        {"choices": [{"message": {"content": content}}]}
+                    ).encode()
+                )
             if "first" in data:
                 return _same_event_reply()
             incoming = data["incoming"]
@@ -239,6 +252,17 @@ def test_cycle_distinguishes_selection_and_digest_failures(cycle, monkeypatch):
 
     class Endpoint:
         def open(self, request, *, timeout):
+            data = json.loads(json.loads(request.data)["messages"][1]["content"])
+            text = data.get("publication", {}).get("text", "")
+            if "topics" in data and "telescope" in text:
+                content = json.dumps(
+                    {"topic": next(iter(data["topics"])), "reason": "Fixture."}
+                )
+                return io.BytesIO(
+                    json.dumps(
+                        {"choices": [{"message": {"content": content}}]}
+                    ).encode()
+                )
             return io.BytesIO(b"private malformed reply")
 
     class Sender:
@@ -377,6 +401,15 @@ def test_edit_during_comparison_leaves_new_revision_in_queue(cycle, monkeypatch)
     class EditEndpoint:
         def open(self, request, *, timeout):
             data = json.loads(json.loads(request.data)["messages"][1]["content"])
+            if "topics" in data:
+                content = json.dumps(
+                    {"topic": next(iter(data["topics"])), "reason": "Fixture."}
+                )
+                return io.BytesIO(
+                    json.dumps(
+                        {"choices": [{"message": {"content": content}}]}
+                    ).encode()
+                )
             with closing(open_database(path)) as db:
                 save_publication(
                     db, Publication("copies", "2", "Telescope XR-457 retracted", _NOW)
@@ -415,6 +448,15 @@ def test_bad_reference_recovers_once_on_later_cycle(cycle, monkeypatch):
 
         def open(self, request, *, timeout):
             data = json.loads(json.loads(request.data)["messages"][1]["content"])
+            if "topics" in data:
+                content = json.dumps(
+                    {"topic": next(iter(data["topics"])), "reason": "Fixture."}
+                )
+                return io.BytesIO(
+                    json.dumps(
+                        {"choices": [{"message": {"content": content}}]}
+                    ).encode()
+                )
             if "first" in data:
                 return _same_event_reply()
             self.calls += 1

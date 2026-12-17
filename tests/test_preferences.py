@@ -13,25 +13,30 @@ from gleanerd.storage import Source, open_database, save_publication, save_sourc
 _NOW = datetime(2026, 12, 10, 10, tzinfo=UTC)
 
 
-def test_profile_exception_and_topic_priority_apply_to_future_articles(tmp_path):
+def test_without_a_permitted_model_a_keyword_routes_and_exceptions_apply(tmp_path):
     from gleanerd.preferences import select_stories
     from gleanerd.storage import story_selections
 
     profile_path = tmp_path / "profile.toml"
     rules = """
-        [topics.tech]
-        priority = 2
-        terms = ["operating system", "pricing change"]
-        [topics.business]
-        priority = 1
-        terms = ["operating system", "pricing change"]
+        [sources.news]
+        kind = "rss"
+        url = "https://news.example.org/feed.xml"
+        processing = "disabled"
+        folder = "news"
+        [telegram.folders.news]
+        title = "News"
+        [telegram.folders.news.topics.tech]
+        keywords = ["operating system", "pricing change"]
+        [telegram.folders.news.topics.business]
+        keywords = ["quarterly results"]
         [interests]
         include = ["operating system"]
         exclude = ["advertising"]
         exceptions = ["pricing change"]
-        [topics.tech.telegram]
+        [telegram.folders.news.topics.tech.telegram]
         channel = -1001234567890
-        [topics.business.telegram]
+        [telegram.folders.news.topics.business.telegram]
         channel = -1001234567891
     """
     profile_path.write_text(rules)
@@ -53,11 +58,9 @@ def test_profile_exception_and_topic_priority_apply_to_future_articles(tmp_path)
 
         assert select_stories(db, config, client=None, limit=10) == 3
         first, ad, exception = story_selections(db)
-        assert first.primary_topic == "tech"
-        assert first.secondary_tags == ("business",)
+        assert first.primary_topic == "news.tech"
         assert ad.primary_topic is None and ad.relevance == 0
-        assert exception.primary_topic == "tech"
-        assert "pricing change" in exception.reason
+        assert exception.primary_topic == "news.tech"
 
         profile_path.write_text(
             rules.replace('exceptions = ["pricing change"]', "exceptions = []")
@@ -79,7 +82,9 @@ def test_profile_exception_and_topic_priority_apply_to_future_articles(tmp_path)
         assert "advertising" in latest.reason
 
 
-def test_deferred_semantic_selection_does_not_block_local_selection(tmp_path):
+def test_a_failed_topic_choice_defers_until_a_later_cycle(tmp_path):
+    from dataclasses import replace
+
     from gleanerd.config import Config
     from gleanerd.preferences import select_stories
     from gleanerd.storage import (
@@ -98,7 +103,7 @@ def test_deferred_semantic_selection_does_not_block_local_selection(tmp_path):
     )
     config = Config(
         sources={"news": {"processing": "local"}},
-        topics={"science": {"terms": ["telescope"]}},
+        topics={"science": {"keywords": ["telescope"]}},
     )
     with closing(open_database(tmp_path / "test.sqlite3")) as db:
         save_source(db, Source("news", "rss", "https://news.example.org/feed.xml"))
@@ -115,10 +120,11 @@ def test_deferred_semantic_selection_does_not_block_local_selection(tmp_path):
                 record_update=True,
             )
 
-        assert select_stories(db, config, client=model, limit=1) == 0
-        assert select_stories(db, config, client=model, limit=1) == 1
-        (selection,) = story_selections(db)
-        assert selection.story_id == "2" and selection.primary_topic == "science"
+        assert select_stories(db, config, client=model, limit=2) == 0
+        assert story_selections(db) == []
+        offline = replace(config, sources={"news": {"processing": "disabled"}})
+        assert select_stories(db, offline, client=model, limit=2) == 2
+        assert [s.primary_topic for s in story_selections(db)] == [None, "science"]
 
 
 def test_literal_exclusion_records_reason_even_with_configured_exceptions(tmp_path):
@@ -140,7 +146,7 @@ def test_literal_exclusion_records_reason_even_with_configured_exceptions(tmp_pa
     )
     config = Config(
         sources={"news": {"processing": "local"}},
-        topics={"science": {"terms": ["telescope"]}},
+        topics={"science": {"keywords": ["telescope"]}},
         interests={
             "exclude": ["sponsored announcement", "рекламное объявление"],
             "exceptions": ["price increase", "повышение цены"],
@@ -188,11 +194,15 @@ def test_model_can_resolve_a_paraphrased_exception_to_a_literal_exclusion(tmp_pa
 
     class ModelEndpoint:
         def open(self, request, *, timeout):
-            assert "exception" in json.loads(request.data)["messages"][0]["content"]
-            result = {
-                "exception": "price increase",
-                "reason": "The price increase exception applies.",
-            }
+            data = json.loads(json.loads(request.data)["messages"][1]["content"])
+            if "topics" in data:
+                result = {"topic": "science", "reason": "Astronomy."}
+            else:
+                assert data["profile"] == {"exceptions": ["price increase"]}
+                result = {
+                    "exception": "price increase",
+                    "reason": "The price increase exception applies.",
+                }
             return io.BytesIO(
                 json.dumps(
                     {"choices": [{"message": {"content": json.dumps(result)}}]}
@@ -204,7 +214,7 @@ def test_model_can_resolve_a_paraphrased_exception_to_a_literal_exclusion(tmp_pa
     )
     config = Config(
         sources={"news": {"processing": "local"}},
-        topics={"science": {"terms": ["telescope"]}},
+        topics={"science": {"keywords": ["telescope"]}},
         interests={"exclude": ["advertising"], "exceptions": ["price increase"]},
     )
     body = "Advertising: the telescope will cost more next month."
@@ -228,7 +238,6 @@ def test_legacy_selections_are_preserved_when_enabling_highlights(tmp_path):
     from dataclasses import replace
 
     from gleanerd.config import Config
-    from gleanerd.model import ModelSelection
     from gleanerd.preferences import select_stories, selection_profile_key
     from gleanerd.storage import story_selections
 
@@ -236,9 +245,9 @@ def test_legacy_selections_are_preserved_when_enabling_highlights(tmp_path):
         calls = 0
         evaluations = 0
 
-        def select(self, source, profile, topics, *, binary=False):
+        def choose_topic(self, source, topics):
             self.calls += 1
-            return ModelSelection("science", (), 1, "Relevant")
+            return "science", "Relevant"
 
         def match_criteria(self, source, criteria):
             self.evaluations += 1
@@ -246,7 +255,7 @@ def test_legacy_selections_are_preserved_when_enabling_highlights(tmp_path):
 
     config = Config(
         sources={"news": {}},
-        topics={"science": {"terms": ["telescope"]}},
+        topics={"science": {"keywords": ["telescope"]}},
         criteria={"important": "Big release."},
         source_criteria={"news": {"important": "highlight"}},
     )
@@ -275,16 +284,15 @@ def test_one_source_rule_change_applies_only_to_new_inputs(tmp_path):
     from dataclasses import replace
 
     from gleanerd.config import Config
-    from gleanerd.model import ModelSelection
     from gleanerd.preferences import select_stories
 
     calls = []
     criteria_calls = []
 
     class Model(ModelClient):
-        def select(self, source, profile, topics, *, binary=False):
+        def choose_topic(self, source, topics):
             calls.append(source.text)
-            return ModelSelection("science", (), 1, "Relevant")
+            return "science", "Relevant"
 
         def match_criteria(self, source, criteria):
             criteria_calls.append((source.text, criteria))
@@ -292,7 +300,7 @@ def test_one_source_rule_change_applies_only_to_new_inputs(tmp_path):
 
     config = Config(
         sources={"first": {}, "other": {}},
-        topics={"science": {"terms": ["telescope"]}},
+        topics={"science": {"keywords": ["telescope"]}},
         criteria={"one": "Big launch.", "two": "Important changes."},
         source_criteria={"first": {"one": "highlight"}, "other": {"two": "highlight"}},
         criteria_mode="apply",
@@ -318,63 +326,6 @@ def test_one_source_rule_change_applies_only_to_new_inputs(tmp_path):
         assert select_stories(db, changed, client=client, limit=2) == 0
 
 
-@pytest.mark.parametrize(
-    ("selected", "topic", "outcome"),
-    [(True, "science", "accepted"), (False, None, "rejected")],
-)
-def test_single_topic_retry_uses_boolean_and_preserves_audit(
-    tmp_path, selected, topic, outcome
-):
-    import io
-    import json
-
-    from gleanerd.config import Config
-    from gleanerd.preferences import select_stories
-    from gleanerd.storage import story_selections
-
-    replies = iter(
-        [
-            {
-                "primary_topic": "foreign",
-                "secondary_tags": [],
-                "reason": "Bad",
-                "relevance": 1,
-            },
-            {"selected": "false", "reason": "Invalid string"},
-            {"selected": selected, "reason": "Decision explanation"},
-        ]
-    )
-
-    class Endpoint:
-        def open(self, request, *, timeout):
-            return io.BytesIO(
-                json.dumps(
-                    {"choices": [{"message": {"content": json.dumps(next(replies))}}]}
-                ).encode()
-            )
-
-    client = ModelClient(
-        ModelSettings("http://127.0.0.1:8080/v1", "fixture"), opener=Endpoint()
-    )
-    config = Config(sources={"news": {}}, topics={"science": {"terms": ["telescope"]}})
-    with closing(open_database(tmp_path / "retry.db")) as db:
-        save_source(db, Source("news", "rss", "https://example.org"))
-        save_publication(db, Publication("news", "1", "Something discovered.", _NOW))
-        process_batch(db, config, client, now=_NOW, limit=1)
-        assert [
-            select_stories(db, config, client=client, limit=1) for _ in range(4)
-        ] == [0, 0, 1, 0]
-        (selection,) = story_selections(db)
-        assert (
-            selection.primary_topic,
-            selection.secondary_tags,
-            selection.reason,
-        ) == (topic, (), "Decision explanation")
-        assert [
-            row["outcome"] for row in db.execute("SELECT outcome FROM decision_log")
-        ] == [outcome]
-
-
 def test_sponsored_route_requires_a_named_exception_even_for_a_valid_topic(tmp_path):
     import io
     import json
@@ -394,12 +345,7 @@ def test_sponsored_route_requires_a_named_exception_even_for_a_valid_topic(tmp_p
 
     class Endpoint:
         def open(self, request, *, timeout):
-            result = {
-                "primary_topic": "transport",
-                "secondary_tags": [],
-                "relevance": 1,
-                "reason": "Matches the route topic.",
-            }
+            result = {"topic": "transport", "reason": "Matches the route topic."}
             return io.BytesIO(
                 json.dumps(
                     {"choices": [{"message": {"content": json.dumps(result)}}]}
@@ -424,105 +370,6 @@ def test_sponsored_route_requires_a_named_exception_even_for_a_valid_topic(tmp_p
         assert selection.reason == "Excluded by 'рекламное объявление'."
 
 
-def test_one_enabled_topic_uses_boolean_on_first_attempt(tmp_path):
-    import io
-    import json
-
-    from gleanerd.config import Config
-    from gleanerd.preferences import select_stories
-    from gleanerd.storage import story_selections
-
-    class Endpoint:
-        def open(self, request, *, timeout):
-            assert (
-                "selected (boolean)"
-                in json.loads(request.data)["messages"][0]["content"]
-            )
-            reply = {"selected": True, "reason": "Scientific discovery"}
-            return io.BytesIO(
-                json.dumps(
-                    {"choices": [{"message": {"content": json.dumps(reply)}}]}
-                ).encode()
-            )
-
-    client = ModelClient(
-        ModelSettings("http://127.0.0.1:8080/v1", "fixture"), opener=Endpoint()
-    )
-    config = Config(
-        sources={"news": {}},
-        topics={"science": {"terms": ["telescope"]}, "other": {"enabled": False}},
-    )
-    with closing(open_database(tmp_path / "first.db")) as db:
-        save_source(db, Source("news", "rss", "https://example.org"))
-        save_publication(
-            db, Publication("news", "1", "Astronomers discovered a planet.", _NOW)
-        )
-        process_batch(db, config, client, now=_NOW, limit=1)
-        assert select_stories(db, config, client=client, limit=1) == 1
-        assert story_selections(db)[0].primary_topic == "science"
-
-
-@pytest.mark.parametrize(
-    ("length", "media", "decision", "expected"),
-    [
-        (41, True, None, "uncertain"),
-        (256, False, None, "uncertain"),
-        (260, False, None, "uncertain"),
-        (830, None, None, "uncertain"),
-        (260, True, False, None),
-        (400, True, True, "it"),
-    ],
-)
-def test_folder_keeps_uncertain_topic_only_for_new_decisions(
-    tmp_path, length, media, decision, expected
-):
-    from gleanerd.preferences import select_stories
-    from gleanerd.sources.telegram_folders import (
-        apply_folder_sources,
-        save_folder_sources,
-    )
-    from gleanerd.storage import story_selections
-
-    path = tmp_path / "folder.toml"
-    path.write_text(
-        '[telegram.folders.tech]\ntitle = "IT"\nkeep_uncertain = true\n'
-        '[topics.it]\nterms = ["telescope"]\n'
-        "[topics.uncertain.telegram]\nchannel = -1000000001003\n"
-        "[topics.it.telegram]\nchannel = -1000000001002\n"
-    )
-    base = load_config(path)
-    save_folder_sources(base, tmp_path, {"tech": {"news": -1000000001001}})
-    config = apply_folder_sources(base, tmp_path)
-    assert config.keep_uncertain_sources == {"news"}
-
-    class Client(ModelClient):
-        calls = 0
-
-        def _complete(self, stage, instructions, data):
-            self.calls += 1
-            assert stage == "model_selection"
-            assert "null" in instructions
-            assert data["publication"]["has_media"] is media
-            return {"selected": decision, "reason": "Fixture verdict."}
-
-    client = Client(ModelSettings("http://127.0.0.1:8080/v1", "fixture"))
-    with closing(open_database(tmp_path / "folder.db")) as db:
-        save_source(db, Source("news", "telegram", "fixture"))
-        save_publication(
-            db, Publication("news", "1", "x" * length, _NOW, has_media=media)
-        )
-        process_batch(db, config, client, now=_NOW, limit=1)
-        assert select_stories(db, config, client=client, limit=1) == 1
-        selection = story_selections(db)[0]
-        assert selection.primary_topic == expected
-        if decision is None:
-            assert "uncertain" in selection.reason
-        path.write_text(path.read_text().replace("true", "false"))
-        changed = apply_folder_sources(load_config(path), tmp_path)
-        assert select_stories(db, changed, client=client, limit=1) == 0
-        assert client.calls == 1
-
-
 def test_keep_uncertain_requires_boolean(tmp_path):
     from gleanerd.config import ConfigError
 
@@ -538,14 +385,14 @@ def test_folder_uncertainty_never_overrides_an_explicit_exclusion(tmp_path):
     from gleanerd.storage import story_selections
 
     class Client(ModelClient):
-        def _complete(self, stage, instructions, data):
+        def _complete(self, stage, instructions, data, **kwargs):
             raise AssertionError("A local exclusion needs no model")
 
     client = Client(ModelSettings("http://127.0.0.1:8080/v1", "fixture"))
     config = Config(
         sources={"news": {"processing": "local"}},
         keep_uncertain_sources=frozenset({"news"}),
-        topics={"tech": {"terms": ["software"]}},
+        topics={"tech": {"keywords": ["software"]}},
         interests={"exclude": ["advertisement"]},
     )
     with closing(open_database(tmp_path / "folder.db")) as db:
@@ -559,131 +406,297 @@ def test_folder_uncertainty_never_overrides_an_explicit_exclusion(tmp_path):
         assert story_selections(db)[0].primary_topic is None
 
 
-@pytest.mark.parametrize(
-    "reply", [{"reason": "Unknown"}, {"selected": "null", "reason": "Unknown"}]
-)
-def test_folder_requires_an_explicit_null_for_uncertainty(reply):
-    from gleanerd.model import FolderSelectionSource, ModelResponseError
-
-    class Client(ModelClient):
-        def _complete(self, stage, instructions, data):
-            return reply
-
-    client = Client(ModelSettings("http://127.0.0.1:8080/v1", "fixture"))
-    with pytest.raises(ModelResponseError):
-        client.check_folder(FolderSelectionSource(1, "Caption.", "local", True), {})
-
-
-def test_folder_keeps_only_the_uncertain_survivor_after_criteria(tmp_path):
+def test_each_story_is_routed_among_its_first_posts_folder_topics(tmp_path):
     from gleanerd.config import Config
     from gleanerd.preferences import select_stories
     from gleanerd.storage import story_selections
 
-    class Client(ModelClient):
-        selections = 0
-
-        def _complete(self, stage, instructions, data):
-            if stage == "model_criteria":
-                matched = ["ad"] if data["publication"]["text"] == "Buy now!" else []
-                return {"matched": matched, "uncertain": False}
-            assert stage == "model_selection"
-            assert data["publication"]["text"] == "Вот это поворот!"
-            self.selections += 1
-            return {"selected": None, "reason": "Missing context."}
-
-    client = Client(ModelSettings("http://127.0.0.1:8080/v1", "fixture"))
     config = Config(
-        sources={"news": {"processing": "local"}},
-        keep_uncertain_sources=frozenset({"news"}),
-        topics={"tech": {"terms": ["software"]}, "uncertain": {}},
-        criteria_mode="apply",
-        criteria={"ad": "A sales pitch."},
-        source_criteria={"news": {"ad": "ignore"}},
-    )
-    with closing(open_database(tmp_path / "folder.db")) as db:
-        save_source(db, Source("news", "telegram", "fixture"))
-        for i, text in enumerate(["Buy now!", "Вот это поворот!", "Вот это поворот!"]):
-            save_publication(
-                db, Publication("news", str(i), text, _NOW, has_media=True)
-            )
-        process_batch(db, config, client, now=_NOW, limit=3)
-        assert select_stories(db, config, client=client, limit=3) == 1
-        assert client.selections == 1
-        (selection,) = story_selections(db)
-        assert selection.primary_topic == "uncertain"
-
-
-@pytest.mark.parametrize(("verdict", "expected"), [(None, "uncertain"), (False, None)])
-def test_folder_post_without_a_topic_among_several_goes_to_uncertain(
-    tmp_path, verdict, expected
-):
-    from gleanerd.config import Config
-    from gleanerd.preferences import select_stories
-    from gleanerd.storage import story_selections
-
-    stages = []
-
-    class Client(ModelClient):
-        def _complete(self, stage, instructions, data):
-            assert stage == "model_selection"
-            if "has_media" not in data["publication"]:
-                stages.append("topics")
-                assert [t["key"] for t in data["profile"]["topics"]] == [
-                    "politics",
-                    "tech",
-                ]
-                return {
-                    "primary_topic": None,
-                    "secondary_tags": [],
-                    "relevance": 0,
-                    "reason": "No topic fits.",
-                }
-            stages.append("folder")
-            return {"selected": verdict, "reason": "Fixture verdict."}
-
-    client = Client(ModelSettings("http://127.0.0.1:8080/v1", "fixture"))
-    config = Config(
-        sources={"news": {"processing": "local"}},
-        keep_uncertain_sources=frozenset({"news"}),
+        sources={
+            "it_feed": {"processing": "disabled", "folder": "it"},
+            "pol_feed": {"processing": "disabled", "folder": "politics"},
+        },
         topics={
-            "tech": {"terms": ["software"]},
-            "politics": {"terms": ["elections"]},
-            "uncertain": {"title": "Misc"},
+            "it_space": {"keywords": ["telescope"]},
+            "pol_space": {"keywords": ["telescope"]},
+        },
+        topic_folders={"it_space": "it", "pol_space": "politics"},
+    )
+    with closing(open_database(tmp_path / "folders.db")) as db:
+        for source, text in (
+            ("it_feed", "A new telescope sees far."),
+            ("pol_feed", "Parliament funds a telescope."),
+        ):
+            save_source(db, Source(source, "rss", f"https://{source}.test/"))
+            save_publication(db, Publication(source, "1", text, _NOW))
+        client = ModelClient(ModelSettings("http://127.0.0.1:8080/v1", "fixture"))
+        process_batch(db, config, client, now=_NOW, limit=2)
+        assert select_stories(db, config, client=None, limit=2) == 2
+        assert {s.primary_topic for s in story_selections(db)} == {
+            "it_space",
+            "pol_space",
+        }
+
+
+def test_source_without_topics_in_its_folder_is_rejected(tmp_path):
+    from gleanerd.config import Config
+    from gleanerd.preferences import select_stories
+    from gleanerd.storage import story_selections
+
+    config = Config(
+        sources={"pol_feed": {"processing": "disabled", "folder": "politics"}},
+        topics={"it_space": {"keywords": ["telescope"]}},
+        topic_folders={"it_space": "it"},
+    )
+    with closing(open_database(tmp_path / "folders.db")) as db:
+        save_source(db, Source("pol_feed", "rss", "https://pol.test/"))
+        save_publication(db, Publication("pol_feed", "1", "A telescope.", _NOW))
+        client = ModelClient(ModelSettings("http://127.0.0.1:8080/v1", "fixture"))
+        process_batch(db, config, client, now=_NOW, limit=1)
+        assert select_stories(db, config, client=None, limit=1) == 1
+        assert story_selections(db)[0].primary_topic is None
+
+
+_VECTORS = {
+    "Games: video games and studios": [1.0, 0.0, 0.0],
+    "Science: research and space": [0.0, 1.0, 0.0],
+    "Nature: animals and weather": [0.0, 0.0, 1.0],
+    "Security: vulnerabilities": [0.6, 0.0, 0.8],
+}
+
+
+class _EmbeddingModel(ModelClient):
+    """Embeds texts from a fixed table and records topic choices."""
+
+    def __init__(self, story_vectors, choice=None):
+        super().__init__(
+            ModelSettings("http://127.0.0.1:8080/v1", "chat", embedding="embed")
+        )
+        self.story_vectors = story_vectors
+        self.choice = choice
+        self.offered = []
+
+    def embed(self, texts):
+        prefix = "task: classification | query: "
+        assert all(text.startswith(prefix) for text in texts)
+        texts = [text.removeprefix(prefix) for text in texts]
+        return [_VECTORS.get(text) or self.story_vectors[text] for text in texts]
+
+    def choose_topic(self, source, topics):
+        self.offered.append(tuple(topics))
+        if isinstance(self.choice, Exception):
+            raise self.choice
+        return self.choice, "Fixture choice."
+
+
+def _folder_config(*, keep_uncertain=False, **processing):
+    from gleanerd.config import Config, TopicChoice
+
+    topics = {
+        "news.games": {"title": "Games", "description": "video games and studios"},
+        "news.science": {
+            "title": "Science",
+            "description": "research and space",
+            "keywords": ["telescope"],
+        },
+        "news.nature": {"title": "Nature", "description": "animals and weather"},
+        "news.security": {"title": "Security", "description": "vulnerabilities"},
+        "news.misc": {"title": "Misc", "uncertain": True},
+    }
+    return Config(
+        sources={"news": {"processing": "local", "folder": "news"}},
+        topics=topics,
+        topic_folders=dict.fromkeys(topics, "news"),
+        keep_uncertain_sources=frozenset({"news"} if keep_uncertain else ()),
+        topic_choice=TopicChoice(**processing),
+    )
+
+
+def _select_one(tmp_path, config, client, text):
+    from gleanerd.preferences import select_stories
+    from gleanerd.storage import (
+        Story,
+        pending_publications,
+        save_processing_result,
+        story_selections,
+    )
+
+    tmp_path.mkdir(exist_ok=True)
+    with closing(open_database(tmp_path / "choice.db")) as db:
+        save_source(db, Source("news", "rss", "https://news.example.org/feed"))
+        save_publication(db, Publication("news", "1", text, _NOW))
+        (item,) = pending_publications(db, limit=1)
+        assert save_processing_result(
+            db,
+            item,
+            Story("1", text, "", 0, 1),
+            contribution="original",
+            record_update=True,
+        )
+        saved = select_stories(db, config, client=client, limit=1)
+        return saved, story_selections(db)
+
+
+def test_a_clear_embedding_lead_decides_without_the_chat_model(tmp_path):
+    text = "Valve announced a new Half-Life."
+    client = _EmbeddingModel({text: [0.9, 0.1, 0.0]})
+
+    saved, (selection,) = _select_one(tmp_path, _folder_config(), client, text)
+
+    assert saved == 1
+    assert selection.primary_topic == "news.games"
+    assert client.offered == []
+
+
+def test_a_close_call_offers_the_three_closest_topics_to_the_model(tmp_path):
+    text = "Snow leopards climbed into a sheep pen."
+    client = _EmbeddingModel({text: [0.1, 0.5, 0.5]}, choice="news.nature")
+
+    _, (selection,) = _select_one(tmp_path, _folder_config(), client, text)
+
+    assert selection.primary_topic == "news.nature"
+    (offered,) = client.offered
+    assert sorted(offered) == ["news.nature", "news.science", "news.security"]
+
+
+def test_keyword_weight_can_turn_a_close_call_into_a_decision(tmp_path):
+    text = "A telescope spotted a migrating flock."
+    vectors = {text: [0.0, 0.5, 0.5]}
+    close = _EmbeddingModel(vectors, choice="news.nature")
+    weighted = _EmbeddingModel(vectors, choice="news.nature")
+
+    _, (tied,) = _select_one(
+        tmp_path / "a", _folder_config(keyword_weight=0.0), close, text
+    )
+    _, (boosted,) = _select_one(
+        tmp_path / "b", _folder_config(keyword_weight=0.2), weighted, text
+    )
+
+    assert tied.primary_topic == "news.nature" and close.offered
+    assert boosted.primary_topic == "news.science" and weighted.offered == []
+
+
+@pytest.mark.parametrize(
+    ("keep_uncertain", "expected"), [(True, "news.misc"), (False, None)]
+)
+def test_when_no_topic_fits_only_keep_uncertain_folders_keep_the_post(
+    tmp_path, keep_uncertain, expected
+):
+    text = "Вот это поворот!"
+    client = _EmbeddingModel({text: [0.0, 1.0, 1.0]}, choice=None)
+
+    _, (selection,) = _select_one(
+        tmp_path, _folder_config(keep_uncertain=keep_uncertain), client, text
+    )
+
+    assert selection.primary_topic == expected
+    assert "Fixture choice." in selection.reason
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("Итоги дня: главное за день.", "mirror.all"),
+        ("Обычная новость канала.", None),
+    ],
+)
+def test_a_fixed_folder_routes_without_a_model_and_honours_require(
+    tmp_path, text, expected
+):
+    from gleanerd.config import TelegramFolder
+    from gleanerd.preferences import select_stories
+    from gleanerd.storage import (
+        Story,
+        pending_publications,
+        save_processing_result,
+        story_selections,
+    )
+
+    class Client(ModelClient):
+        def _complete(self, stage, instructions, data, **kwargs):
+            raise AssertionError("A fixed folder needs no topic choice")
+
+    from gleanerd.config import Config
+
+    config = Config(
+        sources={"mirror": {"processing": "local", "folder": "mirror"}},
+        topics={"mirror.all": {"title": "Сводка", "fixed": True}},
+        topic_folders={"mirror.all": "mirror"},
+        telegram_folders={
+            "mirror": TelegramFolder(
+                "Сводка", "local", fixed=True, require=("итоги дня",)
+            )
         },
     )
-    with closing(open_database(tmp_path / "folder.db")) as db:
-        save_source(db, Source("news", "telegram", "fixture"))
-        save_publication(db, Publication("news", "1", "Вот это поворот!", _NOW))
-        process_batch(db, config, client, now=_NOW, limit=1)
+    client = Client(ModelSettings("http://127.0.0.1:8080/v1", "fixture"))
+    with closing(open_database(tmp_path / "fixed.db")) as db:
+        save_source(db, Source("mirror", "telegram", "1"))
+        save_publication(db, Publication("mirror", "1", text, _NOW))
+        (item,) = pending_publications(db, limit=1)
+        assert save_processing_result(
+            db,
+            item,
+            Story("1", text, "", 0, 1),
+            contribution="original",
+            record_update=True,
+        )
         assert select_stories(db, config, client=client, limit=1) == 1
-        assert stages == ["topics", "folder"]
-        assert story_selections(db)[0].primary_topic == expected
+        (selection,) = story_selections(db)
+    assert selection.primary_topic == expected
+    if expected is None:
+        assert "required marker" in selection.reason
 
 
-def test_without_an_uncertain_topic_an_undecided_folder_post_is_rejected(tmp_path):
-    from gleanerd.config import Config
-    from gleanerd.preferences import select_stories
-    from gleanerd.storage import story_selections
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("Итоги дня: главное за день.", "politics.politics"),
+        ("Обычная новость канала.", None),
+    ],
+)
+def test_a_source_route_overrides_topic_choice_in_its_folder(tmp_path, text, expected):
+    from gleanerd.config import Config, TelegramFolder
 
     class Client(ModelClient):
-        def _complete(self, stage, instructions, data):
-            assert "has_media" not in data["publication"], "no folder check"
-            return {
-                "primary_topic": None,
-                "secondary_tags": [],
-                "relevance": 0,
-                "reason": "No topic fits.",
+        def _complete(self, stage, instructions, data, **kwargs):
+            raise AssertionError("A source route needs no topic choice")
+
+    config = Config(
+        sources={
+            "mirror": {
+                "processing": "local",
+                "folder": "politics",
+                "topic": "politics",
+                "require": ["итоги дня"],
             }
+        },
+        topics={
+            "politics.politics": {"title": "Политика"},
+            "politics.front": {"title": "Фронт"},
+        },
+        topic_folders={"politics.politics": "politics", "politics.front": "politics"},
+        telegram_folders={"politics": TelegramFolder("Politics", "local")},
+    )
+    from gleanerd.preferences import select_stories
+    from gleanerd.storage import (
+        Story,
+        pending_publications,
+        save_processing_result,
+        story_selections,
+    )
 
     client = Client(ModelSettings("http://127.0.0.1:8080/v1", "fixture"))
-    config = Config(
-        sources={"news": {"processing": "local"}},
-        keep_uncertain_sources=frozenset({"news"}),
-        topics={"tech": {"terms": ["software"]}, "politics": {"terms": ["elections"]}},
-    )
-    with closing(open_database(tmp_path / "folder.db")) as db:
-        save_source(db, Source("news", "telegram", "fixture"))
-        save_publication(db, Publication("news", "1", "Вот это поворот!", _NOW))
-        process_batch(db, config, client, now=_NOW, limit=1)
+    with closing(open_database(tmp_path / "route.db")) as db:
+        save_source(db, Source("mirror", "telegram", "1"))
+        save_publication(db, Publication("mirror", "1", text, _NOW))
+        (item,) = pending_publications(db, limit=1)
+        assert save_processing_result(
+            db,
+            item,
+            Story("1", text, "", 0, 1),
+            contribution="original",
+            record_update=True,
+        )
         assert select_stories(db, config, client=client, limit=1) == 1
-        assert story_selections(db)[0].primary_topic is None
+        (selection,) = story_selections(db)
+    assert selection.primary_topic == expected

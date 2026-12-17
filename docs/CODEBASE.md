@@ -27,6 +27,8 @@ model endpoint. Scheduled and operator-initiated runs use the same functions.
 | `export/test_run.py`, `export/test_selection.py` | Reversible test exports |
 | `export/bot.py` | Text-only Bot API client reserved for service messages |
 | `reactions.py` | Reader reactions on delivered posts |
+| `export/channels.py` | Creation of missing topic output channels |
+| `export/trash.py` | Rejected publications for the trash channel |
 | `metrics.py` | Per-cycle counters and timings |
 | `config.py` | TOML configuration and validation; expands `[rss.lists]` files into RSS sources |
 | `app.py` | CLI, cycle orchestration, preview, export and status |
@@ -81,11 +83,15 @@ and owns its own polling and recovery rules.
    `summary` (model-written in the original language) or `excerpt` (a
    model-selected sentence range). A disallowed call or unusable reply falls
    back to the lead. `processing.announcement_max_chars` caps the length.
-7. **Selection.** Local rules match topic terms, exclusions and exceptions in
-   the excerpt. Exceptions win over exclusions and topic priority breaks
-   ties. An authorized local model resolves the rest. A folder with
-   `keep_uncertain` sends items the model cannot decide to the reserved
-   `uncertain` topic. Each story gets one primary topic.
+7. **Selection.** A story is routed among the topics of the input folder of
+   its first post. Literal exclusions, inclusions and exceptions filter it
+   first; the local model may confirm a paraphrased exception. A fixed folder
+   sends it to its one topic, rejecting it without a `require` marker.
+   Otherwise embeddings rank the folder's topics by description plus keyword
+   weight; a clear lead decides, and the chat model picks a close call from
+   the three closest topics or none. None goes to the folder's `uncertain`
+   topic with `keep_uncertain`, else it is rejected. Each story gets one
+   primary topic.
 8. **Export.** Each primary topic renders to Telegram HTML parts for its
    configured channel. An edition stores its parts and reserves their story
    versions in one transaction before sending.
@@ -141,9 +147,9 @@ input. The bot is not used for news.
   listed versions to a configured test channel. Its journal records every
   confirmed message ID before and after sending, so undo can resume. Test
   exports do not reserve versions or mark them shown.
-- **Reactions.** A confirmed message maps to one story version. Changes in
-  the reader's reactions are recorded per check. Failed reads keep previous
-  observations.
+- **Reactions.** A confirmed message maps to one story version. A change of
+  the reader's latest reaction is recorded per check as its symbol, or NULL
+  when removed. Failed reads keep previous observations.
 
 ## Storage
 

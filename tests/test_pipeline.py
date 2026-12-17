@@ -294,7 +294,7 @@ _NOW_blank_posts = datetime(2026, 12, 10, tzinfo=UTC)
 
 _CONFIG = Config(
     sources={"news": {"processing": "local"}, "other": {"processing": "local"}},
-    topics={"science": {"terms": ["telescope"]}},
+    topics={"science": {"keywords": ["telescope"]}},
     destinations={"science": -1001234567890},
     criteria_mode="apply",
     criteria={"ad": "A commercial promotion."},
@@ -307,7 +307,13 @@ class _NoInference:
         pytest.fail("A blank publication reached inference")
 
 
-_CLIENT = ModelClient(
+class _TopicClient(ModelClient):
+    def choose_topic(self, source, topics):
+        assert source.text.strip(), "A blank publication reached topic choice"
+        return next(iter(topics)), "Fixture topic."
+
+
+_CLIENT = _TopicClient(
     ModelSettings("http://127.0.0.1:8080/v1", "fixture"), opener=_NoInference()
 )
 
@@ -612,7 +618,7 @@ _NOW_evidenced_repeats = datetime(2026, 12, 11, 12, tzinfo=UTC)
 
 _CONFIG_evidenced_repeats = Config(
     sources={"news": {"processing": "local"}},
-    topics={"science": {"terms": ["telescope"]}},
+    topics={"science": {"keywords": ["telescope"]}},
 )
 
 
@@ -960,7 +966,7 @@ _CONFIG_criteria_application = Config(
     sources={
         source: {"processing": "local"} for source in ("news", "filtered", "featured")
     },
-    topics={"science": {"terms": ["telescope"]}},
+    topics={"science": {"keywords": ["telescope"]}},
     interests={"include": ["telescope"], "exclude": ["sponsored"]},
     destinations={"science": _DESTINATION},
     criteria={"promoted": "The reader follows this feature.", "filter": "A promotion."},
@@ -998,8 +1004,9 @@ class _Endpoint_criteria_application:
             }
         elif "first" in data:
             return _same_event_reply()
+        elif "topics" in data:
+            reply = {"topic": next(iter(data["topics"])), "reason": "Fixture topic."}
         else:
-            assert "profile" not in data, "Fixture texts should match a local topic."
             publication = data["publication"]
             reply = {
                 "text": publication["text"],
@@ -1381,7 +1388,7 @@ _CHANNEL = Channel(1234, "Fixture", ChatPhotoEmpty(), _DATE, broadcast=True)
 
 _CONFIG_telegram_empty = Config(
     sources={"news": {"processing": "local"}},
-    topics={"science": {"terms": ["telescope"]}},
+    topics={"science": {"keywords": ["telescope"]}},
     destinations={"science": -1001234567890},
 )
 

@@ -1,0 +1,199 @@
+import asyncio
+from datetime import UTC, datetime
+from types import SimpleNamespace
+from typing import cast
+
+import pytest
+from telethon import TelegramClient
+from telethon.errors import ChannelInvalidError, FloodWaitError
+from telethon.tl.functions.channels import (
+    CreateChannelRequest,
+    EditAdminRequest,
+    GetChannelsRequest,
+)
+from telethon.tl.functions.messages import (
+    GetDialogFiltersRequest,
+    UpdateDialogFilterRequest,
+)
+from telethon.tl.types import (
+    Channel,
+    ChatPhotoEmpty,
+    DialogFilter,
+    InputPeerChannel,
+    InputPeerUser,
+    TextWithEntities,
+)
+
+from gleanerd.config import Config
+from gleanerd.export.channels import apply_topic_channels, ensure_topic_channels
+
+_DATE = datetime(2026, 12, 15, tzinfo=UTC)
+_CONFIG = Config(
+    managed_topics={"opensource": "IT.OpenSource"}, output_folder="GleanerD"
+)
+
+
+def _channel(number, title="Channel"):
+    return Channel(
+        number, title, ChatPhotoEmpty(), _DATE, broadcast=True, access_hash=number
+    )
+
+
+class FakeTelegram:
+    """Serves the requests channel creation uses; never reaches Telegram."""
+
+    def __init__(self, filters=(), *, fail_admin=False):
+        self.channels: dict[int, Channel] = {}
+        self.filters = list(filters)
+        self.requests: list[object] = []
+        self.fail_admin = fail_admin
+
+    async def get_entity(self, peer):
+        raise ValueError("A user session cannot find an uncached channel.")
+
+    async def get_input_entity(self, name):
+        assert name == "gleaner_bot"
+        return InputPeerUser(900, 9)
+
+    async def __call__(self, request):
+        self.requests.append(request)
+        if isinstance(request, CreateChannelRequest):
+            channel = _channel(500 + len(self.channels), request.title)
+            self.channels[channel.id] = channel
+            return SimpleNamespace(chats=[channel])
+        if isinstance(request, GetChannelsRequest):
+            (wanted,) = request.id
+            if wanted.channel_id not in self.channels:
+                raise ChannelInvalidError(request)
+            return SimpleNamespace(chats=[self.channels[wanted.channel_id]])
+        if isinstance(request, EditAdminRequest) and self.fail_admin:
+            raise ConnectionError("interrupted")
+        if isinstance(request, GetDialogFiltersRequest):
+            return SimpleNamespace(filters=list(self.filters))
+        if isinstance(request, UpdateDialogFilterRequest):
+            self.filters = [f for f in self.filters if f.id != request.id]
+            self.filters.append(request.filter)
+        return None
+
+    def kinds(self):
+        return [type(request).__name__ for request in self.requests]
+
+
+def _ensure(client, tmp_path, *, bot="gleaner_bot", config=_CONFIG):
+    return asyncio.run(
+        ensure_topic_channels(cast(TelegramClient, client), config, tmp_path, bot=bot)
+    )
+
+
+def test_missing_channel_is_created_set_up_and_routed(tmp_path):
+    client = FakeTelegram()
+
+    notes = _ensure(client, tmp_path)
+
+    assert client.kinds() == [
+        "CreateChannelRequest",
+        "SetChatAvailableReactionsRequest",
+        "EditAdminRequest",
+        "GetDialogFiltersRequest",
+        "UpdateDialogFilterRequest",
+    ]
+    create, reactions, admin, _, folder = cast(list, client.requests)
+    assert (create.title, create.broadcast) == ("IT.OpenSource", True)
+    assert reactions.reactions_limit == 1
+    assert [r.emoticon for r in reactions.available_reactions.reactions] == [
+        "👍",
+        "👎",
+        "🤔",
+        "✍",
+    ]
+    assert admin.user_id.user_id == 900
+    assert admin.admin_rights.post_messages and admin.admin_rights.delete_messages
+    assert folder.filter.title.text == "GleanerD" and folder.id == 2
+    assert [p.channel_id for p in folder.filter.include_peers] == [500]
+    assert "Created Telegram channel 'IT.OpenSource'" in notes[0]
+    routed = apply_topic_channels(_CONFIG, tmp_path)
+    assert routed.destinations == {"opensource": -1000000000500}
+    assert -1000000000500 in routed.export_channels
+
+
+def test_a_second_start_creates_nothing(tmp_path):
+    client = FakeTelegram()
+    _ensure(client, tmp_path)
+    client.requests.clear()
+
+    assert _ensure(client, tmp_path) == []
+    assert client.kinds() == ["GetChannelsRequest", "GetDialogFiltersRequest"]
+
+
+def test_an_interrupted_start_finishes_without_a_duplicate(tmp_path):
+    client = FakeTelegram(fail_admin=True)
+    with pytest.raises(ConnectionError):
+        _ensure(client, tmp_path)
+    client.fail_admin = False
+    client.requests.clear()
+
+    _ensure(client, tmp_path)
+
+    assert "CreateChannelRequest" not in client.kinds()
+    assert "EditAdminRequest" in client.kinds()
+    assert list(client.channels) == [500]
+
+
+def test_existing_output_folder_keeps_its_chats(tmp_path):
+    other = InputPeerChannel(77, 7)
+    folder = DialogFilter(
+        5, TextWithEntities("GleanerD", []), [], [other], [], broadcasts=True
+    )
+    client = FakeTelegram([folder])
+
+    _ensure(client, tmp_path)
+
+    (updated,) = client.filters
+    assert updated.id == 5 and updated.broadcasts
+    assert [p.channel_id for p in updated.include_peers] == [77, 500]
+
+
+def test_without_the_bot_a_channel_waits_for_a_later_start(tmp_path):
+    client = FakeTelegram()
+
+    notes = _ensure(client, tmp_path, bot=None)
+
+    assert "EditAdminRequest" not in client.kinds()
+    assert any("waits for the service bot" in note for note in notes)
+    client.requests.clear()
+    _ensure(client, tmp_path)
+    assert client.kinds()[:3] == [
+        "GetChannelsRequest",
+        "SetChatAvailableReactionsRequest",
+        "EditAdminRequest",
+    ]
+
+
+def test_a_deleted_channel_of_a_configured_topic_is_created_again(tmp_path):
+    client = FakeTelegram()
+    _ensure(client, tmp_path)
+    client.channels.clear()
+
+    _ensure(client, tmp_path)
+
+    assert list(client.channels) == [500]
+    assert apply_topic_channels(_CONFIG, tmp_path).destinations == {
+        "opensource": -1000000000500
+    }
+    assert client.kinds().count("CreateChannelRequest") == 2
+
+
+def test_an_unreachable_telegram_never_creates_a_duplicate(tmp_path):
+    client = FakeTelegram()
+    _ensure(client, tmp_path)
+
+    class Down(FakeTelegram):
+        async def __call__(self, request):
+            self.requests.append(request)
+            raise FloodWaitError(request, capture=30)
+
+    down = Down()
+    down.channels = client.channels
+    with pytest.raises(FloodWaitError):
+        _ensure(down, tmp_path)
+    assert down.kinds() == ["GetChannelsRequest"]

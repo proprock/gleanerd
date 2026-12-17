@@ -1,6 +1,6 @@
 import re
 import tomllib
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -48,6 +48,41 @@ class ComparisonSettings:
             raise ConfigError(
                 "processing.candidate_limit must be an integer from 1 to 20."
             )
+
+
+@dataclass(frozen=True)
+class TopicChoice:
+    """How embedding scores choose a topic before the model is asked."""
+
+    # Added to a topic's similarity when one of its keywords occurs.
+    keyword_weight: float = 0.03
+    # The lead over the next topic that decides without the model.
+    margin: float = 0.03
+
+    def __post_init__(self) -> None:
+        for name, value in (
+            ("keyword_weight", self.keyword_weight),
+            ("topic_margin", self.margin),
+        ):
+            if type(value) not in (int, float) or not 0 <= value <= 1:
+                raise ConfigError(f"processing.{name} must be a number from 0 to 1.")
+
+
+def _topic_choice(processing: dict[str, object]) -> TopicChoice:
+    values = []
+    for name, default in (
+        ("keyword_weight", TopicChoice.keyword_weight),
+        ("topic_margin", TopicChoice.margin),
+    ):
+        value = processing.get(name, default)
+        if (
+            not isinstance(value, (int, float))
+            or isinstance(value, bool)
+            or not 0 <= value <= 1
+        ):
+            raise ConfigError(f"processing.{name} must be a number from 0 to 1.")
+        values.append(float(value))
+    return TopicChoice(*values)
 
 
 @dataclass(frozen=True)
@@ -115,12 +150,24 @@ class TelegramFolder:
     processing: ProcessingPermission
     criteria: dict[str, CriterionBinding] = field(default_factory=dict)
     keep_uncertain: bool = False
+    # Every post goes to the folder's one topic without topic choice.
+    fixed: bool = False
+    # For a fixed folder: markers a post must contain, compared without case.
+    require: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
 class Config:
     sources: dict[str, object] = field(default_factory=dict)
     topics: dict[str, object] = field(default_factory=dict)
+    # The input folder of each topic; a topic without one serves sources without one.
+    topic_folders: dict[str, str] = field(default_factory=dict)
+    # Titles of enabled topics without a configured channel; the listener creates it.
+    managed_topics: dict[str, str] = field(default_factory=dict)
+    output_folder: str = "GleanerD"
+    # Send rejected publications to the destination of TRASH_TOPIC.
+    trash: bool = False
+    topic_choice: TopicChoice = field(default_factory=TopicChoice)
     interests: dict[str, object] = field(default_factory=dict)
     model: dict[str, object] = field(default_factory=dict)
     destinations: dict[str, Destination] = field(default_factory=dict)
@@ -155,8 +202,6 @@ _REMOVED_PROCESSING = (
     "erid_criterion",
 )
 _REMOVED_TELEGRAM = ("group_articles", "transport")
-UNCERTAIN_TOPIC = "uncertain"
-"""Topic of folder posts whose topic the model cannot decide."""
 
 
 def _reject_removed(table: dict[str, object], name: str, keys: tuple[str, ...]) -> None:
@@ -175,7 +220,11 @@ def load_config(path: Path) -> Config:
     except UnicodeError, tomllib.TOMLDecodeError:
         raise ConfigError("Configuration must be a valid UTF-8 TOML file.") from None
 
-    topics = _table(data, "topics")
+    if "topics" in data:
+        raise ConfigError(
+            "The topics table was removed: define each topic under its input "
+            "folder as telegram.folders.<folder>.topics.<key>."
+        )
     export = _table(data, "export")
     telegram = _table(export, "telegram")
     _reject_removed(telegram, "export.telegram", _REMOVED_TELEGRAM)
@@ -208,43 +257,9 @@ def load_config(path: Path) -> Config:
         raise ConfigError("Remove export.schedule to enable stream delivery.")
     if "channels" in telegram:
         raise ConfigError(
-            "export.telegram.channels was removed: set each topic's channel "
-            "in topics.<key>.telegram.channel."
+            "export.telegram.channels was removed: set each topic's channel in "
+            "telegram.folders.<folder>.topics.<key>.telegram.channel."
         )
-    destinations = {}
-    export_channels = set()
-
-    for topic in topics:
-        if not _CONFIG_KEY.fullmatch(topic):
-            raise ConfigError(
-                "Topic keys must use letters, digits, underscores or hyphens."
-            )
-        settings = _table(topics, topic)
-        enabled = settings.get("enabled", True)
-        if not isinstance(enabled, bool):
-            raise ConfigError(f"Topic '{topic}' requires a boolean enabled setting.")
-        title = settings.get("title")
-        if title is not None and (not isinstance(title, str) or not title.strip()):
-            raise ConfigError(f"Topic '{topic}' requires a nonempty title.")
-        if topic == UNCERTAIN_TOPIC and (
-            rules := [key for key in ("terms", "priority") if key in settings]
-        ):
-            raise ConfigError(
-                f"Remove {', '.join(rules)} from topics.{UNCERTAIN_TOPIC}: it only "
-                "receives folder posts whose topic the model cannot decide."
-            )
-        channel = _table(settings, "telegram").get("channel")
-        if channel is None:
-            if enabled:
-                raise ConfigError(
-                    f"Topic '{topic}' is missing topics.{topic}.telegram.channel."
-                )
-            continue
-        destination = _normalize_destination(topic, channel)
-        export_channels.add(destination)
-        if enabled:
-            destinations[topic] = destination
-
     processing = _table(data, "processing")
     _reject_removed(processing, "processing", _REMOVED_PROCESSING)
     criteria_mode = processing.get("criteria_mode", "off")
@@ -292,8 +307,10 @@ def load_config(path: Path) -> Config:
 
     criteria = _criteria(data)
     sources = _table(data, "sources")
+    folders = _telegram_folders(data, criteria)
+    topics, topic_folders, destinations, export_channels, managed = _folder_topics(data)
     list_sources, list_keep, list_bindings = _rss_lists(
-        data, criteria, path.parent, set(sources)
+        data, criteria, path.parent, set(sources), folders, bool(topics)
     )
     overrides = {
         source: bindings
@@ -309,16 +326,28 @@ def load_config(path: Path) -> Config:
     }
 
     overrides |= list_bindings
-    folders = _telegram_folders(data, criteria)
+    for source in sources:
+        settings = _table(sources, source)
+        if settings.get("enabled", True) is not False:
+            folder = _source_folder(
+                settings, f"Source '{source}'", folders, required=bool(topics)
+            )
+            _source_route(settings, f"Source '{source}'", folder, topics)
+    trash = _export_trash(export, destinations, export_channels, managed)
     return Config(
         sources={**list_sources, **sources},
         keep_uncertain_sources=frozenset(list_keep),
         topics=topics,
+        topic_folders=topic_folders,
+        managed_topics=managed,
+        output_folder=_output_folder(data),
+        trash=trash,
         interests=_table(data, "interests"),
         model=_table(data, "model"),
         destinations=destinations,
         export_channels=frozenset(export_channels),
         comparison=ComparisonSettings(lookback, limit, adaptive),
+        topic_choice=_topic_choice(processing),
         export_schedule=schedule,
         telegram_mode="stream" if delivery_mode == "stream" else "scheduled",
         single_media=single_media,
@@ -420,10 +449,13 @@ def _rss_lists(
     criteria: dict[str, str],
     base: Path,
     reserved: set[str],
+    folders: Mapping[str, TelegramFolder],
+    folder_required: bool,
 ) -> tuple[dict[str, object], set[str], dict[str, dict[str, CriterionBinding]]]:
     """Expand named RSS list files into ordinary RSS sources."""
     lists = _table(_table(data, "rss"), "lists")
     permissions: dict[str, ProcessingPermission] = {}
+    url_folders: dict[str, str | None] = {}
     keep_urls: set[str] = set()
     url_bindings: dict[str, dict[str, CriterionBinding]] = {}
     for key in lists:
@@ -446,7 +478,9 @@ def _rss_lists(
             raise ConfigError(f"{label} requires a boolean keep_uncertain setting.")
         if not enabled:
             continue
+        folder = _source_folder(settings, label, folders, required=folder_required)
         for url in _feed_urls(base / name, label, name):
+            url_folders.setdefault(url, folder)
             previous = permissions.get(url)
             if (
                 previous is None
@@ -472,7 +506,14 @@ def _rss_lists(
             number += 1
             source_id = f"{base_id}-{number}"
         taken.add(source_id)
-        sources[source_id] = {"kind": "rss", "url": url, "processing": permission}
+        source: dict[str, object] = {
+            "kind": "rss",
+            "url": url,
+            "processing": permission,
+        }
+        if folder := url_folders[url]:
+            source["folder"] = folder
+        sources[source_id] = source
         if url in keep_urls:
             keep_uncertain.add(source_id)
         if url in url_bindings:
@@ -524,6 +565,222 @@ def _feed_urls(path: Path, label: str, name: str) -> list[str]:
     return urls
 
 
+def _source_folder(
+    settings: dict[str, object],
+    label: str,
+    folders: Mapping[str, TelegramFolder],
+    *,
+    required: bool,
+) -> str | None:
+    """The input folder whose topics a source uses; required once topics exist."""
+    folder = settings.get("folder")
+    if folder is None and not required:
+        return None
+    if not isinstance(folder, str) or folder not in folders:
+        raise ConfigError(
+            f"{label} requires folder: the key of an enabled telegram.folders "
+            "table whose topics it uses."
+        )
+    return folder
+
+
+def _source_route(
+    settings: dict[str, object],
+    label: str,
+    folder: str | None,
+    topics: Mapping[str, object],
+) -> None:
+    """Check a source's own route: a fixed topic of its folder and markers."""
+    require = settings.get("require", [])
+    if not isinstance(require, list) or not all(
+        isinstance(marker, str) and marker.strip() for marker in require
+    ):
+        raise ConfigError(f"{label} requires require as nonempty strings.")
+    topic = settings.get("topic")
+    if topic is None:
+        return
+    key = f"{folder}.{topic}"
+    if (
+        not isinstance(topic, str)
+        or key not in topics
+        or not isinstance(values := topics[key], dict)
+        or values.get("uncertain") is True
+        or values.get("fixed") is True
+    ):
+        raise ConfigError(
+            f"{label}: topic must name an enabled topic of its folder '{folder}'."
+        )
+
+
+TRASH_TOPIC = "trash"
+"""The destination key of rejected publications; topic keys always contain a dot."""
+
+
+def _export_trash(
+    export: dict[str, object],
+    destinations: dict[str, Destination],
+    export_channels: set[Destination],
+    managed: dict[str, str],
+) -> bool:
+    trash = _table(export, "trash")
+    enabled = trash.get("enabled", False)
+    if not isinstance(enabled, bool):
+        raise ConfigError("export.trash.enabled must be a boolean.")
+    title = trash.get("title", "SPAM")
+    if not isinstance(title, str) or not title.strip():
+        raise ConfigError("export.trash.title must be a nonempty channel title.")
+    channel = trash.get("channel")
+    if channel is not None:
+        destination = _normalize_destination("export.trash", channel)
+        export_channels.add(destination)
+        if enabled:
+            destinations[TRASH_TOPIC] = destination
+    elif enabled:
+        if title in managed.values():
+            raise ConfigError(
+                f"export.trash.title '{title}' is also a topic title; choose another."
+            )
+        managed[TRASH_TOPIC] = title
+    return enabled
+
+
+def _output_folder(data: dict[str, object]) -> str:
+    name = _table(data, "telegram").get("output_folder", "GleanerD")
+    if not isinstance(name, str) or not name.strip():
+        raise ConfigError("telegram.output_folder must be a nonempty folder title.")
+    return name
+
+
+def _folder_topics(
+    data: dict[str, object],
+) -> tuple[
+    dict[str, object],
+    dict[str, str],
+    dict[str, Destination],
+    set[Destination],
+    dict[str, str],
+]:
+    """Collect the topics of enabled input folders with their channels.
+
+    An enabled topic without a channel is managed: the listener creates a
+    channel named by its title.
+    """
+    topics: dict[str, object] = {}
+    topic_folders: dict[str, str] = {}
+    destinations: dict[str, Destination] = {}
+    export_channels: set[Destination] = set()
+    managed: dict[str, str] = {}
+    folders = _table(_table(data, "telegram"), "folders")
+    for folder in folders:
+        settings = _table(folders, folder)
+        if settings.get("enabled", True) is False:
+            continue
+        uncertain = None
+        folder_topics = _table(settings, "topics")
+        if settings.get("fixed", False) is True:
+            if folder_topics:
+                raise ConfigError(
+                    f"Telegram folder '{folder}' is fixed: remove its topics. "
+                    "Its posts go to one channel named by channel_title or title."
+                )
+            title = settings.get("channel_title", settings.get("title"))
+            if not isinstance(title, str) or not title.strip():
+                raise ConfigError(
+                    f"Telegram folder '{folder}' requires a nonempty channel_title."
+                )
+            key = f"{folder}.all"
+            if title in managed.values():
+                raise ConfigError(
+                    f"Two topics would create a channel titled '{title}'; "
+                    "give them different titles."
+                )
+            topics[key] = {"title": title, "fixed": True}
+            topic_folders[key] = folder
+            managed[key] = title
+            continue
+        for topic in folder_topics:
+            label = f"telegram.folders.{folder}.topics.{topic}"
+            if not _CONFIG_KEY.fullmatch(topic):
+                raise ConfigError(
+                    "Topic keys must use letters, digits, underscores or hyphens."
+                )
+            # A topic is known as <folder>.<topic>, so folders may reuse keys.
+            key = f"{folder}.{topic}"
+            values = _table(folder_topics, topic)
+            enabled = values.get("enabled", True)
+            if not isinstance(enabled, bool):
+                raise ConfigError(f"{label} requires a boolean enabled setting.")
+            title = values.get("title")
+            if title is not None and (not isinstance(title, str) or not title.strip()):
+                raise ConfigError(f"{label} requires a nonempty title.")
+            if removed := [name for name in ("terms", "priority") if name in values]:
+                raise ConfigError(
+                    f"{label}: {', '.join(removed)} was removed. Describe the topic "
+                    "with description and optional keywords."
+                )
+            description = values.get("description", title)
+            if description is not None and (
+                not isinstance(description, str) or not description.strip()
+            ):
+                raise ConfigError(f"{label} requires a nonempty description.")
+            keywords = values.get("keywords", [])
+            if not isinstance(keywords, list) or not all(
+                isinstance(word, str) and word.strip() for word in keywords
+            ):
+                raise ConfigError(f"{label} requires keywords as nonempty strings.")
+            marks_uncertain = values.get("uncertain", False)
+            if type(marks_uncertain) is not bool:
+                raise ConfigError(f"{label} requires a boolean uncertain setting.")
+            if marks_uncertain:
+                if rules := [
+                    key for key in ("description", "keywords") if key in values
+                ]:
+                    raise ConfigError(
+                        f"Remove {', '.join(rules)} from {label}: it only receives "
+                        "folder posts whose topic the model cannot decide."
+                    )
+                if enabled and uncertain:
+                    raise ConfigError(
+                        f"Telegram folder '{folder}' marks both '{uncertain}' and "
+                        f"'{topic}' as uncertain; keep one."
+                    )
+                if enabled:
+                    uncertain = topic
+            channel = _table(values, "telegram").get("channel")
+            if channel is not None:
+                destination = _normalize_destination(key, channel)
+                export_channels.add(destination)
+                if enabled:
+                    destinations[key] = destination
+            elif enabled:
+                if not isinstance(title, str):
+                    raise ConfigError(
+                        f"{label} needs telegram.channel, or a title naming the "
+                        "channel the listener creates."
+                    )
+                if title in managed.values():
+                    raise ConfigError(
+                        f"Two topics would create a channel titled '{title}'; "
+                        "give them different titles or one telegram.channel."
+                    )
+                managed[key] = title
+            if enabled:
+                topics[key] = values
+                topic_folders[key] = folder
+    return topics, topic_folders, destinations, export_channels, managed
+
+
+def topic_is_uncertain(config: Config, topic: str) -> bool:
+    values = config.topics.get(topic)
+    return isinstance(values, dict) and values.get("uncertain") is True
+
+
+def source_folder(config: Config, source_id: str) -> str | None:
+    settings = config.sources.get(source_id)
+    folder = settings.get("folder") if isinstance(settings, dict) else None
+    return folder if isinstance(folder, str) else None
+
+
 def _telegram_folders(
     data: dict[str, object], criteria: dict[str, str]
 ) -> dict[str, TelegramFolder]:
@@ -547,8 +804,20 @@ def _telegram_folders(
         keep = settings.get("keep_uncertain", False)
         if type(keep) is not bool:
             raise ConfigError(f"{label} requires a boolean keep_uncertain setting.")
+        fixed = settings.get("fixed", False)
+        if type(fixed) is not bool:
+            raise ConfigError(f"{label} requires a boolean fixed setting.")
+        require = settings.get("require", [])
+        if not isinstance(require, list) or not all(
+            isinstance(marker, str) and marker.strip() for marker in require
+        ):
+            raise ConfigError(f"{label} requires require as nonempty strings.")
+        if require and not fixed:
+            raise ConfigError(f"{label}: require applies only to a fixed folder.")
         if enabled:
-            enabled_folders[key] = TelegramFolder(title, permission, bindings, keep)
+            enabled_folders[key] = TelegramFolder(
+                title, permission, bindings, keep, fixed, tuple(require)
+            )
     return enabled_folders
 
 

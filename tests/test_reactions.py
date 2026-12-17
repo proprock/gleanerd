@@ -27,7 +27,7 @@ def story(db, name):
     save_processing_result(
         db,
         pending,
-        Story(name, name, "tech", 1, 1),
+        Story(name, name, "news.tech", 1, 1),
         contribution="original",
         record_update=True,
     )
@@ -47,7 +47,7 @@ def test_confirmed_album_reaction_is_linked_and_changes_are_recorded(tmp_path):
 
     class Reader:
         def __init__(self):
-            self.reactions: dict[int, tuple[str, ...] | None] = {31: (), 32: ("👍",)}
+            self.reactions: dict[int, str | None] = {31: None, 32: "👍"}
 
         def read_reactions(self, destination, ids):
             assert destination == DESTINATION
@@ -57,7 +57,7 @@ def test_confirmed_album_reaction_is_linked_and_changes_are_recorded(tmp_path):
     with closing(open_database(tmp_path / "test.sqlite3")) as db:
         version = story(db, "first")
         part = DigestPart(
-            "tech", DESTINATION, "News", 4, (version,), (DESTINATION, (11, 12))
+            "news.tech", DESTINATION, "News", 4, (version,), (DESTINATION, (11, 12))
         )
         assert stage_edition(db, "edition", [part], now=NOW)
         assert dispatch_pending(db, Sender(), clock=lambda: NOW).sent == 1
@@ -69,14 +69,14 @@ def test_confirmed_album_reaction_is_linked_and_changes_are_recorded(tmp_path):
             ).changed
             == 0
         )
-        reader.reactions = {31: (), 32: None}
+        reader.reactions = {31: None}
         assert (
             sync_reactions(
                 db, (DESTINATION,), reader, now=NOW + timedelta(minutes=10)
             ).changed
             == 0
         )
-        reader.reactions = {31: (), 32: ()}
+        reader.reactions = {31: None, 32: None}
         assert (
             sync_reactions(
                 db, (DESTINATION,), reader, now=NOW + timedelta(minutes=15)
@@ -84,20 +84,20 @@ def test_confirmed_album_reaction_is_linked_and_changes_are_recorded(tmp_path):
             == 1
         )
         rows = db.execute("""
-            SELECT t.story_id, t.number, r.message_id, r.reactions
+            SELECT t.story_id, t.number, r.message_id, r.reaction
             FROM telegram_reaction_observations r JOIN telegram_reaction_targets t USING (destination, message_id)
             ORDER BY r.id
             """).fetchall()
-        assert [(row[0], row[1], row[2], json.loads(row[3])) for row in rows] == [
-            ("first", 1, 32, ["👍"]),
-            ("first", 1, 32, []),
+        assert [tuple(row) for row in rows] == [
+            ("first", 1, 32, "👍"),
+            ("first", 1, 32, None),
         ]
 
 
 def test_shared_message_has_no_article_reaction_target(tmp_path):
     with closing(open_database(tmp_path / "test.sqlite3")) as db:
         versions = (story(db, "first"), story(db, "second"))
-        part = DigestPart("tech", DESTINATION, "Grouped", 7, versions)
+        part = DigestPart("news.tech", DESTINATION, "Grouped", 7, versions)
         assert stage_edition(db, "edition", [part], now=NOW)
         assert dispatch_pending(db, Sender(), clock=lambda: NOW).sent == 1
         assert (
@@ -121,14 +121,16 @@ def test_reader_failure_does_not_block_regular_export(tmp_path):
 
     config_path = tmp_path / "config.toml"
     config_path.write_text(
-        f"[topics.tech]\n[export.telegram]\n[topics.tech.telegram]\nchannel = {DESTINATION}\n"
+        f'[telegram.folders.news]\ntitle = "News"\n[telegram.folders.news.topics.tech]\n[export.telegram]\n[telegram.folders.news.topics.tech.telegram]\nchannel = {DESTINATION}\n'
     )
     config = load_config(config_path)
     with closing(open_database(tmp_path / "gleanerd.sqlite3")) as db:
-        first = DigestPart("tech", DESTINATION, "First", 5, (story(db, "first"),))
+        first = DigestPart("news.tech", DESTINATION, "First", 5, (story(db, "first"),))
         assert stage_edition(db, "first", [first], now=NOW)
         assert dispatch_pending(db, Sender(), clock=lambda: NOW).sent == 1
-        second = DigestPart("tech", DESTINATION, "Second", 6, (story(db, "second"),))
+        second = DigestPart(
+            "news.tech", DESTINATION, "Second", 6, (story(db, "second"),)
+        )
         assert stage_edition(db, "second", [second], now=NOW)
     reader = Reader()
     assert (
@@ -150,11 +152,11 @@ def test_undo_retires_test_target_and_keeps_reaction_history(tmp_path):
             assert (destination, ids) == (DESTINATION, (31,))
 
         def read_reactions(self, destination, ids):
-            return {31: ("👍",)}
+            return {31: "👍"}
 
     with closing(open_database(tmp_path / "test.sqlite3")) as db:
         sender = TestSender()
-        part = DigestPart("tech", DESTINATION, "News", 4, (story(db, "first"),))
+        part = DigestPart("news.tech", DESTINATION, "News", 4, (story(db, "first"),))
         assert send_test_parts(db, sender, DESTINATION, [part]).sent == 1
         assert sync_reactions(db, (DESTINATION,), sender, now=NOW).changed == 1
         assert undo_test_parts(db, sender) == 1
@@ -189,7 +191,7 @@ def test_test_export_waits_for_repeated_pauses_and_resends_the_part(
 
     with closing(open_database(tmp_path / "test.sqlite3")) as db:
         parts = [
-            DigestPart("tech", DESTINATION, name, 4, (story(db, name),))
+            DigestPart("news.tech", DESTINATION, name, 4, (story(db, name),))
             for name in ("first", "second")
         ]
         sender = PausingSender()

@@ -1,12 +1,10 @@
 {
   "topics": {
     "transport": {
-      "priority": 1,
-      "terms": ["transit service", "пригородный маршрут"]
+      "keywords": ["transit service", "пригородный маршрут"]
     },
     "technology": {
-      "priority": 2,
-      "terms": [
+      "keywords": [
         "software update", "обновление программы",
         "sensor network", "сеть датчиков",
         "engineering lab", "инженерная лаборатория",
@@ -14,8 +12,7 @@
       ]
     },
     "science": {
-      "priority": 1,
-      "terms": [
+      "keywords": [
         "telescope observation", "наблюдения телескопа",
         "river monitoring", "наблюдение за рекой",
         "wind turbine", "ветровая турбина"

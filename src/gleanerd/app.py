@@ -11,6 +11,8 @@ from hashlib import sha256
 from pathlib import Path
 from sqlite3 import Connection
 
+from telethon.errors import RPCError
+
 from gleanerd.albums import attachments
 from gleanerd.config import (
     Config,
@@ -30,6 +32,7 @@ from gleanerd.digest import (
     is_source_url,
 )
 from gleanerd.export.bot import BotSender
+from gleanerd.export.channels import apply_topic_channels, ensure_topic_channels
 from gleanerd.export.delivery import (
     DispatchResult,
     delivery_status,
@@ -78,6 +81,7 @@ from gleanerd.export.test_run import (
     undo_test_parts,
 )
 from gleanerd.export.test_selection import read_story_versions, resolve_story_versions
+from gleanerd.export.trash import trash_parts
 from gleanerd.metrics import count, measure, observe_cycle
 from gleanerd.model import configured_model
 from gleanerd.preferences import select_stories
@@ -146,7 +150,7 @@ def run_cycle(
     process_pending: Callable[[Connection], None] | None = None,
 ) -> CycleResult:
     """Poll available feeds, import cached entries and then run pending work."""
-    config = apply_folder_sources(config, data_dir)
+    config = apply_topic_channels(apply_folder_sources(config, data_dir), data_dir)
     feeds = rss_sources(config)
     database = data_dir / "gleanerd.sqlite3"
     if not feeds and not database.exists():
@@ -270,7 +274,11 @@ def _article_codes(
 
 
 def _pending_parts(
-    db: Connection, config: Config, *, sender: Sender | None = None
+    db: Connection,
+    config: Config,
+    *,
+    sender: Sender | None = None,
+    now: datetime | None = None,
 ) -> list[DigestPart]:
     updates = list(
         selected_story_updates(
@@ -295,8 +303,10 @@ def _pending_parts(
         code_blocks=code_blocks,
         debug=config.telegram_debug,
     )
-    count("digest_preparation", entries=len(entries), parts=len(parts))
-    return with_attachments(media, parts)
+    rejected = trash_parts(db, config, now=now or _utc_now(), limit=_PENDING_BATCH)
+    trash = {"rejected": len(rejected)} if config.trash else {}
+    count("digest_preparation", entries=len(entries), parts=len(parts), **trash)
+    return [*with_attachments(media, parts), *rejected]
 
 
 def _has_selected_updates(db: Connection, config: Config) -> bool:
@@ -709,7 +719,7 @@ def _run_export(
                 )
         if stage:
             with measure("digest_preparation"):
-                parts = _pending_parts(db, config, sender=sender)
+                parts = _pending_parts(db, config, sender=sender, now=now)
                 if parts:
                     stage_edition(
                         db, slot or _manual_edition_key(parts), parts, now=now
@@ -802,12 +812,40 @@ def _print_status() -> None:
                 )
 
 
+def _bot_username() -> str | None:
+    token = os.environ.get("GLEANERD_TELEGRAM_BOT_TOKEN")
+    if not token:
+        return None
+    try:
+        return BotSender(token).username()
+    except (
+        ConfigError,
+        RetryDelivery,
+        RejectDelivery,
+        UncertainDelivery,
+        TelegramAuthenticationError,
+    ) as error:
+        print(f"Service bot unavailable: {error}", file=sys.stderr)
+        return None
+
+
 async def listen_telegram(config: Config, *, data_dir: Path = Path(".local")) -> None:
     inputs = telegram_sources(config)
     if not inputs and not config.telegram_folders:
         return
-    outputs = config.export_channels.union(config.destinations.values())
     async with open_user_client(data_dir / "telegram.session") as client:
+        try:
+            notes = await ensure_topic_channels(
+                client, config, data_dir, bot=_bot_username()
+            )
+        except (ConfigError, ValueError, RPCError, OSError) as error:
+            # Reading news goes on; channels are created on a later start.
+            print(f"Output channels were not set up: {error}", file=sys.stderr)
+        else:
+            for note in notes:
+                print(note, flush=True)
+        config = apply_topic_channels(config, data_dir)
+        outputs = config.export_channels.union(config.destinations.values())
         with closing(open_database(data_dir / "gleanerd.sqlite3")) as db:
             if config.telegram_folders:
                 try:
@@ -1040,7 +1078,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
 
     try:
-        config = load_config(args.config)
+        config = apply_topic_channels(load_config(args.config), Path(".local"))
         if args.decisions is not None:
             database = Path(".local/gleanerd.sqlite3")
             if database.is_file():

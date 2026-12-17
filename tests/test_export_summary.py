@@ -26,7 +26,7 @@ NOW = datetime.now(UTC) + timedelta(minutes=1)
 DESTINATION = -1001234567890
 
 
-def _story(db, name, *, repeat_of=None, topic="tech", relevance=1):
+def _story(db, name, *, repeat_of=None, topic="news.tech", relevance=1):
     save_source(db, Source("news", "rss", "https://example.test/"))
     save_publication(db, Publication("news", name, name, NOW))
     (pending,) = pending_publications(db, limit=1)
@@ -58,8 +58,8 @@ def _story(db, name, *, repeat_of=None, topic="tech", relevance=1):
 def _config(tmp_path, extra=""):
     path = tmp_path / "config.toml"
     path.write_text(
-        f"[topics.tech]\n[export.telegram]\n{extra}\n"
-        f"[topics.tech.telegram]\nchannel = {DESTINATION}\n"
+        f'[telegram.folders.news]\ntitle = "News"\n[sources.news]\nkind = "rss"\nurl = "https://example.test/news"\nenabled = false\nprocessing = "disabled"\nfolder = "news"\n[telegram.folders.news.topics.tech]\n[export.telegram]\n{extra}\n'
+        f"[telegram.folders.news.topics.tech.telegram]\nchannel = {DESTINATION}\n"
     )
     return load_config(path)
 
@@ -95,7 +95,7 @@ class Bot:
 def _stage(tmp_path, key, names):
     with closing(open_database(tmp_path / "gleanerd.sqlite3")) as db:
         parts = [
-            DigestPart("tech", DESTINATION, name, 4, (_story(db, name),))
+            DigestPart("news.tech", DESTINATION, name, 4, (_story(db, name),))
             for name in names
         ]
         assert stage_edition(db, key, parts, now=NOW)
@@ -135,14 +135,14 @@ def test_export_posts_one_summary_below_news_and_marks_channel_unread(tmp_path):
 def test_topics_sharing_a_channel_get_one_summary(tmp_path):
     path = tmp_path / "config.toml"
     path.write_text(
-        f"[topics.tech.telegram]\nchannel = {DESTINATION}\n"
-        f"[topics.games.telegram]\nchannel = {DESTINATION}\n"
+        f'[telegram.folders.news]\ntitle = "News"\n[sources.news]\nkind = "rss"\nurl = "https://example.test/news"\nenabled = false\nprocessing = "disabled"\nfolder = "news"\n[telegram.folders.news.topics.tech.telegram]\nchannel = {DESTINATION}\n'
+        f"[telegram.folders.news.topics.games.telegram]\nchannel = {DESTINATION}\n"
     )
     config = load_config(path)
     with closing(open_database(tmp_path / "gleanerd.sqlite3")) as db:
         parts = [
             DigestPart(topic, DESTINATION, topic, 4, (_story(db, topic, topic=topic),))
-            for topic in ("tech", "games")
+            for topic in ("news.tech", "news.games")
         ]
         assert stage_edition(db, "shared", parts, now=NOW)
     reader, bot = Reader(), Bot()
@@ -215,8 +215,9 @@ def test_test_export_summary_is_undone_with_its_news(tmp_path, monkeypatch):
 
     config_path = tmp_path / "config.toml"
     config_path.write_text(
-        f'[topics.tech]\nterms = ["python"]\n'
-        f"[topics.tech.telegram]\nchannel = {DESTINATION}\n"
+        f'[telegram.folders.news]\ntitle = "News"\n[sources.news]\nkind = "rss"\nurl = "https://example.test/news"\nenabled = false\nprocessing = "disabled"\nfolder = "news"\n'
+        f'[telegram.folders.news.topics.tech]\nkeywords = ["python"]\n'
+        f"[telegram.folders.news.topics.tech.telegram]\nchannel = {DESTINATION}\n"
     )
     config = load_config(config_path)
     with closing(open_database(tmp_path / "gleanerd.sqlite3")) as db:
@@ -257,7 +258,7 @@ def test_test_export_summary_is_undone_with_its_news(tmp_path, monkeypatch):
     monkeypatch.setattr("gleanerd.app.BotSender", lambda token: bot)
     monkeypatch.setenv("GLEANERD_TELEGRAM_BOT_TOKEN", "1:fixture")
 
-    assert export_test_digest(config, "tech", data_dir=tmp_path).sent == 2
+    assert export_test_digest(config, "news.tech", data_dir=tmp_path).sent == 2
     ((_, html),) = bot.sent
     assert "Exported: 2" in html
     assert reader.marked == [DESTINATION]

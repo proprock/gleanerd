@@ -9,6 +9,9 @@ _CRITERIA = """
 [criteria]
 keep = "A software release."
 drop = "An advertisement."
+
+[telegram.folders.news]
+title = "News"
 """
 
 
@@ -26,6 +29,7 @@ def test_list_urls_become_rss_sources_with_the_list_settings(tmp_path):
         _CRITERIA
         + """
         [rss.lists.it]
+        folder = "news"
         file = "feeds-it.txt"
         processing = "external"
         keep_uncertain = true
@@ -60,7 +64,7 @@ def test_list_urls_become_rss_sources_with_the_list_settings(tmp_path):
 def test_unbound_list_applies_no_criteria_and_is_local(tmp_path):
     config = _load(
         tmp_path,
-        _CRITERIA + '[rss.lists.it]\nfile = "feeds.txt"\n',
+        _CRITERIA + '[rss.lists.it]\nfolder = "news"\nfile = "feeds.txt"\n',
         **{"feeds.txt": "https://a.example/feed.xml\n"},
     )
 
@@ -77,11 +81,13 @@ def test_url_in_two_lists_is_one_source_with_the_strictest_settings(tmp_path):
         _CRITERIA
         + """
         [rss.lists.a]
+        folder = "news"
         file = "a.txt"
         processing = "external"
         ignore = ["keep"]
 
         [rss.lists.b]
+        folder = "news"
         file = "b.txt"
         processing = "local"
         highlight = ["keep"]
@@ -103,7 +109,7 @@ def test_url_in_two_lists_is_one_source_with_the_strictest_settings(tmp_path):
 def test_disabled_list_adds_no_sources(tmp_path):
     config = _load(
         tmp_path,
-        '[rss.lists.it]\nfile = "feeds.txt"\nenabled = false\n',
+        '[rss.lists.it]\nfolder = "news"\nfile = "feeds.txt"\nenabled = false\n',
         **{"feeds.txt": "https://a.example/feed.xml\n"},
     )
 
@@ -116,6 +122,7 @@ def test_list_sources_survive_telegram_folder_merge(tmp_path):
         _CRITERIA
         + """
         [rss.lists.it]
+        folder = "news"
         file = "feeds.txt"
         keep_uncertain = true
         highlight = ["keep"]
@@ -148,7 +155,7 @@ def test_invalid_list_names_the_list_and_the_problem(tmp_path, section, message)
     with pytest.raises(ConfigError, match=message) as error:
         _load(
             tmp_path,
-            _CRITERIA + f"[rss.lists.it]\n{section}\n",
+            _CRITERIA + f"[rss.lists.it]\nfolder = 'news'\n{section}\n",
             **{
                 "feeds.txt": "https://a.example/feed.xml\n",
                 "bad.txt": "ftp://secret.example/feed?token=SECRET\n",
@@ -200,11 +207,16 @@ def test_feeds_with_the_same_name_get_a_number_and_never_replace_a_source(tmp_pa
     config = _load(
         tmp_path,
         """
+        [telegram.folders.news]
+        title = "News"
+
         [sources.rss-xkcd-com]
         kind = "rss"
         url = "https://other.example/feed"
+        folder = "news"
 
         [rss.lists.it]
+        folder = "news"
         file = "feeds.txt"
         """,
         **{"feeds.txt": "https://xkcd.com/rss.xml\nhttps://xkcd.com/atom.xml\n"},
@@ -215,3 +227,23 @@ def test_feeds_with_the_same_name_get_a_number_and_never_replace_a_source(tmp_pa
         "rss-xkcd-com-2": "https://xkcd.com/rss.xml",
         "rss-xkcd-com-3": "https://xkcd.com/atom.xml",
     }
+
+
+def test_list_sources_use_the_topics_of_the_lists_folder(tmp_path):
+    from gleanerd.config import source_folder
+
+    config = _load(
+        tmp_path,
+        """
+        [telegram.folders.news]
+        title = "News"
+        [telegram.folders.news.topics.tech.telegram]
+        channel = -1001234567890
+        [rss.lists.it]
+        folder = "news"
+        file = "feeds.txt"
+        """,
+        **{"feeds.txt": "https://a.example/feed.xml\n"},
+    )
+    (source_id,) = rss_sources(config)
+    assert source_folder(config, source_id) == "news"
