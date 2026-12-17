@@ -1,17 +1,29 @@
 import json
 import re
 from dataclasses import asdict, dataclass
+from datetime import UTC, datetime
 from hashlib import sha256
 from sqlite3 import Connection
 
 from gleanerd.config import Config, ConfigError, source_processing
-from gleanerd.metrics import count
-from gleanerd.model import ModelClient, ModelError, ModelSource, observe_model
+from gleanerd.metrics import count, detail, observing_cycle, queue_details
+from gleanerd.model import (
+    FolderSelectionSource,
+    ModelClient,
+    ModelError,
+    ModelSource,
+    observe_model,
+)
 from gleanerd.processing.criteria import active_criteria_keys, story_has_highlight
 from gleanerd.storage import (
     StorySelection,
+    StoryUpdate,
     defer_story_selection,
+    get_publication,
+    is_retry,
     latest_story_update,
+    queue_snapshot,
+    read_criterion_evaluation,
     save_story_selection,
     stories_for_selection,
 )
@@ -127,6 +139,8 @@ def _selection_key(
     }
     if client and (criteria_keys := active_criteria_keys(config, client)):
         state["source_criteria"] = criteria_keys
+    if config.keep_uncertain_sources:
+        state["keep_uncertain_sources"] = sorted(config.keep_uncertain_sources)
     return sha256(
         json.dumps(state, ensure_ascii=False, sort_keys=True).encode()
     ).hexdigest()
@@ -136,8 +150,34 @@ def selection_profile_key(config: Config, client: ModelClient | None) -> str:
     return _selection_key(config, asdict(load_profile(config)), client)
 
 
+def _folder_source(
+    db: Connection,
+    config: Config,
+    client: ModelClient,
+    update: StoryUpdate,
+    source: ModelSource,
+) -> ModelSource:
+    if update.source_id not in config.keep_uncertain_sources:
+        return source
+    item = get_publication(db, update.publication_id)
+    if not item:
+        return source
+    if rule := active_criteria_keys(config, client).get(update.source_id):
+        evaluation = read_criterion_evaluation(db, item, rule)
+        if not evaluation or evaluation.decision == "ignore":
+            return source
+    return FolderSelectionSource(
+        source.id, source.text, source.permission, item.publication.has_media
+    )
+
+
 def select_stories(
-    db: Connection, config: Config, *, client: ModelClient | None, limit: int
+    db: Connection,
+    config: Config,
+    *,
+    client: ModelClient | None,
+    limit: int,
+    now: datetime | None = None,
 ) -> int:
     if limit < 1:
         raise ValueError("The story selection limit must be positive.")
@@ -147,9 +187,16 @@ def select_stories(
         return 0
     profile_key = _selection_key(config, profile_data, client)
     saved = 0
-    for story_id, number, excerpt in stories_for_selection(
-        db, profile_key, limit=limit
-    ):
+    batch = stories_for_selection(db, profile_key, limit=limit)
+    now = now or datetime.now(UTC)
+    if observing_cycle():
+        queue_details(
+            "profile_selection",
+            queue_snapshot(db, now, profile_key=profile_key),
+            attempts=len(batch),
+        )
+    for story_id, number, excerpt, cause in batch:
+        detail("profile_selection", **{f"reason_{cause}": 1})
         highlighted = (
             config.criteria_mode == "apply"
             and bool(config.source_criteria)
@@ -157,6 +204,8 @@ def select_stories(
             and client.settings.local
             and story_has_highlight(db, config, client, story_id)
         )
+        if highlighted:
+            detail("profile_selection", highlighted_versions=1)
         selection, needs_model = _local_selection(
             story_id, excerpt, profile, highlighted=highlighted
         )
@@ -171,14 +220,37 @@ def select_stories(
         ):
             try:
                 with observe_model("model_selection"):
-                    result = client.select(
-                        ModelSource(update.publication_id, excerpt, permission),
-                        asdict(InterestProfile((), (), (), profile.topics))
-                        if highlighted
-                        else profile_data,
-                        tuple(rule.key for rule in profile.topics),
-                    )
+                    source = ModelSource(update.publication_id, excerpt, permission)
+                    local_route = None
+                    if not needs_model:
+                        local_route, _ = _local_selection(
+                            story_id, excerpt, profile, highlighted=True
+                        )
+                    if local_route and local_route.primary_topic:
+                        result = client.select_exception(
+                            source,
+                            profile.exceptions,
+                            (local_route.primary_topic, *local_route.secondary_tags),
+                        )
+                    else:
+                        if (
+                            needs_model
+                            and not profile.include
+                            and len(profile.topics) == 1
+                        ):
+                            source = _folder_source(db, config, client, update, source)
+                        result = client.select(
+                            source,
+                            asdict(InterestProfile((), (), (), profile.topics))
+                            if highlighted
+                            else profile_data,
+                            tuple(rule.key for rule in profile.topics),
+                            binary=len(profile.topics) == 1,
+                        )
             except ModelError:
+                if observing_cycle():
+                    kind = "retry" if is_retry(db, story_id) else "fresh"
+                    detail("model_selection", **{f"failed_{kind}": 1})
                 if needs_model:
                     defer_story_selection(db, story_id, number)
                     count("profile_selection", deferred=1)
@@ -192,6 +264,8 @@ def select_stories(
                         result.relevance,
                         result.reason,
                     )
+        else:
+            detail("profile_selection", local_decisions=1)
         if highlighted and selection.primary_topic:
             selection = StorySelection(
                 story_id,
@@ -202,5 +276,9 @@ def select_stories(
             )
         saved += save_story_selection(
             db, selection, number=number, profile_key=profile_key
+        )
+    if observing_cycle():
+        queue_details(
+            "profile_selection", queue_snapshot(db, now, profile_key=profile_key)
         )
     return saved

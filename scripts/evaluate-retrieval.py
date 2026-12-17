@@ -98,6 +98,42 @@ def _remember(db: Connection, publication: Publication, event: str) -> None:
         )
 
 
+def selective(
+    lexical: list[str],
+    protected: set[str],
+    scores: dict[str, float],
+    limit: int,
+    *,
+    rerank: bool = False,
+) -> list[str]:
+    """Shadow shortlist only. A protected event keeps the lexical result."""
+    if protected:
+        return lexical[:limit]
+    extras = sorted(
+        (k for k, v in scores.items() if v >= _MIN_SIMILARITY and k not in lexical),
+        key=lambda k: (-scores[k], k),
+    )[:_MAX_EXTRA_CANDIDATES]
+    union = lexical + extras
+    if rerank:
+        union.sort(key=lambda k: -scores[k])
+    return union[:limit]
+
+
+def policy_stats(pairs: list[dict], policy: str) -> dict[str, int]:
+    return {
+        "recovered": sum(
+            r["gold"] in r[policy] and r["gold"] not in r["lexical"] for r in pairs
+        ),
+        "displaced": sum(
+            r["gold"] not in r[policy] and r["gold"] in r["lexical"] for r in pairs
+        ),
+        "unrelated_added": sum(
+            len(set(r[policy]) - set(r["lexical"]) - {r["gold"]}) for r in pairs
+        ),
+        "extra_calls": sum(bool(r[policy]) and not r["lexical"] for r in pairs),
+    }
+
+
 def _replay(
     database: Path,
     cases: list[dict],
@@ -132,12 +168,9 @@ def _replay(
                 and prior["language"] != case["language"]
                 for _, prior in previous
             ):
-                lexical = [
-                    result.story.id
-                    for result in find_candidates(
-                        db, publication, now=now, settings=settings
-                    )
-                ]
+                matches = find_candidates(db, publication, now=now, settings=settings)
+                lexical = [m.story.id for m in matches]
+                protected = {m.story.id for m in matches if m.evidence.has_event_anchor}
                 by_event: dict[str, float] = {}
                 for number, prior in previous:
                     cosine = math.fsum(
@@ -165,6 +198,16 @@ def _replay(
                         "gold": gold,
                         "lexical": lexical,
                         "with_encoder": lexical + extras,
+                        "selective": selective(
+                            lexical, protected, by_event, settings.candidate_limit
+                        ),
+                        "reranked": selective(
+                            lexical,
+                            protected,
+                            by_event,
+                            settings.candidate_limit,
+                            rerank=True,
+                        ),
                         "gold_similarity": round(by_event[gold], 4),
                         "encoder_extras": {
                             event: round(by_event[event], 4) for event in extras
@@ -207,6 +250,10 @@ def main() -> None:
         "shortlist_limit": settings.candidate_limit,
         "extra_candidates_limit": _MAX_EXTRA_CANDIDATES,
         "minimum_cosine": _MIN_SIMILARITY,
+        "policies": {
+            name: policy_stats(pairs, name)
+            for name in ("with_encoder", "selective", "reranked")
+        },
         "pairs": pairs,
     }
     args.output.write_text(json.dumps(stats, indent=2) + "\n")

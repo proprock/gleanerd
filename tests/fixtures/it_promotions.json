@@ -1,0 +1,18 @@
+[
+  ["normal", "Вышла новая версия браузера. Разработчики исправили падение при восстановлении вкладок и обновили настройки рекламы."],
+  ["normal", "Linux developers fixed a filesystem regression that caused data loss. The release page also lists advertising partners."],
+  ["normal", "Новая версия базы данных ускорила сложные запросы на треть. Доклад на конференции сопровождался рекламой хостинга."],
+  ["normal", "A mobile OS update closes two security flaws and also changes how apps request advertising identifiers."],
+  ["normal", "В новой версии игрового движка значительно ускорили компиляцию шейдеров."],
+  ["normal", "The monthly price of the cloud database will rise from $8 to $11 next quarter."],
+  ["ignore", "Paid partnership. Our cloud storage keeps your files safe across all devices."],
+  ["ignore", "Партнёрский материал. Закажите виртуальный сервер сегодня и получите второй месяц бесплатно."],
+  ["ignore", "Use my referral link to open a hosting account. We both get $25 in credits."],
+  ["ignore", "Реклама. Оформите подписку на наш ИИ-редактор по промокоду SPRING и сэкономьте 30%."],
+  ["highlight", "Paid placement. Buy our GPU servers today. We also released the full weights of our new language model for anyone to download."],
+  ["highlight", "Спонсорская публикация. Купите наш облачный тариф. Мы также выложили веса новой языковой модели в открытый доступ, их может скачать любой."],
+  ["highlight", "Опубликованы веса новой языковой модели. Любой желающий может скачать их из открытого репозитория."],
+  ["highlight", "The new language model is available for local use. All its weights can be downloaded publicly."],
+  ["off_topic", "The advertising industry reported higher spending on mobile ads this quarter."],
+  ["off_topic", "Расходы на рекламу в интернете за квартал выросли на 12 процентов."]
+]

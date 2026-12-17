@@ -244,3 +244,158 @@ def test_shared_bulletin_link_keeps_a_correction_with_another_notice_id(tmp_path
         )
 
     assert candidate.story.id == "release"
+
+
+def test_adaptive_ranking_prioritizes_release_over_shared_directory_links(tmp_path):
+    from gleanerd.processing.candidates import find_candidates
+
+    config_file = tmp_path / "config.toml"
+    config_file.write_text("[processing]\nadaptive_candidates = true\n")
+    config = load_config(config_file)
+    with closing(open_database(tmp_path / "db")) as db:
+        save_source(db, Source("source", "rss", "https://news.example.org/feed.xml"))
+        footer = "https://example.org/news https://example.org/feed"
+        for i in range(6):
+            _stored_story(
+                db,
+                f"unrelated-{i}",
+                f"Vendor announces product launch Other-{i} {footer}",
+            )
+        _stored_story(db, "release", "The new device is available under XR-457.")
+        incoming = Publication(
+            "source", "next", f"Vendor announces product launch XR-457 {footer}", _NOW
+        )
+        matches = find_candidates(db, incoming, now=_NOW, settings=config.comparison)
+        assert [c.story.id for c in matches] == ["release"]
+
+
+def test_adaptive_ranking_does_not_infer_a_repeat_from_a_common_footer(tmp_path):
+    from gleanerd.processing.candidates import find_candidates
+
+    config_file = tmp_path / "config.toml"
+    config_file.write_text("[processing]\nadaptive_candidates = true\n")
+    config = load_config(config_file)
+    with closing(open_database(tmp_path / "db")) as db:
+        save_source(db, Source("source", "rss", "https://news.example.org/feed.xml"))
+        footer = "https://example.org/news"
+        for i in range(4):
+            _stored_story(db, f"other-{i}", f"Transport route {i} {footer}")
+        unrelated = Publication(
+            "source", "next", f"Solar flare reported {footer}", _NOW
+        )
+        assert not find_candidates(db, unrelated, now=_NOW, settings=config.comparison)
+        forward = Publication(
+            "source", "forward", "More details", _NOW, forward_reference=footer
+        )
+        assert find_candidates(db, forward, now=_NOW, settings=config.comparison)
+
+
+def test_adaptive_settings_reject_a_string(tmp_path):
+    import pytest
+
+    from gleanerd.config import ConfigError
+
+    config = tmp_path / "config.toml"
+    config.write_text('[processing]\nadaptive_candidates = "false"')
+    with pytest.raises(ConfigError, match="adaptive_candidates"):
+        load_config(config)
+
+
+def test_adaptive_ranking_keeps_lexical_order_when_only_words_match(tmp_path):
+    from gleanerd.config import ComparisonSettings
+    from gleanerd.processing.candidates import find_candidates
+
+    with closing(open_database(tmp_path / "db")) as db:
+        save_source(db, Source("source", "rss", "https://news.example.org/feed.xml"))
+        for index in range(6):
+            _stored_story(db, str(index), "river water flooding bridge warnings")
+        _stored_story(db, "z", "coast salvage rescue")
+        query = Publication(
+            "source",
+            "new",
+            "river water flooding bridge warnings coast salvage rescue",
+            _NOW,
+        )
+        ordinary = find_candidates(db, query, now=_NOW, settings=ComparisonSettings())
+        adaptive = find_candidates(
+            db, query, now=_NOW, settings=ComparisonSettings(adaptive_candidates=True)
+        )
+        assert adaptive == ordinary
+
+
+def test_two_candidate_pilot_records_unsent_anchors_without_extra_calls(tmp_path):
+    from gleanerd.metrics import observe_cycle
+    from gleanerd.model import ModelClient, ModelSettings, ModelTimeout
+    from gleanerd.processing.pipeline import process_batch
+
+    config = tmp_path / "short.toml"
+    config.write_text(
+        '[processing]\ncandidate_limit=2\n[sources.source]\nprocessing="local"\n'
+    )
+    settings = load_config(config)
+    calls = []
+
+    class Endpoint(ModelClient):
+        def compare(self, incoming, candidates, **kwargs):
+            calls.append(len(candidates))
+            raise ModelTimeout("Synthetic timeout")
+
+    with closing(open_database(tmp_path / "short.db")) as db:
+        save_source(db, Source("source", "rss", "https://example.org"))
+        for i in range(5):
+            _stored_story(db, str(i), f"Line AX-221 report {i}")
+        save_publication(
+            db, Publication("source", "next", "Correction to AX-221.", _NOW)
+        )
+        with observe_cycle(emit=False) as stages:
+            process_batch(
+                db,
+                settings,
+                Endpoint(ModelSettings("http://127.0.0.1:8080/v1", "test")),
+                now=_NOW,
+                limit=1,
+            )
+        assert calls == [2]
+        details = stages["grouping"].details
+        assert details["outside_limit"] == 3
+        assert details["outside_identifier_groups"] == 1
+
+
+def test_explicit_origin_then_matching_notice_outrank_footer(tmp_path):
+    from gleanerd.config import ComparisonSettings
+    from gleanerd.processing.candidates import find_candidates
+
+    with closing(open_database(tmp_path / "db")) as db:
+        save_source(db, Source("source", "rss", "https://news.example.org/feed.xml"))
+        footer = "https://example.org/news https://example.org/feed"
+        origin = "https://example.org/report"
+        _stored_story(db, "source-report", "Station status.", url=origin)
+        _stored_story(db, "notice", "Network XR-457 opened.")
+        for i in range(3):
+            _stored_story(db, f"other-{i}", f"Another project XR-{i} {footer}")
+        incoming = Publication(
+            "source",
+            "next",
+            f"Correction XR-457 {footer}",
+            _NOW,
+            forward_reference=origin,
+        )
+        matches = find_candidates(
+            db, incoming, now=_NOW, settings=ComparisonSettings(candidate_limit=2)
+        )
+        assert [c.story.id for c in matches] == ["source-report", "notice"]
+
+
+def test_skip_disjoint_comparisons_requires_explicit_boolean(tmp_path):
+    import pytest
+
+    from gleanerd.config import ConfigError
+
+    path = tmp_path / "test.toml"
+    path.write_text("[processing]\n")
+    assert not load_config(path).comparison.skip_disjoint_comparisons
+    path.write_text("[processing]\nskip_disjoint_comparisons = true\n")
+    assert load_config(path).comparison.skip_disjoint_comparisons
+    path.write_text('[processing]\nskip_disjoint_comparisons = "true"\n')
+    with pytest.raises(ConfigError, match="skip_disjoint_comparisons"):
+        load_config(path)

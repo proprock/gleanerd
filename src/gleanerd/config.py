@@ -2,14 +2,18 @@ import re
 import tomllib
 from collections.abc import Iterator
 from dataclasses import dataclass, field
-from datetime import datetime, time
+from datetime import datetime
 from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 type Destination = int | str
+type TelegramTransport = Literal["bot", "mtproto"]
 type ProcessingPermission = Literal["local", "external", "disabled"]
+type AnnouncementMode = Literal["lead", "summary", "excerpt"]
+STORY_EXCERPT_LIMIT = 1200
+DEFAULT_ANNOUNCEMENT_MAX_CHARS = 256
+
 type CriterionAction = Literal["highlight", "ignore"]
 type CriterionBinding = CriterionAction | Literal["disable"]
 
@@ -31,6 +35,9 @@ class ConfigError(ValueError):
 class ComparisonSettings:
     lookback_hours: int = 168
     candidate_limit: int = 5
+    adaptive_candidates: bool = False
+    bounded_comparison: bool = False
+    skip_disjoint_comparisons: bool = False
 
     def __post_init__(self) -> None:
         if type(self.lookback_hours) is not int or not 1 <= self.lookback_hours <= 8760:
@@ -45,35 +52,27 @@ class ComparisonSettings:
 
 @dataclass(frozen=True)
 class ExportSchedule:
-    time: time
-    zone: ZoneInfo
+    interval_hours: int = 1
 
-    def edition_key(self, now: datetime) -> str | None:
+    def edition_key(self, now: datetime) -> str:
         if now.utcoffset() is None:
             raise ValueError("An export clock must provide a time zone.")
-        local = now.astimezone(self.zone)
-        if local.time() < self.time:
-            return None
-        return f"daily/{local.date().isoformat()}"
+        period = int(now.timestamp() // (self.interval_hours * 3600))
+        return f"interval/{self.interval_hours}/{period}"
 
 
 def _export_schedule(export: dict[str, object]) -> ExportSchedule | None:
-    raw = _table(export, "schedule")
-    if not raw:
+    if "schedule" not in export:
         return None
-    wall_time, zone = raw.get("time"), raw.get("timezone")
-    if not isinstance(wall_time, str) or not re.fullmatch(
-        r"[0-9]{2}:[0-9]{2}", wall_time
-    ):
-        raise ConfigError("export.schedule.time must be a quoted HH:MM value.")
-    if not isinstance(zone, str):
-        raise ConfigError("export.schedule.timezone must be an IANA zone name.")
-    try:
-        return ExportSchedule(time.fromisoformat(wall_time), ZoneInfo(zone))
-    except ValueError, ZoneInfoNotFoundError:
+    raw = _table(export, "schedule")
+    if raw.keys() - {"interval_hours"}:
+        raise ConfigError("export.schedule accepts only interval_hours.")
+    interval = raw.get("interval_hours", 1)
+    if type(interval) is not int or not 1 <= interval <= 8760:
         raise ConfigError(
-            "export.schedule requires a valid time and IANA zone name."
-        ) from None
+            "export.schedule.interval_hours must be an integer from 1 to 8760."
+        )
+    return ExportSchedule(interval)
 
 
 @dataclass(frozen=True)
@@ -81,6 +80,7 @@ class TelegramFolder:
     title: str
     processing: ProcessingPermission
     criteria: dict[str, CriterionBinding] = field(default_factory=dict)
+    keep_uncertain: bool = False
 
 
 @dataclass(frozen=True)
@@ -94,12 +94,33 @@ class Config:
     comparison: ComparisonSettings = field(default_factory=ComparisonSettings)
     export_schedule: ExportSchedule | None = None
     telegram_folders: dict[str, TelegramFolder] = field(default_factory=dict)
+    keep_uncertain_sources: frozenset[str] = frozenset()
     criteria: dict[str, str] = field(default_factory=dict)
     criteria_mode: Literal["off", "observe", "apply"] = "off"
+    erid_criterion: str | None = None
     criterion_overrides: dict[str, dict[str, CriterionBinding]] = field(
         default_factory=dict
     )
     source_criteria: dict[str, dict[str, CriterionAction]] = field(default_factory=dict)
+    direct_excerpts: bool = False
+    direct_excerpt_max_chars: int | None = None
+    indexed_excerpts: bool = False
+    group_articles: bool = False
+    telegram_mode: Literal["scheduled", "stream"] = "scheduled"
+    telegram_transport: TelegramTransport = "bot"
+    single_media: bool = False
+    include_code: bool = False
+    telegram_debug: bool = False
+    announcement_mode: AnnouncementMode | None = None
+    announcement_max_chars: int = DEFAULT_ANNOUNCEMENT_MAX_CHARS
+
+    @property
+    def uses_legacy_announcements(self) -> bool:
+        return self.announcement_mode is None and (
+            self.direct_excerpts
+            or self.direct_excerpt_max_chars is not None
+            or self.indexed_excerpts
+        )
 
 
 def load_config(path: Path) -> Config:
@@ -114,6 +135,29 @@ def load_config(path: Path) -> Config:
     topics = _table(data, "topics")
     export = _table(data, "export")
     telegram = _table(export, "telegram")
+    group_articles = telegram.get("group_articles", False)
+    if not isinstance(group_articles, bool):
+        raise ConfigError("export.telegram.group_articles must be a boolean.")
+    delivery_mode = telegram.get("mode", "scheduled")
+    if delivery_mode != "scheduled" and delivery_mode != "stream":
+        raise ConfigError("export.telegram.mode must be scheduled or stream.")
+    transport = telegram.get("transport", "bot")
+    if transport != "bot" and transport != "mtproto":
+        raise ConfigError("export.telegram.transport must be bot or mtproto.")
+    single_media = telegram.get("single_media", False)
+    if not isinstance(single_media, bool):
+        raise ConfigError("export.telegram.single_media must be a boolean.")
+    include_code = telegram.get("include_code", False)
+    if not isinstance(include_code, bool):
+        raise ConfigError("export.telegram.include_code must be a boolean.")
+    if include_code and transport != "mtproto":
+        raise ConfigError("export.telegram.include_code requires MTProto transport.")
+    telegram_debug = telegram.get("debug", False)
+    if not isinstance(telegram_debug, bool):
+        raise ConfigError("export.telegram.debug must be a boolean.")
+    schedule = _export_schedule(export)
+    if delivery_mode == "stream" and schedule is not None:
+        raise ConfigError("Remove export.schedule to enable stream delivery.")
     channels = _table(telegram, "channels")
     destinations = {}
     export_channels = set()
@@ -151,13 +195,61 @@ def load_config(path: Path) -> Config:
             raise ConfigError(
                 "Processing criteria_mode must be off, observe, or apply."
             )
+    direct = processing.get("direct_excerpts", False)
+    if not isinstance(direct, bool):
+        raise ConfigError("processing.direct_excerpts must be a boolean.")
+    direct_limit = processing.get("direct_excerpt_max_chars")
+    if direct_limit is not None and (
+        type(direct_limit) is not int or not 0 <= direct_limit <= STORY_EXCERPT_LIMIT
+    ):
+        raise ConfigError(
+            f"processing.direct_excerpt_max_chars must be an integer from 0 to {STORY_EXCERPT_LIMIT}."
+        )
+    indexed = processing.get("indexed_excerpts", False)
+    if not isinstance(indexed, bool):
+        raise ConfigError("processing.indexed_excerpts must be a boolean.")
+    announcement_mode: AnnouncementMode | None = None
+    if "announcement_mode" in processing or "announcement_max_chars" in processing:
+        match processing.get("announcement_mode", "lead"):
+            case "lead":
+                announcement_mode = "lead"
+            case "summary":
+                announcement_mode = "summary"
+            case "excerpt":
+                announcement_mode = "excerpt"
+            case _:
+                raise ConfigError(
+                    "processing.announcement_mode must be lead, summary, or excerpt."
+                )
+    announcement_max_chars = processing.get(
+        "announcement_max_chars", DEFAULT_ANNOUNCEMENT_MAX_CHARS
+    )
+    if (
+        type(announcement_max_chars) is not int
+        or not 1 <= announcement_max_chars <= STORY_EXCERPT_LIMIT
+    ):
+        raise ConfigError(
+            f"processing.announcement_max_chars must be an integer from 1 to {STORY_EXCERPT_LIMIT}."
+        )
     defaults = ComparisonSettings()
     lookback = processing.get("lookback_hours", defaults.lookback_hours)
     limit = processing.get("candidate_limit", defaults.candidate_limit)
+    adaptive = processing.get("adaptive_candidates", defaults.adaptive_candidates)
+    bounded = processing.get("bounded_comparison", defaults.bounded_comparison)
+    skip_disjoint = processing.get("skip_disjoint_comparisons", False)
+    if not isinstance(skip_disjoint, bool):
+        raise ConfigError("processing.skip_disjoint_comparisons must be a boolean.")
+    if not isinstance(bounded, bool):
+        raise ConfigError("processing.bounded_comparison must be a boolean.")
+    if not isinstance(adaptive, bool):
+        raise ConfigError("processing.adaptive_candidates must be a boolean.")
     if type(lookback) is not int or type(limit) is not int:
         raise ConfigError("Processing lookback and candidate limit must be integers.")
 
     criteria = _criteria(data)
+    erid = processing.get("erid_criterion")
+    if erid is not None and (not isinstance(erid, str) or erid not in criteria):
+        raise ConfigError("processing.erid_criterion must name a configured criterion.")
     sources = _table(data, "sources")
     overrides = {
         source: bindings
@@ -179,11 +271,25 @@ def load_config(path: Path) -> Config:
         model=_table(data, "model"),
         destinations=destinations,
         export_channels=frozenset(export_channels),
-        comparison=ComparisonSettings(lookback, limit),
-        export_schedule=_export_schedule(export),
+        comparison=ComparisonSettings(
+            lookback, limit, adaptive, bounded, skip_disjoint
+        ),
+        export_schedule=schedule,
+        group_articles=group_articles,
+        telegram_mode="stream" if delivery_mode == "stream" else "scheduled",
+        telegram_transport="mtproto" if transport == "mtproto" else "bot",
+        single_media=single_media,
+        include_code=include_code,
+        telegram_debug=telegram_debug,
         telegram_folders=_telegram_folders(data, criteria),
         criteria=criteria,
         criteria_mode=mode,
+        erid_criterion=erid,
+        direct_excerpts=direct,
+        direct_excerpt_max_chars=direct_limit,
+        indexed_excerpts=indexed,
+        announcement_mode=announcement_mode,
+        announcement_max_chars=announcement_max_chars,
         criterion_overrides=overrides,
         source_criteria=resolve_source_criteria({}, overrides),
     )
@@ -269,8 +375,11 @@ def _telegram_folders(
             raise ConfigError(f"{label} requires a nonempty title.")
         permission = _processing_permission(settings.get("processing", "local"), label)
         bindings = _criterion_bindings(settings, criteria, label)
+        keep = settings.get("keep_uncertain", False)
+        if type(keep) is not bool:
+            raise ConfigError(f"{label} requires a boolean keep_uncertain setting.")
         if enabled:
-            enabled_folders[key] = TelegramFolder(title, permission, bindings)
+            enabled_folders[key] = TelegramFolder(title, permission, bindings, keep)
     return enabled_folders
 
 

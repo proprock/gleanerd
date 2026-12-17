@@ -199,9 +199,9 @@ launchctl print "$domain/local.gleanerd.telegram"
 launchctl print "$domain/local.gleanerd.cycle"
 ```
 
-Once the restart and preview checks pass, enable `[export.schedule]` and
-choose a local time and IANA time zone. The cycle loads the file on each run
-and can send the daily edition when due. Inspect delivery state with
+Once the restart and preview checks pass, enable `[export.schedule]`. Its
+default interval is one hour. The cycle loads the file on each run and can send
+the scheduled edition when due. Inspect delivery state with
 `--status`. Use the following commands to stop the jobs before maintenance
 or restore:
 
@@ -250,6 +250,28 @@ story and publication references. Each count contributes to the same
 `invalid_response` failure total, and the publication remains eligible for
 retry. The JSON contains timing and aggregate counts. Publication text,
 prompts, source links, credentials, and session data are omitted.
+
+The additional stage `details` counters preserve the original `counts`
+and `failures`. In grouping, `retrieved_N` counts lexical shortlist sizes
+before adding an edit target and `authorized_N` counts permitted candidates
+for an authorized input. The final bucket includes five or more. Evidence
+counts can overlap. `comparison_bypassed` counts ordinary standalone decisions
+after retrieval. Exact links and criteria suppressions have separate counts.
+The criteria cache distinguishes database hits from shared batch results.
+
+For each queue, `pending_before` and `pending_after` cover the entire queue.
+Oldest age in seconds uses the input retrieval time at the stage reference
+clock, including for a story awaiting reselection. It does not measure time
+since a profile change. Fresh and retry attempts reflect batch order.
+Grouping `completed` counts successful revisions including suppressed items.
+A profile change alone no longer queues selections. The legacy profile invalidation count applies only within independently pending work.
+
+The comparison stage records `submitted_N`, compacted character totals by
+role, truncated inputs and validated outcomes. Each timed model run enters
+one latency bucket (upper bounds of 1, 5, 15, 30 and 60 seconds, then 60 or
+more). Token totals cover responses with usable prompt and completion usage.
+`usage_missing` counts parsed envelopes without usable usage. A timeout has
+no envelope.
 
 ## Back up and recover the application database
 
@@ -336,3 +358,74 @@ sources with scheduled delivery disabled. The observation needed for 5.4
 starts when the full intended source set is active. Collect seven consecutive
 days of normal ingestion and processing before choosing a retention policy
 and running the aged-data rehearsal. See [the blocking condition](../TODO.md).
+
+### Checking the candidate limit and retries
+
+When the configured limit is below five, grouping measures the next
+ranks through five from the same retrieval pass. Only the configured
+shortlist reaches comparison, including the prioritized edit target.
+`outside_limit` counts omitted slots and `outside_groups` affected inputs.
+The overlapping `outside_identifier_groups`, `outside_link_groups` and
+`outside_name_date_groups` describe evidence, not validated misses.
+
+Model details include `failed_ms`, `failed_fresh` and `failed_retry`.
+Comparison reports `failed_candidates_N` and `invalid_story`,
+`invalid_incoming`, `invalid_support` and `invalid_id_set`. Selection
+validation distinguishes shape, topic, tags, relevance and reason.
+Selection queue causes are retry, unselected and version.
+Unselected includes explicit invalidations after a late highlight.
+`direct_excerpts` counts direct
+rendering. Criteria groups record `ignore_empty`, `ignore_weak` or
+`ignore_protected`. Only actual suppressions count as suppressed.
+
+### Comparison recovery in schema 14
+
+Back up SQLite before opening the database with the updated checkout.
+The upgrade starts the new comparison counters at zero, even for old
+pending work. The queue's existing attempt count includes outages and
+continues to determine scheduling. Only comparison timeouts and invalid
+responses use the three-attempt allowance. `model_comparison.details.alias_requests`
+counts calls using request-local publication IDs, including retries.
+`grouping.details` counts committed `comparison_fallback`,
+`denial_conflict`, `location_conflict` and `series_conflict` contributions. Review them using
+the current decision view and the history command after selection.
+`grouping.details.lower_rank_confirmations` counts additional comparisons of
+lower-ranked repeat matches; `lower_rank_rejections` counts those left separate.
+`grouping.details.late_highlights` counts previous ordinary selections
+invalidated by a new highlight on an unsent version. Further highlights
+on an already prioritized version retain attribution without another
+selection request. A changed version still requires selection.
+
+### Read-only diagnostics during a live cycle
+
+Finish reading and close the live connection before calling a model or
+Telegram. For a small sample materialize the bounded rows first. For
+repeated local queries use an in-memory SQLite backup. Do not iterate a
+live SELECT across slow calls. Even a read-only cursor can block a commit
+with the pilot's rollback journal. On 12 December one cycle failed while
+deferring a selection during a diagnostic probe. An isolated two-connection
+test reproduced the lock with an unfinished cursor and allowed the write
+after consuming the rows. Subsequent cycles resumed the pending queue.
+
+### Telegram album rollout in schema 15
+
+Back up SQLite before opening the database with the new checkout. Restart
+the listener and cycle together. Schema 15 adds membership and media
+delivery tables without a history import. The pilot migration on a copy
+retained 1,565 publications and passed integrity and foreign-key checks.
+For an album without output inspect counts without exposing captions.
+
+```sql
+SELECT count(*) AS members, sum(length(trim(caption)) > 0) AS captions,
+       count(anchor) AS linked, max(dirty) AS waiting, blocked_reason
+FROM telegram_album_members
+GROUP BY source_id, group_id, blocked_reason;
+```
+
+Check delivery status separately for text and copied media. A bot without
+access to the source may only deliver text and links. Review uncertain
+copies at the destination. Do not resend the article.
+
+On 12 December the restarted listener stored four members with one caption.
+The 14:30 UTC cycle linked all four to one processed publication at revision
+one. Both queues were empty. No delivery was staged or sent in this check.

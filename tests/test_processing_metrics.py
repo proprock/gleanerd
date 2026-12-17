@@ -2,6 +2,7 @@ import io
 import json
 import logging
 from contextlib import closing
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -44,8 +45,7 @@ def cycle(tmp_path, monkeypatch, capsys):
         [export.telegram.channels]
         science = -1001234567890
         [export.schedule]
-        time = "00:00"
-        timezone = "UTC"
+        interval_hours = 1
     """)
     path = data / "gleanerd.sqlite3"
     with closing(open_database(path)) as db:
@@ -229,6 +229,9 @@ def test_cycle_breaks_down_invalid_comparison_and_preserves_pending(
 
     event, output = run(Endpoint())
     comparison = event["stages"]["model_comparison"]
+    assert comparison["details"]["failed_fresh"] == 1
+    assert comparison["details"]["failed_candidates_1"] == 1
+    assert comparison["details"]["failed_ms"] >= 0
     assert comparison["failures"] == {"invalid_response": 1}
     assert comparison["counts"] == {"requests": 1, f"invalid_response_{reason}": 1}
     assert event["counts"]["deferred"] == 1
@@ -257,11 +260,21 @@ def test_cycle_distinguishes_selection_and_digest_failures(cycle, monkeypatch):
         def send(self, destination, html):
             return 1
 
+    process = app.run_cycle
+    monkeypatch.setattr(
+        app,
+        "run_cycle",
+        lambda config: process(replace(config, announcement_mode="summary")),
+    )
     export = app.export_due_digest
     monkeypatch.setattr(
         app,
         "export_due_digest",
-        lambda config: export(config, clock=lambda: now, sender=Sender()),
+        lambda config: export(
+            replace(config, announcement_mode="summary"),
+            clock=lambda: now,
+            sender=Sender(),
+        ),
     )
     with closing(open_database(path)) as db:
         save_publication(
@@ -275,7 +288,7 @@ def test_cycle_distinguishes_selection_and_digest_failures(cycle, monkeypatch):
     assert event["stages"]["profile_selection"]["counts"]["deferred"] == 1
     assert event["stages"]["model_selection"]["failures"] == {"invalid_response": 1}
     assert event["stages"]["digest_preparation"]["counts"] == {"entries": 1, "parts": 1}
-    assert event["stages"]["model_excerpt"]["failures"] == {"invalid_response": 1}
+    assert event["stages"]["model_excerpt"]["failures"] == {"invalid_response": 2}
     assert "private malformed reply" not in output.err
 
 
@@ -318,3 +331,169 @@ def test_cycle_logs_rss_output_without_logging_feed_urls(tmp_path, monkeypatch, 
     assert event["counts"]["received"] == 1
     assert "fixture-only" not in output.err
     assert "example.org" not in output.err
+
+
+def test_cycle_tracks_retries_and_both_queue_ages(cycle, monkeypatch):
+    path, run = cycle
+    monkeypatch.setattr(app, "export_due_digest", lambda config: app.DispatchResult())
+
+    class Endpoint:
+        def open(self, request, *, timeout):
+            raise TimeoutError
+
+    with closing(open_database(path)) as db:
+        save_publication(
+            db, Publication("news", "1", "Notice XR-457", _NOW - timedelta(hours=2))
+        )
+        save_publication(
+            db, Publication("copies", "2", "Details XR-457", _NOW - timedelta(hours=1))
+        )
+
+    event, _ = run(Endpoint())
+    grouping = event["stages"]["grouping"]["details"]
+    assert grouping["pending_before"] == 2
+    assert grouping["oldest_before_s"] == 7200
+    assert grouping["pending_after"] == 1
+    assert grouping["oldest_after_s"] == 3600
+    assert grouping["fresh_attempts"] == 2
+    assert grouping["completed"] == 1
+    assert grouping["retrieved_0"] == grouping["retrieved_1"] == 1
+    assert grouping["authorized_1"] == grouping["evidence_identifier"] == 1
+    assert grouping["comparison_bypassed"] == 1
+    event, _ = run(Endpoint())
+    grouping = event["stages"]["grouping"]["details"]
+    assert grouping["retry_attempts"] == 1
+    assert grouping["completed"] == 0
+    selection = event["stages"]["profile_selection"]["details"]
+    assert selection["pending_before"] == selection["pending_after"] == 1
+    assert selection["oldest_after_s"] == 7200
+    assert selection["retry_attempts"] == 1
+    assert selection["reason_retry"] == 1
+    assert event["stages"]["model_selection"]["details"]["failed_retry"] == 1
+
+
+def test_permission_filtered_shortlist_is_visible_without_model_call(tmp_path):
+    from gleanerd.config import Config
+    from gleanerd.metrics import observe_cycle
+    from gleanerd.processing.pipeline import process_batch
+
+    config = Config(sources={"copies": {"processing": "local"}})
+
+    class Denied:
+        def open(self, request, *, timeout):
+            pytest.fail("A restricted candidate must not reach inference")
+
+    client = ModelClient(
+        ModelSettings("http://127.0.0.1:8080/v1", "fixture"), opener=Denied()
+    )
+    with closing(open_database(tmp_path / "test.sqlite3")) as db:
+        for i, key in enumerate(("news", "copies")):
+            save_source(db, Source(key, "telegram", str(1234 + i)))
+            save_publication(db, Publication(key, "1", f"Notice {i} XR-457", _NOW))
+        with observe_cycle(emit=False) as stages:
+            process_batch(db, config, client, now=_NOW, limit=2)
+    assert "model_comparison" not in stages
+    metrics = stages["grouping"].details
+    assert metrics["retrieved_1"] == 1
+    assert metrics["authorized_0"] == metrics["comparison_bypassed"] == 2
+
+
+def test_edit_during_comparison_leaves_new_revision_in_queue(cycle, monkeypatch):
+    path, run = cycle
+    monkeypatch.setattr(app, "export_due_digest", lambda config: app.DispatchResult())
+
+    class EditEndpoint:
+        def open(self, request, *, timeout):
+            data = json.loads(json.loads(request.data)["messages"][1]["content"])
+            with closing(open_database(path)) as db:
+                save_publication(
+                    db, Publication("news", "2", "Telescope XR-457 retracted", _NOW)
+                )
+            decision = {
+                "decision": "unrelated",
+                "story_id": None,
+                "publication_ids": [data["incoming"]["publication_id"]],
+            }
+            return io.BytesIO(
+                json.dumps(
+                    {"choices": [{"message": {"content": json.dumps(decision)}}]}
+                ).encode()
+            )
+
+    with closing(open_database(path)) as db:
+        for i in ("1", "2"):
+            save_publication(
+                db, Publication("news", i, f"Telescope XR-457 update {i}", _NOW)
+            )
+    event, _ = run(EditEndpoint())
+    details = event["stages"]["grouping"]["details"]
+    assert details["completed"] == 1
+    assert details["pending_after"] == 1
+    with closing(open_database(path)) as db:
+        (new,) = pending_publications(db, limit=1)
+        assert new.revision == 2
+
+
+def test_bad_reference_recovers_once_on_later_cycle(cycle, monkeypatch):
+    path, run = cycle
+    monkeypatch.setattr(app, "export_due_digest", lambda config: app.DispatchResult())
+
+    class Endpoint:
+        calls = 0
+
+        def open(self, request, *, timeout):
+            data = json.loads(json.loads(request.data)["messages"][1]["content"])
+            self.calls += 1
+            reply = {
+                "decision": "repeat",
+                "story_id": "S1",
+                "publication_ids": [
+                    data["incoming"]["publication_id"],
+                    999 if self.calls == 1 else data["candidates"][0]["publication_id"],
+                ],
+            }
+            return io.BytesIO(
+                json.dumps(
+                    {"choices": [{"message": {"content": json.dumps(reply)}}]}
+                ).encode()
+            )
+
+    endpoint = Endpoint()
+    with closing(open_database(path)) as db:
+        for i, text in enumerate(
+            ("Telescope TX-241 started.", "New telescope TX-241 started.")
+        ):
+            save_publication(db, Publication("news", str(i), text, _NOW))
+    first, _ = run(endpoint)
+    assert first["stages"]["model_comparison"]["details"]["invalid_support"] == 1
+    assert endpoint.calls == 1
+    second, _ = run(endpoint)
+    assert second["stages"]["grouping"]["details"]["retry_attempts"] == 1
+    run(endpoint)
+    assert endpoint.calls == 2
+    with closing(open_database(path)) as db:
+        assert not pending_publications(db, limit=1)
+        assert (
+            db.execute(
+                "SELECT COUNT(*) FROM decision_log WHERE outcome='duplicate'"
+            ).fetchone()[0]
+            == 1
+        )
+
+
+def test_model_p95_includes_failed_calls_without_exposing_samples(monkeypatch):
+    from gleanerd import metrics
+
+    ticks = iter([0.0, *[t for i in range(1, 21) for t in (0.0, i / 1000)], 1.0])
+    monkeypatch.setattr(metrics, "perf_counter", lambda: next(ticks))
+    with metrics.observe_cycle(emit=False) as stages:
+        for i in range(20):
+            try:
+                with metrics.measure("model_selection"):
+                    if i == 18:
+                        raise TimeoutError
+            except TimeoutError:
+                pass
+    report = stages["model_selection"].report()
+    assert report["p95_ms"] == 19
+    assert "latencies" not in report

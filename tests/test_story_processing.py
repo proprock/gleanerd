@@ -222,3 +222,37 @@ def test_exact_batch_copy_retains_its_separate_prior_story_for_correction(tmp_pa
         correction = eligible_story_updates(db)[-1]
         assert correction.story_id == "prior"
         assert correction.contribution == "correction"
+
+
+def test_edited_story_restarts_comparison_limit_and_retains_prior_version(tmp_path):
+    from gleanerd.processing.pipeline import process_batch
+    from gleanerd.storage import eligible_story_updates
+
+    class Broken:
+        def open(self, request, *, timeout):
+            raise TimeoutError
+
+    config = Config(sources={"news": {}})
+    client = ModelClient(
+        ModelSettings("http://127.0.0.1:8080/v1", "fixture"), opener=Broken()
+    )
+    with closing(open_database(tmp_path / "edits.db")) as db:
+        save_source(db, Source("news", "rss", "https://example.org"))
+
+        def run():
+            return process_batch(db, config, client, now=_NOW, limit=1)
+
+        for n in (1, 2, 3):
+            save_publication(
+                db, Publication("news", "same", f"Line AX-221 now has {n} stops.", _NOW)
+            )
+            if n == 1:
+                assert run().processed == 1
+            else:
+                assert run().deferred == 1
+                assert run().deferred == 1
+        assert run().processed == 1
+        old, new = list(eligible_story_updates(db))
+        assert old.story_id == new.story_id
+        assert new.number == 2 and new.contribution == "comparison_fallback"
+        assert "3 stops" in new.excerpt

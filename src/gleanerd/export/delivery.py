@@ -1,7 +1,7 @@
 import json
 from collections.abc import Callable, Generator, Mapping, Sequence
 from contextlib import contextmanager
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from fcntl import LOCK_EX, LOCK_NB, flock
 from pathlib import Path
@@ -14,8 +14,10 @@ from gleanerd.export.telegram import (
     RejectDelivery,
     RetryDelivery,
     Sender,
+    StoryVersion,
     UncertainDelivery,
 )
+from gleanerd.reactions import register_reaction_target
 from gleanerd.storage import write_transaction
 
 
@@ -52,53 +54,6 @@ def export_lock(data_dir: Path) -> Generator[None]:
         yield
 
 
-def read_draft(db: Connection, key: str, profile_key: str) -> list[DigestPart]:
-    row = db.execute(
-        "SELECT parts FROM edition_drafts WHERE edition_key = ? AND profile_key = ?",
-        (key, profile_key),
-    ).fetchone()
-    if not row:
-        return []
-    return [
-        DigestPart(
-            part["topic"],
-            part["destination"],
-            part["html"],
-            part["text_units"],
-            tuple((story, number) for story, number in part["updates"]),
-        )
-        for part in json.loads(row["parts"])
-    ]
-
-
-def save_draft(
-    db: Connection, key: str, profile_key: str, parts: Sequence[DigestPart]
-) -> list[DigestPart]:
-    with write_transaction(db):
-        existing = read_draft(db, key, profile_key)
-        if existing:
-            return existing
-        db.execute(
-            """
-            INSERT INTO edition_drafts (edition_key, profile_key, parts) VALUES (?, ?, ?)
-            ON CONFLICT(edition_key) DO UPDATE SET profile_key = excluded.profile_key, parts = excluded.parts
-            """,
-            (
-                key,
-                profile_key,
-                json.dumps([asdict(part) for part in parts], ensure_ascii=False),
-            ),
-        )
-    return list(parts)
-
-
-def clear_draft(db: Connection, key: str, profile_key: str) -> None:
-    db.execute(
-        "DELETE FROM edition_drafts WHERE edition_key = ? AND profile_key = ?",
-        (key, profile_key),
-    )
-
-
 def edition_exists(db: Connection, key: str) -> bool:
     return (
         db.execute(
@@ -108,16 +63,57 @@ def edition_exists(db: Connection, key: str) -> bool:
     )
 
 
+def with_attachments(
+    media: Mapping[StoryVersion, tuple[int, tuple[int, ...]]],
+    parts: Sequence[DigestPart],
+    *,
+    captions: bool = False,
+) -> list[DigestPart]:
+    """Attach available media to rendered messages."""
+    result = []
+    for part in parts:
+        result.append(part)
+        for position, version in enumerate(part.updates, 1):
+            album = media.get(version)
+            if album:
+                if captions:
+                    if len(part.updates) != 1:
+                        raise ValueError("A captioned attachment requires one article.")
+                    result[-1] = replace(part, album=album)
+                    continue
+                label = f"Article {position} · {len(album[1])} attachment(s)"
+                result.append(
+                    DigestPart(
+                        part.topic, part.destination, label, len(label), (), album
+                    )
+                )
+    return result
+
+
 def stage_edition(
     db: Connection, key: str, parts: Sequence[DigestPart], *, now: datetime
 ) -> bool:
     with write_transaction(db):
+        # A stale preview must not reserve an archived or already staged version.
+        for part in parts:
+            for version in part.updates:
+                if db.execute(
+                    """
+                    SELECT 1 FROM story_updates u LEFT JOIN delivery_updates d
+                    USING (story_id, number)
+                    WHERE u.story_id=? AND u.number=?
+                      AND (u.shown_at IS NOT NULL OR d.delivery_key IS NOT NULL)
+                    """,
+                    version,
+                ).fetchone():
+                    return False
         created = db.execute(
             "INSERT INTO delivery_editions VALUES (?, ?) ON CONFLICT DO NOTHING",
             (key, _timestamp(now)),
         ).rowcount
         if not created:
             return False
+        parent = None
         for number, part in enumerate(parts, 1):
             part_key = f"{key}/{number}"
             db.execute(
@@ -127,6 +123,18 @@ def stage_edition(
                 """,
                 (str(part.destination), part_key, part.html, key, number, part.topic),
             )
+            if part.album is None or part.updates:
+                parent = part_key
+            if part.album is not None:
+                if parent is None:
+                    raise ValueError("An album requires a preceding article.")
+                if len(part.updates) > 1:
+                    raise ValueError("A captioned attachment requires one article.")
+                peer, ids = part.album
+                db.execute(
+                    "INSERT INTO delivery_albums VALUES (?,?,?,?,?)",
+                    (str(part.destination), part_key, parent, peer, json.dumps(ids)),
+                )
             db.executemany(
                 "INSERT INTO delivery_updates (story_id, number, destination, delivery_key) VALUES (?, ?, ?, ?)",
                 (
@@ -134,7 +142,6 @@ def stage_edition(
                     for story, version in part.updates
                 ),
             )
-        db.execute("DELETE FROM edition_drafts WHERE edition_key = ?", (key,))
     return True
 
 
@@ -143,6 +150,14 @@ def edition_deliveries(db: Connection, key: str) -> list[Delivery]:
         "SELECT * FROM deliveries WHERE edition_key = ? ORDER BY part_number", (key,)
     )
     return [_delivery(row) for row in rows]
+
+
+def _routes_match(row: Row, routes: Mapping[str, Destination]) -> bool:
+    # Commas are excluded from configured topic keys. Old rows hold one key.
+    return bool(row["topic"]) and all(
+        str(routes.get(topic)) == row["destination"]
+        for topic in row["topic"].split(",")
+    )
 
 
 def preview_pending_deliveries(
@@ -163,11 +178,7 @@ def preview_pending_deliveries(
         """,
         (_timestamp(now), _timestamp(now)),
     )
-    return [
-        _delivery(row)
-        for row in rows
-        if str(routes.get(row["topic"])) == row["destination"]
-    ]
+    return [_delivery(row) for row in rows if _routes_match(row, routes)]
 
 
 def _delivery(row: Row) -> Delivery:
@@ -205,7 +216,7 @@ def reject_changed_routes(db: Connection, routes: Mapping[str, Destination]) -> 
         """)
         )
         for row in rows:
-            if str(routes.get(row["topic"])) != row["destination"]:
+            if not _routes_match(row, routes):
                 rejected += db.execute(
                     """
                     UPDATE deliveries SET status = 'rejected', retry_at = NULL,
@@ -250,6 +261,39 @@ def ready_to_send(db: Connection, now: datetime) -> bool:
     return _next_delivery(db, now) is not None
 
 
+def check_album_copyable(
+    db: Connection, peer_id: int, message_ids: tuple[int, ...]
+) -> None:
+    if db.execute(
+        """SELECT 1 FROM telegram_album_members
+        WHERE peer_id=? AND message_id IN (SELECT value FROM json_each(?))
+          AND blocked_reason IS NOT NULL""",
+        (peer_id, json.dumps(message_ids)),
+    ).fetchone():
+        raise RejectDelivery("Album media is no longer available for copying.")
+
+
+def send_captioned_part(
+    db: Connection,
+    sender: Sender,
+    destination: Destination,
+    html: str,
+    album: tuple[int, tuple[int, ...]],
+) -> tuple[tuple[int, ...], str | None]:
+    """Send an article as a media caption, falling back only on rejection."""
+    peer, ids = album
+    try:
+        check_album_copyable(db, peer, ids)
+        send_captioned_media = getattr(sender, "send_captioned_media", None)
+        if send_captioned_media is None:
+            raise RejectDelivery("The sender cannot send captioned media.")
+        return send_captioned_media(destination, peer, ids, html), None
+    except RejectDelivery:
+        return (
+            sender.send(destination, html),
+        ), "Media rejected. Article sent as text."
+
+
 def dispatch_pending(
     db: Connection, sender: Sender, *, clock: Callable[[], datetime], limit: int = 100
 ) -> DispatchResult:
@@ -265,8 +309,53 @@ def dispatch_pending(
                 (row["rowid"],),
             )
         part = _delivery(row)
+        media_error = None
         try:
-            message_id = sender.send(part.destination, part.html)
+            media = db.execute(
+                """
+                SELECT a.peer_id,a.message_ids,a.parent_key,p.status FROM delivery_albums a
+                JOIN deliveries p ON p.destination=a.destination AND p.delivery_key=a.parent_key
+                WHERE a.destination=? AND a.delivery_key=?
+            """,
+                (str(part.destination), part.key),
+            ).fetchone()
+            if media is None:
+                message_ids = (sender.send(part.destination, part.html),)
+            elif media["parent_key"] == part.key:
+                source_ids = tuple(json.loads(media["message_ids"]))
+                ids, media_error = send_captioned_part(
+                    db,
+                    sender,
+                    part.destination,
+                    part.html,
+                    (media["peer_id"], source_ids),
+                )
+                if media_error is None and len(ids) != len(source_ids):
+                    raise UncertainDelivery(
+                        "Telegram confirmed only part of the captioned media."
+                    )
+                message_ids = ids
+            else:
+                if media["status"] != "sent":
+                    raise RejectDelivery(
+                        "Album skipped because the article was not confirmed."
+                    )
+                copy_album = getattr(sender, "copy_album", None)
+                if copy_album is None:
+                    raise RejectDelivery("The sender cannot copy Telegram albums.")
+                ids = tuple(json.loads(media["message_ids"]))
+                check_album_copyable(db, media["peer_id"], ids)
+                copy_album_messages = getattr(sender, "copy_album_messages", None)
+                if copy_album_messages is None:
+                    message_ids = (copy_album(part.destination, media["peer_id"], ids),)
+                else:
+                    message_ids = copy_album_messages(
+                        part.destination, media["peer_id"], ids
+                    )
+                    if len(message_ids) != len(ids):
+                        raise UncertainDelivery(
+                            "Telegram confirmed only part of the album."
+                        )
         except BotAuthenticationError as error:
             _finish(db, part, "pending", error=str(error))
             raise ConfigError(str(error)) from None
@@ -282,8 +371,16 @@ def dispatch_pending(
             _finish(db, part, "uncertain", error=str(error))
             uncertain += 1
         else:
-            _finish(db, part, "sent", message_id=message_id, shown_at=clock())
+            _finish(
+                db,
+                part,
+                "sent",
+                error=media_error,
+                message_ids=message_ids,
+                shown_at=clock(),
+            )
             sent += 1
+            rejected += media_error is not None
     return DispatchResult(sent, retried, uncertain, rejected)
 
 
@@ -294,7 +391,7 @@ def _finish(
     *,
     error: str | None = None,
     retry_at: datetime | None = None,
-    message_id: int | None = None,
+    message_ids: tuple[int, ...] = (),
     shown_at: datetime | None = None,
 ) -> None:
     with write_transaction(db):
@@ -307,12 +404,25 @@ def _finish(
                 status,
                 _timestamp(retry_at) if retry_at else None,
                 error,
-                message_id,
+                message_ids[0] if message_ids else None,
                 str(part.destination),
                 part.key,
             ),
         )
         if shown_at is not None:
+            versions = tuple(
+                (row[0], row[1])
+                for row in db.execute(
+                    """
+                    SELECT u.story_id, u.number FROM delivery_updates u
+                    WHERE u.destination = ? AND u.delivery_key = coalesce(
+                        (SELECT parent_key FROM delivery_albums WHERE destination = ? AND delivery_key = ?), ?
+                    )
+                    """,
+                    (str(part.destination), str(part.destination), part.key, part.key),
+                )
+            )
+            register_reaction_target(db, part.destination, message_ids, versions)
             db.execute(
                 """
                 UPDATE story_updates SET shown_at = ? WHERE shown_at IS NULL AND (story_id, number) IN (

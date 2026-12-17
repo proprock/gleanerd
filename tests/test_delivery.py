@@ -35,6 +35,108 @@ def _parts(count):
     ]
 
 
+def test_captioned_album_is_staged_with_its_article_and_confirms_once(tmp_path):
+    from gleanerd.export.delivery import (
+        dispatch_pending,
+        edition_deliveries,
+        stage_edition,
+        with_attachments,
+    )
+
+    media = {("1", 1): (-1000000001234, (11, 12))}
+    calls = []
+
+    class FakeSender:
+        def send(self, destination, html):
+            raise AssertionError("A captioned album must not send separate text.")
+
+        def send_captioned_media(self, destination, peer, ids, html):
+            calls.append((destination, peer, ids, html))
+            return (801, 802)
+
+    with closing(open_database(tmp_path / "test.sqlite3")) as db:
+        _seed(db, 2)
+        parts = with_attachments(media, _parts(2)[:1], captions=True)
+        assert len(parts) == 1
+        assert parts[0].updates == (("1", 1),)
+        assert stage_edition(db, "fixture", parts, now=_NOW)
+        assert tuple(
+            db.execute(
+                "SELECT delivery_key, parent_key FROM delivery_albums"
+            ).fetchone()
+        ) == ("fixture/1", "fixture/1")
+        outcome = dispatch_pending(db, FakeSender(), clock=lambda: _NOW)
+        assert outcome.sent == 1
+        assert outcome.rejected == outcome.uncertain == 0
+        assert edition_deliveries(db, "fixture")[0].message_id == 801
+        assert db.execute(
+            "SELECT shown_at FROM story_updates WHERE story_id='1'"
+        ).fetchone()[0]
+        assert calls == [(_CHANNEL, -1000000001234, (11, 12), "Part 1")]
+
+
+def test_rejected_captioned_media_falls_back_to_confirmed_text(tmp_path):
+    from gleanerd.export.delivery import (
+        dispatch_pending,
+        edition_deliveries,
+        stage_edition,
+        with_attachments,
+    )
+    from gleanerd.export.telegram import RejectDelivery
+
+    calls = []
+
+    class FakeSender:
+        def send(self, destination, html):
+            calls.append((destination, html))
+            return 801
+
+        def send_captioned_media(self, destination, peer, ids, html):
+            raise RejectDelivery("Private filename")
+
+    with closing(open_database(tmp_path / "test.sqlite3")) as db:
+        _seed(db, 1)
+        parts = with_attachments(
+            {("1", 1): (-1000000001234, (11,))}, _parts(1), captions=True
+        )
+        assert stage_edition(db, "fixture", parts, now=_NOW)
+        outcome = dispatch_pending(db, FakeSender(), clock=lambda: _NOW)
+        assert outcome.sent == outcome.rejected == 1
+        assert calls == [(_CHANNEL, "Part 1")]
+        (delivery,) = edition_deliveries(db, "fixture")
+        assert delivery.status == "sent"
+        assert delivery.message_id == 801
+        assert delivery.error and "Private filename" not in delivery.error
+
+
+def test_partial_captioned_album_confirmation_does_not_send_text(tmp_path):
+    from gleanerd.export.delivery import (
+        dispatch_pending,
+        edition_deliveries,
+        stage_edition,
+        with_attachments,
+    )
+
+    class FakeSender:
+        def send(self, destination, html):
+            raise AssertionError("Partial confirmation must not cause another send.")
+
+        def send_captioned_media(self, destination, peer, ids, html):
+            return (801,)
+
+    with closing(open_database(tmp_path / "test.sqlite3")) as db:
+        _seed(db, 1)
+        parts = with_attachments(
+            {("1", 1): (-1000000001234, (11, 12))}, _parts(1), captions=True
+        )
+        assert stage_edition(db, "fixture", parts, now=_NOW)
+        outcome = dispatch_pending(db, FakeSender(), clock=lambda: _NOW)
+        assert outcome.uncertain == 1
+        assert outcome.sent == outcome.rejected == 0
+        assert edition_deliveries(db, "fixture")[0].status == "uncertain"
+        assert db.execute("SELECT shown_at FROM story_updates").fetchone()[0] is None
+
+
 def test_restart_persists_parts_and_never_resends_sent_or_uncertain(tmp_path):
     from gleanerd.export.delivery import (
         dispatch_pending,
@@ -258,3 +360,14 @@ def test_bot_authentication_error_keeps_parts_pending_for_corrected_token(tmp_pa
         ]
         assert dispatch_pending(db, Sender(), clock=lambda: _NOW).sent == 2
     assert attempts == ["Part 1", "Part 1", "Part 2"]
+
+
+def test_stale_edition_cannot_reserve_an_already_shown_version(tmp_path):
+    from gleanerd.export.delivery import stage_edition
+    from gleanerd.storage import mark_story_update_shown
+
+    with closing(open_database(tmp_path / "test.sqlite3")) as db:
+        _seed(db, 1)
+        mark_story_update_shown(db, "1", 1, shown_at=_NOW)
+        assert not stage_edition(db, "stale", _parts(1), now=_NOW)
+        assert db.execute("SELECT COUNT(*) FROM deliveries").fetchone()[0] == 0

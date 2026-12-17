@@ -1,0 +1,104 @@
+{
+  "publications": [
+    {
+      "id": "unreal-engine-5-9-1",
+      "event": "unreal-engine-5-9",
+      "language": "ru",
+      "role": "original",
+      "selected": true,
+      "phase": 8,
+      "text": "Epic Games показала обновление Unreal Engine. В версии 5.9 агенты помогают создавать игровые сцены по описанию. Из редактора можно получить текстуры, трёхмерные модели, видео и анимацию. Разработчики также показали изменения в Nanite.",
+      "link": "https://t.me/c/720001/11",
+      "source": "720001"
+    },
+    {
+      "id": "unreal-engine-5-9-2",
+      "event": "unreal-engine-5-9",
+      "language": "ru",
+      "role": "repeat",
+      "selected": true,
+      "phase": 8,
+      "text": "В Unreal Engine теперь можно попросить ИИ собрать игровую сцену. На показе Epic Games агенты работали прямо в редакторе. В числе примеров были текстуры, модели, анимация и видео для игр. Отдельно упомянули Nanite.",
+      "link": "https://t.me/c/720002/12",
+      "source": "720002"
+    },
+    {
+      "id": "unreal-engine-5-9-3",
+      "event": "unreal-engine-5-9",
+      "language": "ru",
+      "role": "repeat",
+      "selected": true,
+      "phase": 8,
+      "text": "Собрать локацию по текстовому запросу и подобрать материалы для неё — такой пример работы ИИ показала Epic Games в Unreal Engine 5.9. Агенты в редакторе помогают собирать игровые сцены и создавать модели, видео и анимацию.",
+      "link": "https://t.me/c/720003/13",
+      "source": "720003"
+    },
+    {
+      "id": "astra-6-3-1",
+      "event": "astra-6-3",
+      "language": "ru",
+      "role": "original",
+      "selected": true,
+      "phase": 9,
+      "text": "OpenAI представила 6.3 Astra. В ChatGPT новая модель работает с видео. При анонсе отдельно отметили скорость ответов и лимиты использования.",
+      "link": "https://t.me/c/720004/11",
+      "source": "720004"
+    },
+    {
+      "id": "astra-6-3-2",
+      "event": "astra-6-3",
+      "language": "ru",
+      "role": "repeat",
+      "selected": true,
+      "phase": 9,
+      "text": "Что изменилось в 6.3 Astra от OpenAI? В числе показанных возможностей — разбор видео и помощь с кодом. В ChatGPT изменились лимиты, скорость ответов выросла на 25%.",
+      "link": "https://t.me/c/720005/12",
+      "source": "720005"
+    },
+    {
+      "id": "astra-6-3-3",
+      "event": "astra-6-3",
+      "language": "ru",
+      "role": "repeat",
+      "selected": true,
+      "phase": 9,
+      "text": "OpenAI показала 6.3 Astra в задачах программирования. Модель может разбирать видео прямо в чате. Для пользователей ChatGPT на презентации назвали обновлённые лимиты и прирост скорости на 25%.",
+      "link": "https://t.me/c/720006/13",
+      "source": "720006"
+    },
+    {
+      "id": "astra-6-3-4",
+      "event": "astra-6-3",
+      "language": "ru",
+      "role": "repeat",
+      "selected": true,
+      "phase": 9,
+      "text": "Скорость генерации выше на 25%, другие лимиты в ChatGPT и работа с видео. Так разработчики описывают 6.3 Astra. Среди примеров OpenAI — задачи с кодом и разбор игрового видео.",
+      "link": "https://t.me/c/720007/14",
+      "source": "720007"
+    },
+    {
+      "id": "astra-6-3-5",
+      "event": "astra-6-3",
+      "language": "ru",
+      "role": "repeat",
+      "selected": true,
+      "phase": 9,
+      "text": "Astra 6.3 в ChatGPT\n• Скорость ответов выросла на 25%.\n• Лимиты зависят от подписки.\n• Модель умеет разбирать видео в чате.\nЭто краткая сводка сегодняшнего анонса OpenAI.",
+      "link": "https://t.me/c/720008/15",
+      "source": "720008"
+    },
+    {
+      "id": "astra-6-3-6",
+      "event": "astra-6-3",
+      "language": "ru",
+      "role": "repeat",
+      "selected": true,
+      "phase": 9,
+      "text": "Astra 6.3 в ChatGPT\n• Скорость ответов выросла на 25%.\n• Лимиты зависят от подписки.\n• Модель умеет разбирать видео в чате.\nЭто краткая сводка сегодняшнего анонса OpenAI.",
+      "link": "https://t.me/c/720009/16",
+      "source": "720009",
+      "forward_reference": "https://t.me/c/720008/15"
+    }
+  ]
+}
