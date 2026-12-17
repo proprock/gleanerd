@@ -16,7 +16,7 @@ from gleanerd.publications import Publication
 
 # Bump when the schema changes. During development an older database is
 # recreated rather than migrated (see AGENTS.md).
-SCHEMA_VERSION = 40
+SCHEMA_VERSION = 41
 
 _TABLES = """
 CREATE TABLE IF NOT EXISTS sources (
@@ -226,8 +226,6 @@ CREATE TABLE IF NOT EXISTS channel_exports (
     summary_status TEXT NOT NULL
         CHECK (summary_status IN ('disabled', 'pending', 'sent', 'uncertain', 'rejected')),
     summary_message_id INTEGER,
-    -- The export's first news message, for the summary's link button.
-    first_message_id INTEGER,
     unread_at TEXT,
     -- Set when the reader's button marked this export read.
     read_at TEXT,
@@ -1508,17 +1506,36 @@ def read_mark_targets(
 
 def summary_export(
     db: sqlite3.Connection, destination: int, summary_message_id: int
-) -> tuple[str, int | None] | None:
-    """The export whose summary is this message, with its first news message.
-
-    None once the export was deleted.
-    """
+) -> str | None:
+    """The export whose summary is this message; None once it was deleted."""
     row = db.execute(
-        """SELECT export_key, first_message_id FROM channel_exports
+        """SELECT export_key FROM channel_exports
         WHERE destination = ? AND summary_message_id = ? AND deleted_at IS NULL""",
         (str(destination), summary_message_id),
     ).fetchone()
-    return (row[0], row[1]) if row else None
+    return row[0] if row else None
+
+
+def exports_through(
+    db: sqlite3.Connection, destination: int, summary_message_id: int
+) -> list[tuple[str, int]]:
+    """Undeleted exports of a channel finished no later than this summary's.
+
+    Each export with its summary message, oldest first and this one last.
+    """
+    return [
+        (row[0], row[1])
+        for row in db.execute(
+            """SELECT c.export_key, c.summary_message_id
+            FROM channel_exports c JOIN channel_exports p
+              ON p.destination = c.destination AND p.summary_message_id = :summary
+            WHERE c.destination = :destination AND p.deleted_at IS NULL
+              AND c.deleted_at IS NULL AND c.summary_message_id IS NOT NULL
+              AND c.finished_at <= p.finished_at
+            ORDER BY c.summary_message_id = :summary, c.finished_at, c.rowid""",
+            {"destination": str(destination), "summary": summary_message_id},
+        )
+    ]
 
 
 def mark_export_read(

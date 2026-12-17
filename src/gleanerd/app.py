@@ -724,7 +724,6 @@ def _close_test_export(
             None,
             now=now,
             exported=exported,
-            first_message_id=json.loads(first[0])[0],
             summary=config.export_summary,
         )
     for message_id in _close_exports(db, config, sender, None):

@@ -26,7 +26,9 @@ from gleanerd.config import ConfigError
 from gleanerd.diagnostics import describe
 from gleanerd.export.bot import (
     CANCEL_CALLBACK,
+    CONFIRM_ALL_PREFIX,
     CONFIRM_PREFIX,
+    READ_ALL_CALLBACK,
     READ_CALLBACK,
     SUBMIT_CALLBACK,
     SUBMIT_CANCEL_CALLBACK,
@@ -43,7 +45,7 @@ from gleanerd.export.labeling import (
     summary_batch,
 )
 from gleanerd.export.mtproto import own_reaction
-from gleanerd.export.summary import message_link
+from gleanerd.export.summary import top_link
 from gleanerd.export.telegram import (
     RejectDelivery,
     RetryDelivery,
@@ -57,6 +59,7 @@ from gleanerd.reactions import (
 )
 from gleanerd.storage import (
     export_message_ids,
+    exports_through,
     mark_export_deleted,
     mark_export_read,
     read_mark_targets,
@@ -238,7 +241,9 @@ async def serve_read_button(
 
 
 def _is_summary_button(data: str) -> bool:
-    return data in (READ_CALLBACK, CANCEL_CALLBACK) or data.startswith(CONFIRM_PREFIX)
+    return data in (READ_CALLBACK, READ_ALL_CALLBACK, CANCEL_CALLBACK) or (
+        data.startswith((CONFIRM_PREFIX, CONFIRM_ALL_PREFIX))
+    )
 
 
 async def _answer_press(
@@ -263,20 +268,28 @@ async def _answer_press(
     if found is None or chat is None or message is None:
         await _quietly(bot.answer, press.callback_id, "Unknown export.")
         return
-    export_key, first_id = found
-    first_news = message_link(chat, first_id) if first_id else None
-    buttons = summary_keyboard(first_news, delete=delete)
+    export_key = found
+    top = top_link(chat)
+    buttons = summary_keyboard(top, delete=delete)
     if press.data == CANCEL_CALLBACK:
         await _quietly(bot.set_keyboard, chat, message, buttons)
         await _quietly(bot.answer, press.callback_id, "Cancelled.")
         return
     if delete and press.data == READ_CALLBACK:
-        confirm = summary_keyboard(first_news, confirm_stamp=int(clock()))
+        confirm = summary_keyboard(top, confirm_stamp=int(clock()))
         await _quietly(bot.set_keyboard, chat, message, confirm)
         await _quietly(bot.answer, press.callback_id, "Confirm to delete this export.")
         return
-    if press.data.startswith(CONFIRM_PREFIX):
-        stamp = press.data.removeprefix(CONFIRM_PREFIX)
+    if delete and press.data == READ_ALL_CALLBACK:
+        count = len(exports_through(db, chat, message))
+        confirm = summary_keyboard(top, confirm_stamp=int(clock()), confirm_count=count)
+        await _quietly(bot.set_keyboard, chat, message, confirm)
+        await _quietly(
+            bot.answer, press.callback_id, f"Confirm to delete {count} exports."
+        )
+        return
+    if press.data.startswith((CONFIRM_PREFIX, CONFIRM_ALL_PREFIX)):
+        stamp = press.data.split(":", 1)[1]
         if (
             not delete
             or not stamp.isdecimal()
@@ -285,6 +298,16 @@ async def _answer_press(
             await _quietly(bot.set_keyboard, chat, message, buttons)
             await _quietly(bot.answer, press.callback_id, "Expired: press again.")
             return
+    if press.data.startswith(CONFIRM_ALL_PREFIX):
+        note, remain = await _delete_through(client, db, chat, message, sleep)
+        if remain:
+            await _quietly(bot.set_keyboard, chat, message, buttons)
+        await _quietly(bot.answer, press.callback_id, note)
+        return
+    if press.data == READ_ALL_CALLBACK:
+        # «all» without delete_on_read: an old keyboard; nothing to do.
+        await _quietly(bot.answer, press.callback_id, "Unknown export.")
+        return
     marked, left = await mark_sources_read(client, db, chat, export_key, sleep=sleep)
     note = f"Sources marked read: {marked}."
     if left:
@@ -300,7 +323,7 @@ async def _answer_press(
             bot.set_keyboard,
             chat,
             message,
-            summary_keyboard(first_news, read_label=label),
+            summary_keyboard(top, read_label=label),
         )
     elif await delete_export(client, db, chat, export_key, message, sleep=sleep):
         note += " Export deleted."
@@ -308,6 +331,35 @@ async def _answer_press(
         note += " Not deleted: press again later."
         await _quietly(bot.set_keyboard, chat, message, buttons)
     await _quietly(bot.answer, press.callback_id, note)
+
+
+async def _delete_through(
+    client: TelegramClient,
+    db: Connection,
+    chat: int,
+    summary_message_id: int,
+    sleep: Sleep,
+) -> tuple[str, int]:
+    """Read and delete every export of a channel up to the pressed one.
+
+    The pressed export goes last, so after a Telegram limit or error its
+    summary and buttons stay for another press that handles the rest.
+    Returns the reply and the number of exports that remain.
+    """
+    exports = exports_through(db, chat, summary_message_id)
+    done = 0
+    for export_key, summary in exports:
+        _, left = await mark_sources_read(client, db, chat, export_key, sleep=sleep)
+        if left:
+            break
+        mark_export_read(db, chat, export_key, datetime.now(UTC).isoformat())
+        if not await delete_export(client, db, chat, export_key, summary, sleep=sleep):
+            break
+        done += 1
+    note = f"Read and deleted {done} of {len(exports)} exports."
+    if remain := len(exports) - done:
+        note += f" {remain} remain: press again later."
+    return note, remain
 
 
 def _is_submit_button(data: str) -> bool:

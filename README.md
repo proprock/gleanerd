@@ -312,8 +312,9 @@ session marks each channel with new news as unread, because posts sent through
 the reader's own account do not raise its unread counter. The test export does
 the same, and `--undo-test-digest` also removes its summary.
 
-Below the summary are two buttons: «⬆ First news» opens the export's first
-news message, and «✅ Mark read». The listener answers it (it
+Below the summary are two buttons: «⏫ Top» opens the top of the channel (its
+first message, the channel-creation notice that exports never delete), and
+«✅ Mark read». The listener answers it (it
 holds the reader session, so it must be running): the reader's press marks
 each Telegram source of the news in that export read up to its newest original
 there, rejected posts in the trash channel included, then the button shows the
@@ -333,6 +334,14 @@ Telegram does not return them, nothing is deleted and the reactions are kept), a
 included, and last the summary with the button, so exports can be read and
 cleared in any order. The saved reactions still count as topic examples and in
 the rule review. After a Telegram limit the button stays for another press.
+
+Beside it a red «🗑 all» does the same for every export of that channel not
+yet deleted that finished no later than this one, oldest first and this one
+last. Its confirmation, «⚠️ Delete N exports», names their number and also
+expires after 30 seconds. A Telegram limit or error stops it, the summary of
+the pressed export keeps its buttons, and the reply states how many exports
+were read and deleted and how many remain. Other channels and later exports
+are untouched.
 
 Original albums and unprotected, non-expiring photos and documents are reused
 without downloading. The announcement and links become the caption (up to

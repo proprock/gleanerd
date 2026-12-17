@@ -1,7 +1,7 @@
 import asyncio
 import json
 from contextlib import closing
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import cast
 
 import pytest
@@ -56,9 +56,9 @@ def _export(db, key, summary_id, channel=_CHANNEL):
     )
     db.execute(
         """INSERT INTO channel_exports (destination, export_key, finished_at,
-            summary_status, summary_message_id, first_message_id, unread_at)
-        VALUES (?, ?, ?, 'sent', ?, ?, ?)""",
-        (str(channel), key, _NOW.isoformat(), summary_id, 1, _NOW.isoformat()),
+            summary_status, summary_message_id, unread_at)
+        VALUES (?, ?, ?, 'sent', ?, ?)""",
+        (str(channel), key, _NOW.isoformat(), summary_id, _NOW.isoformat()),
     )
 
 
@@ -244,6 +244,7 @@ class _Bot(BotSender):
 
 
 _CLOCK = 1_000_000
+_TOP = "https://t.me/c/777/1"
 
 
 def _serve(db, reader, presses, *, delete, clock=_CLOCK):
@@ -281,7 +282,12 @@ def _serve(db, reader, presses, *, delete, clock=_CLOCK):
 
 def _results(bot):
     """Answers other than the confirmation prompts."""
-    return [text for _, text in bot.answers if text != "Confirm to delete this export."]
+    return [
+        text
+        for _, text in bot.answers
+        if text != "Confirm to delete this export."
+        and not text.startswith("Confirm to delete ")
+    ]
 
 
 def test_only_the_owners_press_marks_its_export_read(db):
@@ -309,7 +315,7 @@ def test_only_the_owners_press_marks_its_export_read(db):
     ((chat, message, keyboard),) = bot.keyboards
     (row,) = keyboard["inline_keyboard"]
     assert (chat, message) == (_CHANNEL, 5)
-    assert row[0] == {"text": "⬆ First news", "url": "https://t.me/c/777/1"}
+    assert row[0] == {"text": "⏫ Top", "url": "https://t.me/c/777/1"}
     assert row[1]["text"].startswith("✅ Read ") and "style" not in row[1]
     assert db.execute("SELECT read_at FROM channel_exports").fetchone()[0]
 
@@ -361,8 +367,8 @@ def test_pressing_an_older_export_marks_only_its_own_originals(db):
     _serve(db, reader, [11], delete=True)
 
     assert sorted(reader.read) == [(1001, 10), (1002, 4)]
-    assert summary_export(db, _CHANNEL, 21) == ("e2", 1)
-    assert summary_export(db, _CHANNEL, 31) == ("e3", 1)
+    assert summary_export(db, _CHANNEL, 21) == "e2"
+    assert summary_export(db, _CHANNEL, 31) == "e3"
 
 
 def test_the_owners_reactions_are_saved_before_the_export_is_deleted(db):
@@ -441,7 +447,7 @@ def test_without_delete_on_read_nothing_is_deleted(db):
     _serve(db, reader, [21], delete=False)
 
     assert reader.deleted == []
-    assert summary_export(db, _CHANNEL, 21) == ("e2", 1)
+    assert summary_export(db, _CHANNEL, 21) == "e2"
 
 
 def test_a_delete_press_only_asks_for_confirmation(db):
@@ -453,7 +459,7 @@ def test_a_delete_press_only_asks_for_confirmation(db):
     assert reader.read == [] and reader.deleted == []
     ((_, message, keyboard),) = bot.keyboards
     assert message == 21
-    assert keyboard == summary_keyboard(None, confirm_stamp=_CLOCK)
+    assert keyboard == summary_keyboard(_TOP, confirm_stamp=_CLOCK)
 
 
 def test_cancel_restores_the_buttons_and_keeps_the_export(db):
@@ -463,7 +469,7 @@ def test_cancel_restores_the_buttons_and_keeps_the_export(db):
     bot = _serve(db, reader, [("read", 21), ("cancel", 21)], delete=True)
 
     assert reader.read == [] and reader.deleted == []
-    assert bot.keyboards[-1][2] == summary_keyboard("https://t.me/c/777/1", delete=True)
+    assert bot.keyboards[-1][2] == summary_keyboard(_TOP, delete=True)
     assert _results(bot) == ["Cancelled."]
 
 
@@ -475,7 +481,7 @@ def test_a_late_confirmation_deletes_nothing(db):
 
     assert reader.read == [] and reader.deleted == []
     assert _results(bot) == ["Expired: press again."]
-    assert summary_export(db, _CHANNEL, 21) == ("e2", 1)
+    assert summary_export(db, _CHANNEL, 21) == "e2"
 
 
 def test_bot_requests_carry_the_button_and_parse_presses(monkeypatch):
@@ -524,8 +530,8 @@ def test_a_bot_summary_carries_the_link_and_read_buttons(db, monkeypatch):
     db.execute(
         """INSERT INTO channel_exports
         (destination, export_key, finished_at, summary_html, summary_status,
-         first_message_id, unread_at)
-        VALUES ('-100123', 'k', '2026-12-15', 'Summary', 'pending', 5, '2026-12-15')"""
+         unread_at)
+        VALUES ('-100123', 'k', '2026-12-15', 'Summary', 'pending', '2026-12-15')"""
     )
 
     class Reader:
@@ -536,8 +542,9 @@ def test_a_bot_summary_carries_the_link_and_read_buttons(db, monkeypatch):
     assert sent[0]["reply_markup"] == {
         "inline_keyboard": [
             [
-                {"text": "⬆ First news", "url": "https://t.me/c/123/5"},
+                {"text": "⏫ Top", "url": "https://t.me/c/123/1"},
                 {"text": "🗑 Read & delete", "callback_data": "read", "style": "danger"},
+                {"text": "🗑 all", "callback_data": "read_all", "style": "danger"},
             ]
         ]
     }
@@ -553,3 +560,78 @@ def test_a_large_update_reply_is_still_parsed():
     assert _response_result(200, body.encode(), 1 << 20) == [
         {"update_id": 1, "x": "y" * 40000}
     ]
+
+
+def _staggered_exports(db):
+    """Exports e1..e3 finished an hour apart, with an older one elsewhere."""
+    deleted = _three_exports(db)
+    for hours, key in enumerate(("e1", "e2", "e3")):
+        db.execute(
+            "UPDATE channel_exports SET finished_at = ? WHERE export_key = ?",
+            ((_NOW + timedelta(hours=hours)).isoformat(), key),
+        )
+    _export(db, "e0", 5, channel=-100888)
+    db.execute(
+        "UPDATE channel_exports SET finished_at = ? WHERE export_key = 'e0'",
+        ((_NOW - timedelta(hours=1)).isoformat(),),
+    )
+    return deleted
+
+
+def _delete_all(db, reader, summary, *, clock=_CLOCK):
+    return _serve(
+        db,
+        reader,
+        [("read_all", summary), (f"confirm_all:{_CLOCK}", summary)],
+        delete=True,
+        clock=clock,
+    )
+
+
+def test_all_reads_and_deletes_every_export_up_to_the_pressed_one(db):
+    _staggered_exports(db)
+    reader = _Reader()
+
+    bot = _delete_all(db, reader, 21)
+
+    confirm = bot.keyboards[0][2]["inline_keyboard"][0][0]
+    assert confirm["text"] == "⚠️ Delete 2 exports" and confirm["style"] == "danger"
+    assert _results(bot) == ["Read and deleted 2 of 2 exports."]
+    assert reader.deleted == [
+        (_CHANNEL, (1, 2)),
+        (_CHANNEL, (11,)),
+        (_CHANNEL, (12, 13, 14)),
+        (_CHANNEL, (21,)),
+    ]
+    assert summary_export(db, _CHANNEL, 31) == "e3"
+    assert summary_export(db, -100888, 5) == "e0"
+
+
+def test_all_stops_at_a_long_wait_and_keeps_the_rest(db):
+    _staggered_exports(db)
+
+    class Limited(_Reader):
+        async def delete_messages(self, channel, ids):
+            if 12 in ids:
+                raise FloodWaitError(request=None, capture=120)
+            await super().delete_messages(channel, ids)
+
+    reader = Limited()
+    bot = _delete_all(db, reader, 21)
+
+    assert _results(bot) == [
+        "Read and deleted 1 of 2 exports. 1 remain: press again later."
+    ]
+    assert summary_export(db, _CHANNEL, 11) is None
+    assert summary_export(db, _CHANNEL, 21) == "e2"
+    assert bot.keyboards[-1] == (_CHANNEL, 21, summary_keyboard(_TOP, delete=True))
+
+
+def test_a_late_confirmation_of_all_deletes_nothing(db):
+    _staggered_exports(db)
+    reader = _Reader()
+
+    bot = _delete_all(db, reader, 21, clock=_CLOCK + 31)
+
+    assert reader.read == [] and reader.deleted == []
+    assert _results(bot) == ["Expired: press again."]

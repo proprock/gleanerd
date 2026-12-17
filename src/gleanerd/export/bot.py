@@ -23,6 +23,8 @@ _POLL_SECONDS = 25
 READ_CALLBACK = "read"
 CONFIRM_PREFIX = "confirm:"
 CANCEL_CALLBACK = "cancel"
+READ_ALL_CALLBACK = "read_all"
+CONFIRM_ALL_PREFIX = "confirm_all:"
 SUBMIT_CALLBACK = "label"
 SUBMIT_CONFIRM_PREFIX = "label_confirm:"
 SUBMIT_CANCEL_CALLBACK = "label_cancel"
@@ -49,27 +51,37 @@ def submit_keyboard(*, confirm_stamp: int | None = None) -> dict[str, object]:
 
 
 def summary_keyboard(
-    first_news: str | None,
+    top: str | None,
     *,
     delete: bool = False,
     read_label: str | None = None,
     confirm_stamp: int | None = None,
+    confirm_count: int | None = None,
 ) -> dict[str, object]:
     """The buttons under an export summary.
 
-    A link to the export's first news, then the action: «Mark read», or with
-    ``delete`` a red «Read & delete». ``confirm_stamp`` shows the confirmation
-    step of a delete instead; ``read_label`` replaces the action after a press.
+    A link to the top of the channel, then the action: «Mark read», or with
+    ``delete`` a red «Read & delete» and a red «all» for every export up to
+    this one. ``confirm_stamp`` shows the confirmation step of a delete
+    instead, of ``confirm_count`` exports when given; ``read_label`` replaces
+    the action after a press.
     """
     if confirm_stamp is not None:
+        confirm = (
+            {
+                "text": "⚠️ Confirm delete",
+                "callback_data": f"{CONFIRM_PREFIX}{confirm_stamp}",
+            }
+            if confirm_count is None
+            else {
+                "text": f"⚠️ Delete {confirm_count} exports",
+                "callback_data": f"{CONFIRM_ALL_PREFIX}{confirm_stamp}",
+            }
+        )
         return {
             "inline_keyboard": [
                 [
-                    {
-                        "text": "⚠️ Confirm delete",
-                        "callback_data": f"{CONFIRM_PREFIX}{confirm_stamp}",
-                        "style": "danger",
-                    },
+                    {**confirm, "style": "danger"},
                     {"text": "Cancel", "callback_data": CANCEL_CALLBACK},
                 ]
             ]
@@ -78,12 +90,16 @@ def summary_keyboard(
         "text": read_label or ("🗑 Read & delete" if delete else "✅ Mark read"),
         "callback_data": READ_CALLBACK,
     }
+    row: list[dict[str, object]] = []
+    if top:
+        row.append({"text": "⏫ Top", "url": top})
+    row.append(action)
     if delete and read_label is None:
         action["style"] = "danger"
-    row: list[dict[str, object]] = []
-    if first_news:
-        row.append({"text": "⬆ First news", "url": first_news})
-    return {"inline_keyboard": [[*row, action]]}
+        row.append(
+            {"text": "🗑 all", "callback_data": READ_ALL_CALLBACK, "style": "danger"}
+        )
+    return {"inline_keyboard": [row]}
 
 
 @dataclass(frozen=True)
