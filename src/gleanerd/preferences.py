@@ -6,7 +6,7 @@ from hashlib import sha256
 from sqlite3 import Connection
 
 from gleanerd.config import Config, ConfigError, source_processing
-from gleanerd.metrics import count, detail, observing_cycle, queue_details
+from gleanerd.metrics import count, observing_cycle, queue
 from gleanerd.model import (
     FolderSelectionSource,
     ModelClient,
@@ -20,7 +20,6 @@ from gleanerd.storage import (
     StoryUpdate,
     defer_story_selection,
     get_publication,
-    is_retry,
     latest_story_update,
     queue_snapshot,
     read_criterion_evaluation,
@@ -189,14 +188,7 @@ def select_stories(
     saved = 0
     batch = stories_for_selection(db, profile_key, limit=limit)
     now = now or datetime.now(UTC)
-    if observing_cycle():
-        queue_details(
-            "profile_selection",
-            queue_snapshot(db, now, profile_key=profile_key),
-            attempts=len(batch),
-        )
-    for story_id, number, excerpt, cause in batch:
-        detail("profile_selection", **{f"reason_{cause}": 1})
+    for story_id, number, excerpt, _ in batch:
         highlighted = (
             config.criteria_mode == "apply"
             and bool(config.source_criteria)
@@ -204,8 +196,6 @@ def select_stories(
             and client.settings.local
             and story_has_highlight(db, config, client, story_id)
         )
-        if highlighted:
-            detail("profile_selection", highlighted_versions=1)
         selection, needs_model = _local_selection(
             story_id, excerpt, profile, highlighted=highlighted
         )
@@ -248,9 +238,6 @@ def select_stories(
                             binary=len(profile.topics) == 1,
                         )
             except ModelError:
-                if observing_cycle():
-                    kind = "retry" if is_retry(db, story_id) else "fresh"
-                    detail("model_selection", **{f"failed_{kind}": 1})
                 if needs_model:
                     defer_story_selection(db, story_id, number)
                     count("profile_selection", deferred=1)
@@ -264,8 +251,6 @@ def select_stories(
                         result.relevance,
                         result.reason,
                     )
-        else:
-            detail("profile_selection", local_decisions=1)
         if highlighted and selection.primary_topic:
             selection = StorySelection(
                 story_id,
@@ -278,7 +263,5 @@ def select_stories(
             db, selection, number=number, profile_key=profile_key
         )
     if observing_cycle():
-        queue_details(
-            "profile_selection", queue_snapshot(db, now, profile_key=profile_key)
-        )
+        queue("profile_selection", queue_snapshot(db, now, selection=True))
     return saved

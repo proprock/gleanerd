@@ -86,3 +86,37 @@ def test_disabled_topic_can_omit_destination(tmp_path):
     path.write_text("[topics.science]\nenabled = false\n")
 
     assert load_config(path).destinations == {}
+
+
+def test_telegram_history_settings_load_with_defaults(tmp_path):
+    from gleanerd.config import TelegramHistory, load_config
+
+    path = tmp_path / "config.toml"
+    path.touch()
+    assert load_config(path).telegram_history == TelegramHistory(
+        page_size=50, initial=0
+    )
+
+    path.write_text("[telegram]\nhistory_page_size = 20\ninitial_history = 120\n")
+    assert load_config(path).telegram_history == TelegramHistory(
+        page_size=20, initial=120
+    )
+
+
+@pytest.mark.parametrize(
+    ("setting", "message"),
+    [
+        ("history_page_size = 0", "history_page_size.*1 to 100"),
+        ("history_page_size = 101", "history_page_size.*1 to 100"),
+        ("history_page_size = true", "history_page_size.*1 to 100"),
+        ("initial_history = -1", "initial_history.*zero or more"),
+        ('initial_history = "10"', "initial_history.*zero or more"),
+    ],
+)
+def test_invalid_telegram_history_setting_is_rejected(tmp_path, setting, message):
+    from gleanerd.config import ConfigError, load_config
+
+    path = tmp_path / "config.toml"
+    path.write_text(f"[telegram]\n{setting}\n")
+    with pytest.raises(ConfigError, match=message):
+        load_config(path)

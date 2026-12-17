@@ -1,10 +1,8 @@
 import json
-import re
 from hashlib import sha256
 from sqlite3 import Connection
 
 from gleanerd.config import Config, ProcessingPermission, source_processing
-from gleanerd.metrics import detail
 from gleanerd.model import (
     SOURCE_TEXT_LIMIT,
     ModelClient,
@@ -22,41 +20,6 @@ from gleanerd.storage import (
 
 _RULE_REVISION = 1
 
-_ERID = re.compile(r"\b(?ai:erid)[ \t\u00a0]*:[ \t\u00a0]*[A-Za-z0-9]+(?![\w-])")
-_ERID_REVIEW = re.compile(
-    r"\b(?:correction|corrected|disput\w*|denied|denies|retract\w*|"
-    r"исправлени\w*|поправк\w*|уточнени\w*|опроверг\w*|оспорил\w*|"
-    r"open[- ]weight|weights|вес(?:а|ов|ами|ам|ах))\b",
-    re.IGNORECASE,
-)
-
-
-def has_erid_marker(text: str) -> bool:
-    """Leave examples and potentially substantive releases for normal evaluation."""
-    match = _ERID.search(text)
-    if not match or _ERID_REVIEW.search(text):
-        return False
-    prefix = text[: match.start()].rstrip()
-    return not re.search(
-        r"(?:\b(?:пример|например|example|sample)\s*[:—-]?|[«“„\"'\x60>])$",
-        prefix,
-        re.IGNORECASE,
-    )
-
-
-def erid_match(config: Config, item: PendingPublication) -> str | None:
-    name = config.erid_criterion
-    publication = item.publication
-    if (
-        name
-        and config.source_criteria.get(publication.source_id, {}).get(name) == "ignore"
-        and item.revision == 1
-        and not publication.forward_reference
-        and has_erid_marker(publication.text)
-    ):
-        return name
-    return None
-
 
 def evaluate_criteria(
     db: Connection,
@@ -66,16 +29,11 @@ def evaluate_criteria(
     *,
     shared: dict[tuple[str, str], CriterionEvaluation] | None = None,
 ) -> CriterionEvaluation | None:
-    """Evaluate a publication locally, checking explicit ad markers first."""
+    """Evaluate a publication's bound criteria with one cached model request."""
     publication = item.publication
     if not publication.text.strip():
         return None
-    marker = erid_match(config, item)
-    if not marker and len(publication.text) > SOURCE_TEXT_LIMIT:
-        detail(
-            "early_criteria" if shared is not None else "profile_selection",
-            incomplete=1,
-        )
+    if len(publication.text) > SOURCE_TEXT_LIMIT:
         return None
     details = _criteria_request(config, client, publication.source_id)
     if details is None:
@@ -84,24 +42,11 @@ def evaluate_criteria(
     bindings = config.source_criteria[publication.source_id]
     copy_key = (rules_key, publication.text)
     if cached := read_criterion_evaluation(db, item, rules_key):
-        detail(
-            "early_criteria" if shared is not None else "profile_selection",
-            criteria_cache_hits=1,
-        )
-        if shared is not None and not marker:
+        if shared is not None:
             shared[copy_key] = cached
         return cached
-    if marker:
-        detail(
-            "early_criteria" if shared is not None else "profile_selection",
-            erid_matches=1,
-        )
-        evaluation = CriterionEvaluation("ignore", (marker,))
-        save_criterion_evaluation(db, item, rules_key, evaluation)
-        return read_criterion_evaluation(db, item, rules_key)
 
     if shared is not None and (copy := shared.get(copy_key)) is not None:
-        detail("early_criteria", shared_hits=1)
         save_criterion_evaluation(db, item, rules_key, copy)
         return read_criterion_evaluation(db, item, rules_key)
 
@@ -167,12 +112,6 @@ def _criteria_request(
             "endpoint": client.settings.endpoint,
             "bindings": bindings,
             "prompts": prompts,
-            **(
-                {"erid": config.erid_criterion}
-                if config.erid_criterion
-                and bindings.get(config.erid_criterion) == "ignore"
-                else {}
-            ),
         },
         sort_keys=True,
         ensure_ascii=False,

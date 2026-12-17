@@ -1,8 +1,11 @@
+import json
+import socket
 from contextlib import closing
 from datetime import UTC, datetime
 
 import pytest
 
+from gleanerd import app
 from gleanerd.publications import Publication
 from gleanerd.storage import (
     CriterionEvaluation,
@@ -151,37 +154,6 @@ def test_failed_audit_insert_rolls_back_selection(db):
     assert not db.execute("SELECT * FROM story_selections").fetchall()
 
 
-def test_upgrade_seeds_only_known_outcomes_and_existing_writer_keeps_logging(
-    tmp_path, downgrade_to_v12
-):
-    path = tmp_path / "older.db"
-    with closing(open_database(path)) as writer:
-        save_source(writer, Source("inbox", "telegram", "1234"))
-        save_processing_result(
-            writer,
-            _pending(writer),
-            Story("story", "Preview", "", 0, 1),
-            contribution="original",
-            record_update=True,
-        )
-        save_story_selection(
-            writer,
-            StorySelection("story", "tech", (), 1, "Local rule"),
-            number=1,
-            profile_key="v1",
-        )
-        item = _pending(writer, 2, "")
-        downgrade_to_v12(writer)
-        with closing(open_database(path)) as reader:
-            (snapshot,) = _events(reader)
-            assert snapshot["origin"] == "snapshot"
-            assert snapshot["outcome"] == "accepted"
-            assert finish_blank(writer, item)
-        with closing(open_database(path)) as reopened:
-            assert [r["origin"] for r in _events(reopened)] == ["snapshot", "live"]
-            assert not reopened.execute("PRAGMA foreign_key_check").fetchall()
-
-
 def test_separate_correction_preserves_previous_rejection_in_review(db):
     for n, topic in [(1, None), (2, "tech")]:
         assert save_processing_result(
@@ -209,53 +181,117 @@ def test_separate_correction_preserves_previous_rejection_in_review(db):
     assert len(_events(db)) == 2
 
 
-def test_versions_first_selected_together_keep_their_route_after_upgrade(tmp_path):
-    from gleanerd.storage import selected_story_updates
+_NOW_decisions_cli = datetime(2026, 12, 12, tzinfo=UTC)
 
-    path = tmp_path / "pilot.db"
-    with closing(open_database(path)) as db:
-        save_source(db, Source("inbox", "telegram", "1234"))
-        for n in (1, 2):
+
+_BODY = "Private synthetic article body"
+
+
+@pytest.fixture
+def decisions(tmp_path, monkeypatch, capsys):
+    def forbid(*args, **kwargs):
+        pytest.fail("Reviewing decisions must not start processing or use a network")
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(socket, "socket", forbid)
+    monkeypatch.setattr(app, "run_cycle", forbid)
+    data = tmp_path / ".local"
+    data.mkdir()
+    config = data / "config.toml"
+    config.touch()
+    database = data / "gleanerd.sqlite3"
+
+    with closing(open_database(database)) as db:
+        save_source(db, Source("synthetic", "rss", "https://example.org/rss"))
+        for number in range(1, 3):
+            story_id = f"story-{number}"
+            text = f"{_BODY} {number}"
+            article = Publication(
+                "synthetic",
+                str(number),
+                text,
+                _NOW_decisions_cli,
+                f"https://example.org/{number}",
+            )
+            save_publication(db, article)
+            (item,) = pending_publications(db, limit=1)
             assert save_processing_result(
                 db,
-                _pending(db, n, f"Report {n}"),
-                Story("story", f"Report {n}", "", 0, n),
-                contribution="original" if n == 1 else "update",
+                item,
+                Story(story_id, text, "", 0, 1),
+                contribution="original",
                 record_update=True,
+            )
+            assert save_story_selection(
+                db,
+                StorySelection(story_id, None, (), 0, "Outside profile"),
+                number=1,
+                profile_key="fixture",
             )
         assert save_story_selection(
             db,
-            StorySelection("story", "tech", (), 1, "Tech"),
-            number=2,
-            profile_key="v1",
+            StorySelection("story-1", "science", (), 1, "Matched exception"),
+            number=1,
+            profile_key="updated",
         )
-        events = _events(db)
-        db.execute("ALTER TABLE publications DROP COLUMN has_media")
-        db.execute("ALTER TABLE sources DROP COLUMN title")
-        db.execute("ALTER TABLE telegram_test_parts DROP COLUMN transport")
-        db.execute("ALTER TABLE story_updates DROP COLUMN announcement")
-        db.execute("PRAGMA user_version=15")
-    with closing(open_database(path)) as db:
-        assert _events(db) == events
-        assert save_processing_result(
-            db,
-            _pending(db, 3, "New topic"),
-            Story("story", "New topic", "", 0, 3),
-            contribution="correction",
-            record_update=True,
-        )
-        assert save_story_selection(
-            db,
-            StorySelection("story", "space", (), 1, "Space"),
-            number=3,
-            profile_key="v2",
-        )
-        assert [
-            (topic, u.number)
-            for topic, u in selected_story_updates(db, limit=5, topics=("tech",))
-        ] == [("tech", 1), ("tech", 2)]
-        assert [
-            (topic, u.number)
-            for topic, u in selected_story_updates(db, limit=5, topics=("space",))
-        ] == [("space", 3)]
-        assert len(_events(db)) == 3
+
+    def review(*args):
+        assert app.main(["--config", str(config), *args]) == 0
+        captured = capsys.readouterr()
+        assert _BODY not in captured.out
+        assert captured.err == ""
+        return [json.loads(line) for line in captured.out.splitlines()]
+
+    return review, database
+
+
+def test_outcome_filter_uses_latest_decision_per_publication(decisions):
+    review, _ = decisions
+    (row,) = review("--decisions", "10", "--outcome", "rejected")
+    assert row["publication_id"] == 2
+    assert row["revision"] == 1
+    assert row["source_id"] == "synthetic"
+    assert row["original_url"] == "https://example.org/2"
+    assert row["story_id"] == "story-2"
+    assert row["outcome"] == "rejected"
+    assert row["reason"] == "Outside profile"
+
+
+def test_publication_history_retains_prior_selection_after_reopening(decisions):
+    review, _ = decisions
+    rows = review("--decisions", "10", "--publication-id", "1", "--history")
+    assert all(row["publication_id"] == 1 and row["revision"] == 1 for row in rows)
+    assert [
+        (row["outcome"], row["reason"]) for row in rows if row["outcome"] != "pending"
+    ] == [
+        ("accepted", "Matched exception"),
+        ("rejected", "Outside profile"),
+    ]
+    assert rows[0]["topic"] == "science"
+
+
+def test_default_review_limits_results_and_leaves_pending_work_intact(decisions):
+    review, database = decisions
+    with closing(open_database(database)) as db:
+        for number in range(3, 24):
+            save_publication(
+                db, Publication("synthetic", str(number), _BODY, _NOW_decisions_cli)
+            )
+    assert len(review("--decisions")) == 20
+    pending = review("--decisions", "21", "--outcome", "pending")
+    assert {row["publication_id"] for row in pending} == set(range(3, 24))
+    with closing(open_database(database)) as db:
+        assert len(pending_publications(db, limit=100)) == 21
+
+
+@pytest.mark.parametrize(
+    "args", [("--decisions", "0"), ("--decisions", "-1"), ("--outcome", "rejected")]
+)
+def test_decision_review_rejects_invalid_arguments(decisions, args, capsys):
+    review, _ = decisions
+    with pytest.raises(SystemExit) as exc:
+        review(*args)
+    assert exc.value.code == 2
+    error = capsys.readouterr().err
+    assert "unrecognized arguments" not in error
+    assert "--decisions" in error

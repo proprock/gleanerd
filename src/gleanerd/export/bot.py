@@ -2,13 +2,12 @@ import json
 import re
 from contextlib import closing
 from http.client import HTTPException, HTTPSConnection
-from itertools import pairwise
 
 from gleanerd.config import ConfigError, Destination
 from gleanerd.export.telegram import (
-    BotAuthenticationError,
     RejectDelivery,
     RetryDelivery,
+    TelegramAuthenticationError,
     UncertainDelivery,
 )
 
@@ -41,63 +40,6 @@ class BotSender:
                 "Telegram returned no reliable delivery confirmation."
             )
         return message_id
-
-    def copy_album(
-        self,
-        destination: Destination,
-        from_chat_id: int,
-        message_ids: tuple[int, ...],
-        /,
-    ) -> int:
-        confirmed = self.copy_album_messages(destination, from_chat_id, message_ids)
-        if len(confirmed) != len(message_ids):
-            raise UncertainDelivery("Telegram did not confirm the entire album.")
-        return confirmed[0]
-
-    def copy_album_messages(
-        self,
-        destination: Destination,
-        from_chat_id: int,
-        message_ids: tuple[int, ...],
-        /,
-    ) -> tuple[int, ...]:
-        if (
-            not 1 <= len(message_ids) <= 10
-            or any(type(mid) is not int or mid <= 0 for mid in message_ids)
-            or any(a >= b for a, b in pairwise(message_ids))
-        ):
-            raise RejectDelivery(
-                "Provide 1 to 10 strictly increasing positive Telegram message IDs."
-            )
-        result = self._request(
-            "copyMessages",
-            {
-                "chat_id": destination,
-                "from_chat_id": from_chat_id,
-                "message_ids": message_ids,
-                "remove_caption": True,
-            },
-        )
-        if result == []:
-            raise RejectDelivery("Telegram could not copy any album items.")
-        if not isinstance(result, list) or not 1 <= len(result) <= len(message_ids):
-            raise UncertainDelivery("Telegram returned invalid album confirmation.")
-        confirmed: list[int] = []
-        for item in result:
-            message_id = _positive_message_id(item)
-            if message_id is None or message_id in confirmed:
-                raise UncertainDelivery("Telegram returned invalid album confirmation.")
-            confirmed.append(message_id)
-        return tuple(confirmed)
-
-    def delete_messages(
-        self, destination: int, message_ids: tuple[int, ...], /
-    ) -> None:
-        result = self._request(
-            "deleteMessages", {"chat_id": destination, "message_ids": message_ids}
-        )
-        if result is not True:
-            raise UncertainDelivery("Telegram did not confirm deletion.")
 
     def _request(self, method: str, data: dict[str, object]) -> object:
         payload = json.dumps(data, ensure_ascii=False).encode()
@@ -150,7 +92,7 @@ def _response_result(status: int, body: bytes) -> object:
                 )
                 raise RetryDelivery("Telegram rate limit.", retry_after=retry_after)
             if status in {401, 404}:
-                raise BotAuthenticationError(
+                raise TelegramAuthenticationError(
                     "Telegram rejected the bot credentials. Check GLEANERD_TELEGRAM_BOT_TOKEN."
                 )
             if status in {400, 403}:

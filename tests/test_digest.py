@@ -14,6 +14,7 @@ from gleanerd.storage import (
     Source,
     Story,
     StoryUpdate,
+    latest_story_update,
     mark_story_update_shown,
     open_database,
     pending_publications,
@@ -23,9 +24,17 @@ from gleanerd.storage import (
 )
 
 _NOW = datetime(2026, 12, 10, 10, tzinfo=UTC)
+
+
 _RUSSIAN = "Телескоп обнаружил 25 новых объектов."
+
+
 _ENGLISH = "The telescope detected 25 new objects."
+
+
 _CORRECTION = "Correction: the telescope detected 52 new objects."
+
+
 _CONFIG = Config(
     sources={key: {"processing": "local"} for key in ("ru", "en", "fix")},
     topics={"science": {"terms": ["телескоп", "telescope"]}},
@@ -61,7 +70,7 @@ def _prepare(item, story, config, client, contribution):
         contribution,
         item.publication.source_id,
     )
-    return prepare_announcement(config, client, update, item)
+    return prepare_announcement(config, client, update)
 
 
 def _store(db, publications, *, config=None, client=None):
@@ -113,7 +122,6 @@ def test_cross_language_digest_preserves_representative_and_correction_sources(
         (original,) = build_digest_entries(db, _CONFIG, client=client)
         assert original.description == _RUSSIAN
         assert original.language == "ru"
-        assert original.render_text().startswith(_RUSSIAN)
         assert [link.url for link in original.source_links] == [
             "https://ru.example.org/story",
             "https://en.example.org/story",
@@ -126,11 +134,11 @@ def test_cross_language_digest_preserves_representative_and_correction_sources(
         (correction,) = build_digest_entries(db, _CONFIG, client=client)
         assert correction.language == "en"
         assert correction.contribution == "correction"
-        assert correction.render_text().splitlines()[:3] == [
-            _CORRECTION,
-            "",
-            "fix https://fix.example.org/story",
-        ]
+        assert correction.description == _CORRECTION
+        assert (correction.source_links[0].label, correction.source_links[0].url) == (
+            "fix",
+            "https://fix.example.org/story",
+        )
 
 
 @pytest.mark.parametrize(
@@ -142,14 +150,12 @@ def test_cross_language_digest_preserves_representative_and_correction_sources(
             "publication_ids": [1],
         },
         {"text": _RUSSIAN, "publication_ids": [True]},
-        {"text": "новых объектов.", "publication_ids": [1]},
-        {"text": _ENGLISH, "publication_ids": [1]},
     ],
 )
 def test_invalid_summary_falls_back_to_attributed_source_excerpt(tmp_path, reply):
     from gleanerd.digest import build_digest_entries
 
-    config = replace(_CONFIG, direct_excerpt_max_chars=0)
+    config = replace(_CONFIG, announcement_mode="summary")
     endpoint = _SummaryEndpoint(reply=reply)
     client = ModelClient(
         ModelSettings("http://127.0.0.1:8080/v1", "fixture"),
@@ -160,7 +166,10 @@ def test_invalid_summary_falls_back_to_attributed_source_excerpt(tmp_path, reply
         select_stories(db, config, client=client, limit=10)
 
         (entry,) = build_digest_entries(db, config, client=client)
-        assert entry.render_text() == f"{_RUSSIAN}\n\nru https://ru.example.org/story"
+        assert entry.description == _RUSSIAN
+        assert [(link.label, link.url) for link in entry.source_links] == [
+            ("ru", "https://ru.example.org/story")
+        ]
         assert entry.source_links[0].publication_id == 1
         assert len(endpoint.requests) == 1
 
@@ -251,28 +260,6 @@ def test_digest_keeps_telegram_reference_when_original_is_not_ingested(tmp_path)
         assert [link.published_at for link in entry.source_links] == [None, _NOW]
 
 
-def test_direct_excerpt_reuses_complete_original_and_links(tmp_path):
-    from dataclasses import replace
-
-    from gleanerd.config import load_config
-    from gleanerd.digest import build_digest_entries
-
-    config_path = tmp_path / "test.toml"
-    config_path.write_text("[processing]\ndirect_excerpts=true\n")
-    config = replace(_CONFIG, direct_excerpts=load_config(config_path).direct_excerpts)
-    endpoint = _SummaryEndpoint()
-    client = ModelClient(
-        ModelSettings("http://127.0.0.1:8080/v1", "fixture"), opener=endpoint
-    )
-    with closing(open_database(tmp_path / "digest.db")) as db:
-        _store(db, [("ru", _RUSSIAN, "ru", "original")], config=config, client=client)
-        select_stories(db, config, client=client, limit=1)
-        (entry,) = build_digest_entries(db, config, client=client)
-        assert not endpoint.requests
-        assert entry.description == _RUSSIAN
-        assert entry.source_links[0].url == "https://ru.example.org/story"
-
-
 def test_permission_change_preserves_settled_semantic_answer(tmp_path):
     from dataclasses import replace
 
@@ -304,81 +291,6 @@ def test_permission_change_preserves_settled_semantic_answer(tmp_path):
 
 
 @pytest.mark.parametrize(
-    ("revision", "tail"),
-    [
-        (2, "Correction. The revised count is 13."),
-        (1, "Correction. See https://example.org/details for the new value."),
-        (1, "Correction. " + "Long quote. " * 40),
-        (1, "Some unrelated conclusion."),
-        (1, "Correction: incomplete"),
-    ],
-)
-def test_unverified_closing_text_cannot_replace_version_excerpt(revision, tail):
-    from gleanerd.digest import _late_correction
-    from gleanerd.storage import PendingPublication, StoryUpdate
-
-    first = "An initial report. " * 80
-    item = PendingPublication(1, revision, Publication("en", "1", first + tail, _NOW))
-    update = StoryUpdate("story", 2, 1, first[:1200], "correction", "en")
-    assert _late_correction(update, item) is None
-
-
-@pytest.mark.parametrize(
-    ("size", "threshold", "calls"),
-    [(255, 256, 0), (256, 256, 0), (257, 256, 1), (255, 0, 1), (300, 320, 0)],
-)
-def test_configured_direct_limit_uses_display_text_and_keeps_source(
-    tmp_path, size, threshold, calls
-):
-    from dataclasses import replace
-
-    from gleanerd.config import load_config
-    from gleanerd.digest import build_digest_entries
-
-    path = tmp_path / "test.toml"
-    path.write_text(
-        f"[processing]\ndirect_excerpts=true\ndirect_excerpt_max_chars={threshold}\n"
-    )
-    config = replace(load_config(path), topics=_CONFIG.topics, sources=_CONFIG.sources)
-    endpoint = _SummaryEndpoint()
-    client = ModelClient(
-        ModelSettings("http://127.0.0.1:8080/v1", "fixture"), opener=endpoint
-    )
-    expected = "Телескоп. " + "я" * (size - len("Телескоп. "))
-    text = expected.replace(". ", ".\n\n") + " https://news.example.org/more"
-    with closing(open_database(tmp_path / "db")) as db:
-        save_source(db, Source("ru", "rss", "https://example.org/rss"))
-        save_publication(
-            db, Publication("ru", "1", text, _NOW, original_url="https://example.org/1")
-        )
-        (item,) = pending_publications(db, limit=1)
-        story = Story("id", text, "", 0, 1)
-        save_processing_result(
-            db,
-            item,
-            story,
-            contribution="original",
-            record_update=True,
-            announcement=_prepare(item, story, config, client, "original"),
-        )
-        select_stories(db, config, client=None, limit=1)
-        (entry,) = build_digest_entries(db, config, client=client)
-    assert len(endpoint.requests) == calls
-    assert entry.description == ("Телескоп." if calls else expected)
-    assert entry.source_links[0].url == "https://example.org/1"
-
-
-@pytest.mark.parametrize("value", ["true", "-1", "1201", "256.5", '"256"'])
-def test_invalid_direct_limit_is_rejected(tmp_path, value):
-    from gleanerd.config import ConfigError, load_config
-
-    path = tmp_path / "test.toml"
-    path.write_text(f"[processing]\ndirect_excerpt_max_chars={value}\n")
-    with pytest.raises(ConfigError, match="direct_excerpt_max_chars"):
-        load_config(path)
-
-
-@pytest.mark.parametrize(
     ("start", "end", "want"),
     [(2, 2, "A corrected count of 73 was confirmed."), (99, 99, None)],
 )
@@ -396,7 +308,7 @@ def test_indexed_excerpt_uses_one_request_and_safe_fallback(tmp_path, start, end
     client = ModelClient(
         ModelSettings("http://127.0.0.1:8080/v1", "fixture"), opener=endpoint
     )
-    cfg = replace(_CONFIG, indexed_excerpts=True, direct_excerpt_max_chars=256)
+    cfg = replace(_CONFIG, announcement_mode="excerpt", announcement_max_chars=256)
     with closing(open_database(tmp_path / "db")) as db:
         save_source(db, Source("en", "rss", "https://example.org"))
         save_publication(db, Publication("en", "1", body, _NOW))
@@ -493,7 +405,6 @@ def test_announcement_modes_respect_limit_and_fall_back(
     config_path = tmp_path / "config.toml"
     config_path.write_text(
         f'[processing]\nannouncement_mode="{mode}"\nannouncement_max_chars=20\n'
-        "indexed_excerpts=true\n"
     )
     config = replace(
         load_config(config_path), topics=_CONFIG.topics, sources=_CONFIG.sources
@@ -608,3 +519,34 @@ def test_preview_preserves_saved_announcement_when_config_changes(tmp_path):
     (third,) = preview_telegram(longer, data_dir=tmp_path)
     assert "New channel title" in third.html
     assert "Old channel title" not in third.html
+
+
+def test_announcement_is_saved_with_original_excerpt(tmp_path):
+    with closing(open_database(tmp_path / "db.sqlite3")) as db:
+        save_source(db, Source("news", "rss", "https://example.org/feed"))
+        save_publication(
+            db, Publication("news", "1", "Original long text.", datetime.now(UTC))
+        )
+        (item,) = pending_publications(db, limit=1)
+        assert save_processing_result(
+            db,
+            item,
+            Story("s", "Original long text.", "", 0, 1),
+            contribution="original",
+            record_update=True,
+            announcement="A short announcement.",
+        )
+        update = latest_story_update(db, "s")
+        assert update is not None
+        assert update.excerpt == "Original long text."
+        assert update.announcement == "A short announcement."
+
+
+def test_new_database_omits_obsolete_draft_cache(tmp_path):
+    with closing(open_database(tmp_path / "db.sqlite3")) as db:
+        assert (
+            db.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name='edition_drafts'"
+            ).fetchone()
+            is None
+        )

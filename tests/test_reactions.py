@@ -121,7 +121,7 @@ def test_reader_failure_does_not_block_regular_export(tmp_path):
 
     config_path = tmp_path / "config.toml"
     config_path.write_text(
-        f'[topics.tech]\n[export.telegram]\ntransport="mtproto"\n[export.telegram.channels]\ntech={DESTINATION}\n'
+        f"[topics.tech]\n[export.telegram]\n[export.telegram.channels]\ntech={DESTINATION}\n"
     )
     config = load_config(config_path)
     with closing(open_database(tmp_path / "gleanerd.sqlite3")) as db:
@@ -136,25 +136,6 @@ def test_reader_failure_does_not_block_regular_export(tmp_path):
         == 1
     )
     assert reader.calls == 1
-
-
-def test_upgrade_backfills_a_confirmed_article(tmp_path):
-    path = tmp_path / "v20.sqlite3"
-    with closing(open_database(path)) as db:
-        part = DigestPart("tech", DESTINATION, "News", 4, (story(db, "first"),))
-        assert stage_edition(db, "edition", [part], now=NOW)
-        assert dispatch_pending(db, Sender(), clock=lambda: NOW).sent == 1
-        db.executescript("""
-            DROP TABLE telegram_reaction_observations;
-            DROP TABLE telegram_reaction_targets;
-            ALTER TABLE story_updates DROP COLUMN announcement;
-            PRAGMA user_version = 20;
-        """)
-    with closing(open_database(path)) as db:
-        row = db.execute(
-            "SELECT destination, message_id, story_id, number FROM telegram_reaction_targets"
-        ).fetchone()
-        assert tuple(row) == (str(DESTINATION), 31, "first", 1)
 
 
 def test_undo_retires_test_target_and_keeps_reaction_history(tmp_path):

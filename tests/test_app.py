@@ -35,3 +35,57 @@ def test_missing_configuration_exits_with_an_operator_error(tmp_path, capsys):
 
     assert exc_info.value.code == 2
     assert "Cannot read configuration" in capsys.readouterr().err
+
+
+def test_history_options_override_configuration_for_the_listener(tmp_path, monkeypatch):
+    from gleanerd.app import main
+    from gleanerd.config import TelegramHistory
+
+    seen = []
+
+    async def record_listener(config):
+        seen.append(config.telegram_history)
+
+    monkeypatch.setattr("gleanerd.app.listen_telegram", record_listener)
+    config = tmp_path / "config.toml"
+    config.write_text("[telegram]\nhistory_page_size = 20\ninitial_history = 5\n")
+
+    assert main(["--config", str(config), "--listen-telegram"]) == 0
+    assert (
+        main(
+            [
+                "--config",
+                str(config),
+                "--listen-telegram",
+                "--telegram-page-size",
+                "30",
+                "--telegram-initial-history",
+                "0",
+            ]
+        )
+        == 0
+    )
+    assert seen == [TelegramHistory(20, 5), TelegramHistory(30, 0)]
+
+
+@pytest.mark.parametrize(
+    ("arguments", "message"),
+    [
+        (["--telegram-page-size", "10"], "require --listen-telegram"),
+        (["--telegram-initial-history", "10"], "require --listen-telegram"),
+        (["--listen-telegram", "--telegram-page-size", "0"], "1 to 100"),
+        (["--listen-telegram", "--telegram-initial-history", "-1"], "zero or more"),
+    ],
+)
+def test_invalid_history_options_exit_with_an_operator_error(
+    tmp_path, capsys, arguments, message
+):
+    from gleanerd.app import main
+
+    config = tmp_path / "config.toml"
+    config.touch()
+    with pytest.raises(SystemExit) as exc_info:
+        main(["--config", str(config), *arguments])
+
+    assert exc_info.value.code == 2
+    assert message in capsys.readouterr().err

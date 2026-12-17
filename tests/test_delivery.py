@@ -1,7 +1,17 @@
+import io
+import json
 from contextlib import closing
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
+import pytest
+
+from gleanerd.app import export_digest, export_due_digest, preview_telegram
+from gleanerd.config import Config
 from gleanerd.export.telegram import DigestPart
+from gleanerd.model import ModelClient, ModelDecision, ModelSettings
+from gleanerd.preferences import select_stories
+from gleanerd.processing.pipeline import process_batch
 from gleanerd.publications import Publication
 from gleanerd.storage import (
     Source,
@@ -11,9 +21,12 @@ from gleanerd.storage import (
     save_processing_result,
     save_publication,
     save_source,
+    story_selections,
 )
 
 _NOW = datetime(2026, 12, 11, 10, tzinfo=UTC)
+
+
 _CHANNEL = -1001234567890
 
 
@@ -56,15 +69,13 @@ def test_captioned_album_is_staged_with_its_article_and_confirms_once(tmp_path):
 
     with closing(open_database(tmp_path / "test.sqlite3")) as db:
         _seed(db, 2)
-        parts = with_attachments(media, _parts(2)[:1], captions=True)
+        parts = with_attachments(media, _parts(2)[:1])
         assert len(parts) == 1
         assert parts[0].updates == (("1", 1),)
         assert stage_edition(db, "fixture", parts, now=_NOW)
         assert tuple(
-            db.execute(
-                "SELECT delivery_key, parent_key FROM delivery_albums"
-            ).fetchone()
-        ) == ("fixture/1", "fixture/1")
+            db.execute("SELECT delivery_key FROM delivery_albums").fetchone()
+        ) == ("fixture/1",)
         outcome = dispatch_pending(db, FakeSender(), clock=lambda: _NOW)
         assert outcome.sent == 1
         assert outcome.rejected == outcome.uncertain == 0
@@ -96,9 +107,7 @@ def test_rejected_captioned_media_falls_back_to_confirmed_text(tmp_path):
 
     with closing(open_database(tmp_path / "test.sqlite3")) as db:
         _seed(db, 1)
-        parts = with_attachments(
-            {("1", 1): (-1000000001234, (11,))}, _parts(1), captions=True
-        )
+        parts = with_attachments({("1", 1): (-1000000001234, (11,))}, _parts(1))
         assert stage_edition(db, "fixture", parts, now=_NOW)
         outcome = dispatch_pending(db, FakeSender(), clock=lambda: _NOW)
         assert outcome.sent == outcome.rejected == 1
@@ -126,9 +135,7 @@ def test_partial_captioned_album_confirmation_does_not_send_text(tmp_path):
 
     with closing(open_database(tmp_path / "test.sqlite3")) as db:
         _seed(db, 1)
-        parts = with_attachments(
-            {("1", 1): (-1000000001234, (11, 12))}, _parts(1), captions=True
-        )
+        parts = with_attachments({("1", 1): (-1000000001234, (11, 12))}, _parts(1))
         assert stage_edition(db, "fixture", parts, now=_NOW)
         outcome = dispatch_pending(db, FakeSender(), clock=lambda: _NOW)
         assert outcome.uncertain == 1
@@ -338,7 +345,7 @@ def test_bot_authentication_error_keeps_parts_pending_for_corrected_token(tmp_pa
         edition_deliveries,
         stage_edition,
     )
-    from gleanerd.export.telegram import BotAuthenticationError
+    from gleanerd.export.telegram import TelegramAuthenticationError
 
     attempts = []
 
@@ -346,7 +353,7 @@ def test_bot_authentication_error_keeps_parts_pending_for_corrected_token(tmp_pa
         def send(self, destination, html):
             attempts.append(html)
             if len(attempts) == 1:
-                raise BotAuthenticationError("Check the bot credentials.")
+                raise TelegramAuthenticationError("Check the bot credentials.")
             return len(attempts)
 
     with closing(open_database(tmp_path / "test.sqlite3")) as db:
@@ -371,3 +378,536 @@ def test_stale_edition_cannot_reserve_an_already_shown_version(tmp_path):
         mark_story_update_shown(db, "1", 1, shown_at=_NOW)
         assert not stage_edition(db, "stale", _parts(1), now=_NOW)
         assert db.execute("SELECT COUNT(*) FROM deliveries").fetchone()[0] == 0
+
+
+# A confirmed delivery leaves the original available only as comparison evidence.
+_NOW_archive_export = datetime(2026, 12, 12, tzinfo=UTC)
+
+
+_CONFIG = Config(
+    sources={"news": {"processing": "local"}, "featured": {"processing": "local"}},
+    topics={"science": {"terms": ["telescope"]}},
+    telegram_mode="stream",
+    destinations={"science": -1001234567890},
+    criteria_mode="apply",
+    criteria={"spotlight": "Discovery."},
+    source_criteria={"featured": {"spotlight": "highlight"}},
+)
+
+
+_ORIGINAL = Publication(
+    "news",
+    "1",
+    "Telescope XR-457 found 12 stars.",
+    _NOW_archive_export,
+    "https://example.org/1",
+)
+
+
+class _Model(ModelClient):
+    def _complete(self, stage, instructions, data):
+        raise AssertionError(f"Unexpected inference during {stage}")
+
+    def match_criteria(self, source, criteria):
+        return ("spotlight",), False
+
+    def compare(self, incoming, candidates, **kwargs):
+        ((story_id, original),) = candidates.items()
+        assert original.text == _ORIGINAL.text
+        assert kwargs["shown"][story_id][0].text == _ORIGINAL.text
+        return ModelDecision("correction", story_id, (incoming.id, original.id))
+
+
+class _Sender:
+    def __init__(self):
+        self.sent = []
+
+    def send(self, destination, html):
+        self.sent.append((destination, html))
+        return len(self.sent)
+
+
+@pytest.fixture
+def archived(tmp_path, monkeypatch):
+    client = _Model(ModelSettings("http://127.0.0.1:8080/v1", "fixture"))
+    monkeypatch.setattr("gleanerd.app.configured_model", lambda config: client)
+    path = tmp_path / "gleanerd.sqlite3"
+    sender = _Sender()
+    with closing(open_database(path)) as db:
+        for source in _CONFIG.sources:
+            save_source(db, Source(source, "rss", f"https://example.org/{source}"))
+        assert save_publication(db, _ORIGINAL)
+        assert (
+            process_batch(
+                db, _CONFIG, client, now=_NOW_archive_export, limit=1
+            ).processed
+            == 1
+        )
+        assert select_stories(db, _CONFIG, client=client, limit=1) == 1
+    assert (
+        export_due_digest(
+            _CONFIG, data_dir=tmp_path, clock=lambda: _NOW_archive_export, sender=sender
+        ).sent
+        == 1
+    )
+    assert _ORIGINAL.text in sender.sent[0][1]
+    return path, client, sender
+
+
+def test_native_post_edit_after_delivery_cannot_reopen_the_archive(archived):
+    path, client, sender = archived
+    with closing(open_database(path)) as db:
+        edited = replace(
+            _ORIGINAL,
+            text="Telescope XR-457 found 10 stars.",
+            source_updated_at=_NOW_archive_export + timedelta(days=1),
+        )
+        assert not save_publication(db, edited)
+        assert not pending_publications(db, limit=1)
+        assert tuple(
+            db.execute("SELECT text, revision FROM publications").fetchone()
+        ) == (_ORIGINAL.text, 1)
+        assert (
+            process_batch(
+                db, _CONFIG, client, now=_NOW_archive_export, limit=1
+            ).processed
+            == 0
+        )
+    assert (
+        export_digest(
+            _CONFIG,
+            data_dir=path.parent,
+            clock=lambda: _NOW_archive_export,
+            sender=sender,
+        ).sent
+        == 0
+    )
+    assert len(sender.sent) == 1
+
+
+def test_new_destination_and_manual_export_do_not_redeliver(archived):
+    path, client, sender = archived
+    changed = replace(
+        _CONFIG,
+        destinations={"science": -1001234567891},
+        interests={"exclude": ["stars"]},
+    )
+    for export in (export_digest, export_due_digest):
+        with closing(open_database(path)) as db:
+            assert select_stories(db, changed, client=client, limit=10) == 0
+        assert (
+            export(
+                changed,
+                data_dir=path.parent,
+                clock=lambda: _NOW_archive_export,
+                sender=sender,
+            ).sent
+            == 0
+        )
+    assert len(sender.sent) == 1
+
+
+def test_late_highlight_cannot_invalidate_sent_selection(archived):
+    path, client, sender = archived
+    with closing(open_database(path)) as db:
+        before = story_selections(db)
+        copy = replace(
+            _ORIGINAL, source_id="featured", original_url="https://example.org/copy"
+        )
+        assert save_publication(db, copy)
+        assert (
+            process_batch(
+                db, _CONFIG, client, now=_NOW_archive_export, limit=1
+            ).processed
+            == 1
+        )
+        assert select_stories(db, _CONFIG, client=client, limit=1) == 0
+        assert story_selections(db) == before
+    assert (
+        export_due_digest(
+            _CONFIG,
+            data_dir=path.parent,
+            clock=lambda: _NOW_archive_export,
+            sender=sender,
+        ).sent
+        == 0
+    )
+    assert len(sender.sent) == 1
+
+
+def test_new_correction_can_cite_archived_original_without_resending_it(archived):
+    path, client, sender = archived
+    correction = Publication(
+        "news",
+        "2",
+        "Correction. Telescope XR-457 found 10 stars.",
+        _NOW_archive_export,
+        "https://example.org/2",
+    )
+    with closing(open_database(path)) as db:
+        assert save_publication(db, correction)
+        assert (
+            process_batch(
+                db, _CONFIG, client, now=_NOW_archive_export, limit=1
+            ).processed
+            == 1
+        )
+        assert select_stories(db, _CONFIG, client=client, limit=1) == 1
+    assert (
+        export_due_digest(
+            _CONFIG,
+            data_dir=path.parent,
+            clock=lambda: _NOW_archive_export,
+            sender=sender,
+        ).sent
+        == 1
+    )
+    assert (
+        export_digest(
+            _CONFIG,
+            data_dir=path.parent,
+            clock=lambda: _NOW_archive_export,
+            sender=sender,
+        ).sent
+        == 0
+    )
+    assert len(sender.sent) == 2
+    _, html = sender.sent[1]
+    assert correction.text in html and _ORIGINAL.text not in html
+    assert correction.original_url in html and _ORIGINAL.original_url in html
+
+
+def test_correction_does_not_run_new_criteria_on_sent_sources(archived):
+    path, client, _ = archived
+    changed = replace(_CONFIG, source_criteria={"news": {"spotlight": "highlight"}})
+    with closing(open_database(path)) as db:
+        correction = replace(
+            _ORIGINAL,
+            native_id="2",
+            text="Correction. Telescope XR-457 found 10 stars.",
+        )
+        save_publication(db, correction)
+        assert (
+            process_batch(
+                db, changed, client, now=_NOW_archive_export, limit=1
+            ).processed
+            == 1
+        )
+        assert select_stories(db, changed, client=client, limit=1) == 1
+        assert [
+            row[0]
+            for row in db.execute("SELECT publication_id FROM publication_criteria")
+        ] == [2]
+
+
+@pytest.mark.parametrize(
+    ("accept_original", "accept_correction"),
+    [(False, True), (True, False), (True, True)],
+    ids=("correction-only", "original-only", "both-eligible"),
+)
+def test_unsent_versions_preserve_their_own_selection(
+    tmp_path, monkeypatch, accept_original, accept_correction
+):
+    class UnsentModel(_Model):
+        def compare(self, incoming, candidates, **kwargs):
+            ((story_id, original),) = candidates.items()
+            assert original.text == _ORIGINAL.text
+            assert not kwargs["shown"][story_id]
+            return ModelDecision("correction", story_id, (incoming.id, original.id))
+
+    client = UnsentModel(ModelSettings("http://127.0.0.1:8080/v1", "fixture"))
+    monkeypatch.setattr("gleanerd.app.configured_model", lambda config: client)
+    path = tmp_path / "gleanerd.sqlite3"
+    sender = _Sender()
+    correction = replace(
+        _ORIGINAL,
+        native_id="2",
+        text="Correction. Telescope XR-457 found 10 stars.",
+        original_url="https://example.org/2",
+    )
+    excluded = replace(_CONFIG, interests={"exclude": ["telescope"]})
+    before = _CONFIG if accept_original else excluded
+    after = _CONFIG if accept_correction else excluded
+    for post, config in ((_ORIGINAL, before), (correction, after)):
+        with closing(open_database(path)) as db:
+            save_source(db, Source("news", "rss", "https://example.org/news"))
+            assert save_publication(db, post)
+            assert (
+                process_batch(
+                    db, config, client, now=_NOW_archive_export, limit=1
+                ).processed
+                == 1
+            )
+            assert select_stories(db, config, client=client, limit=1) == 1
+
+    export_due_digest(
+        after, data_dir=tmp_path, clock=lambda: _NOW_archive_export, sender=sender
+    )
+    assert (
+        export_digest(
+            before, data_dir=tmp_path, clock=lambda: _NOW_archive_export, sender=sender
+        ).sent
+        == 0
+    )
+    html = "\n".join(part for _, part in sender.sent)
+    assert html.count(_ORIGINAL.text) == int(accept_original)
+    assert html.count(correction.text) == int(accept_correction)
+    assert _ORIGINAL.original_url in html
+    if accept_correction:
+        assert correction.original_url in html
+
+
+# Settled decisions survive reloads, while actual revisions use the current profile.
+_NOW_prospective = datetime(2026, 12, 12, tzinfo=UTC)
+
+
+_FIRST = Config(
+    sources={"news": {"processing": "local"}},
+    topics={"science": {"terms": ["telescope"]}},
+    telegram_mode="stream",
+    destinations={"science": -1001234567890},
+)
+
+
+_CHANGED = replace(
+    _FIRST,
+    topics={"science": {"terms": ["galaxy"]}},
+    interests={"exclude": ["telescope"]},
+    criteria_mode="apply",
+    criteria={"spotlight": "Discovery."},
+    source_criteria={"news": {"spotlight": "highlight"}},
+)
+
+
+_POST = Publication(
+    "news", "1", "Telescope found a star.", _NOW_prospective, "https://example.org/1"
+)
+
+
+class _NoRequests:
+    def open(self, request, *, timeout):
+        raise AssertionError("Unexpected inference")
+
+
+def _seed_prospective(db, client):
+    save_source(db, Source("news", "rss", "https://example.org/feed"))
+    save_publication(db, _POST)
+    assert (
+        process_batch(db, _FIRST, client, now=_NOW_prospective, limit=1).processed == 1
+    )
+    assert select_stories(db, _FIRST, client=client, limit=1) == 1
+
+
+def test_restart_preserves_audit_and_delivers_existing_selection_once(tmp_path):
+    client = ModelClient(
+        ModelSettings("http://127.0.0.1:8080/v1", "fixture"), opener=_NoRequests()
+    )
+    path = tmp_path / "gleanerd.sqlite3"
+    sent = []
+
+    class Sender:
+        def send(self, destination, html):
+            sent.append((destination, html))
+            return len(sent)
+
+    with closing(open_database(path)) as db:
+        _seed_prospective(db, client)
+        history = db.execute("SELECT * FROM decision_log ORDER BY id").fetchall()
+        assert len(history) == 1 and history[0]["outcome"] == "accepted"
+
+    for config in (_CHANGED, _FIRST):
+        with closing(open_database(path)) as db:
+            assert (
+                process_batch(
+                    db, config, client, now=_NOW_prospective, limit=1
+                ).processed
+                == 0
+            )
+            assert select_stories(db, config, client=client, limit=1) == 0
+            assert (
+                db.execute("SELECT * FROM decision_log ORDER BY id").fetchall()
+                == history
+            )
+        export_due_digest(
+            config, data_dir=tmp_path, clock=lambda: _NOW_prospective, sender=Sender()
+        )
+        assert len(sent) == 1
+    ((destination, html),) = sent
+    assert destination == _FIRST.destinations["science"]
+    assert "https://example.org/1" in html
+
+
+def test_edited_story_uses_the_new_criteria_and_topic_terms(tmp_path):
+    evaluated = []
+
+    class Model(ModelClient):
+        def match_criteria(self, source, criteria):
+            evaluated.append((source.text, criteria))
+            return ("spotlight",), False
+
+        def compare(self, incoming, candidates, **kwargs):
+            return ModelDecision("update", next(iter(candidates)), (incoming.id,))
+
+    client = Model(
+        ModelSettings("http://127.0.0.1:8080/v1", "fixture"), opener=_NoRequests()
+    )
+    with closing(open_database(tmp_path / "edit.db")) as db:
+        _seed_prospective(db, client)
+        edited = replace(_POST, text="Telescope found a new galaxy.")
+        assert save_publication(db, edited)
+        assert (
+            process_batch(db, _CHANGED, client, now=_NOW_prospective, limit=1).processed
+            == 1
+        )
+        assert select_stories(db, _CHANGED, client=client, limit=1) == 1
+        assert evaluated == [(edited.text, _CHANGED.criteria)]
+        original, revised = db.execute("SELECT * FROM decision_log ORDER BY id")
+        assert original["story_id"] == revised["story_id"]
+        assert revised["story_version"] == 2 and revised["revision"] == 2
+        assert revised["criterion_decision"] == "highlight"
+        assert revised["outcome"] == "accepted" and revised["topic"] == "science"
+        assert select_stories(db, _CHANGED, client=client, limit=1) == 0
+
+
+def test_removed_route_holds_unsent_story_until_destination_returns(tmp_path):
+    client = ModelClient(
+        ModelSettings("http://127.0.0.1:8080/v1", "fixture"), opener=_NoRequests()
+    )
+    with closing(open_database(tmp_path / "gleanerd.sqlite3")) as db:
+        _seed_prospective(db, client)
+
+    class Sender:
+        def send(self, destination, html):
+            assert destination == _FIRST.destinations["science"]
+            return 1
+
+    disabled = replace(_FIRST, topics={}, destinations={})
+    assert export_due_digest(disabled, data_dir=tmp_path, sender=Sender()).sent == 0
+    assert export_due_digest(_FIRST, data_dir=tmp_path, sender=Sender()).sent == 1
+
+
+# Prepared announcements and repeats have one-way export semantics.
+NOW = datetime(2026, 12, 1, 12, tzinfo=UTC)
+
+
+CONFIG = Config(
+    sources={"news": {"processing": "local"}},
+    topics={"science": {"terms": ["telescope"]}},
+    destinations={"science": -100123},
+    announcement_mode="lead",
+    announcement_max_chars=120,
+)
+
+
+class ModelEndpoint:
+    def __init__(self):
+        self.calls = []
+
+    def open(self, request, *, timeout):
+        data = json.loads(json.loads(request.data)["messages"][1]["content"])
+        self.calls.append(data)
+        publication = data["publication"]
+        result = {
+            "text": "Telescope discovered a second comet.",
+            "publication_ids": [publication["publication_id"]],
+        }
+        return io.BytesIO(
+            json.dumps(
+                {"choices": [{"message": {"content": json.dumps(result)}}]}
+            ).encode()
+        )
+
+
+class Sender:
+    def __init__(self):
+        self.sent = []
+
+    def send(self, destination, html):
+        self.sent.append(html)
+        return len(self.sent)
+
+
+def ingest(db, config, client, key, text, now=NOW):
+    save_publication(
+        db, Publication("news", key, text, now, f"https://example.org/{key}")
+    )
+    assert process_batch(db, config, client, now=now, limit=10).processed == 1
+    select_stories(db, config, client=None, limit=10)
+
+
+def test_announcement_is_prepared_once_and_new_settings_apply_only_to_new_stories(
+    tmp_path, monkeypatch
+):
+    endpoint = ModelEndpoint()
+    client = ModelClient(
+        ModelSettings("http://127.0.0.1:8080/v1", "fixture"), opener=endpoint
+    )
+    monkeypatch.setattr("gleanerd.app.configured_model", lambda config: client)
+    old_text = "Telescope discovered a planet. The observation lasted twelve hours."
+    new_text = "Telescope discovered a second comet. The orbit is unusually distant."
+    changed = replace(CONFIG, announcement_mode="summary", announcement_max_chars=40)
+    later = NOW + timedelta(days=30)
+    with closing(open_database(tmp_path / "gleanerd.sqlite3")) as db:
+        save_source(db, Source("news", "rss", "https://example.org/feed"))
+        ingest(db, CONFIG, client, "first", old_text)
+        ingest(db, changed, client, "second", new_text, later)
+    assert len(endpoint.calls) == 1
+    sender = Sender()
+    assert (
+        export_digest(
+            changed, data_dir=tmp_path, sender=sender, clock=lambda: later
+        ).sent
+        >= 1
+    )
+    text = "\n".join(sender.sent)
+    assert old_text in text
+    assert "Telescope discovered a second comet." in text
+    assert "The orbit is unusually distant." not in text
+    assert len(endpoint.calls) == 1
+
+
+def test_late_repeat_after_send_is_never_exported(tmp_path):
+    endpoint = ModelEndpoint()
+    client = ModelClient(
+        ModelSettings("http://127.0.0.1:8080/v1", "fixture"), opener=endpoint
+    )
+    original = "Telescope discovered a planet near a nearby star."
+    with closing(open_database(tmp_path / "gleanerd.sqlite3")) as db:
+        save_source(db, Source("news", "rss", "https://example.org/feed"))
+        ingest(db, CONFIG, client, "first", original)
+    sender = Sender()
+    assert (
+        export_digest(CONFIG, data_dir=tmp_path, sender=sender, clock=lambda: NOW).sent
+        == 1
+    )
+    with closing(open_database(tmp_path / "gleanerd.sqlite3")) as db:
+        ingest(
+            db, replace(CONFIG, announcement_mode="summary"), client, "repeat", original
+        )
+    assert (
+        export_digest(CONFIG, data_dir=tmp_path, sender=sender, clock=lambda: NOW).sent
+        == 0
+    )
+    assert len(sender.sent) == 1
+    assert endpoint.calls == []
+
+
+def test_repeat_before_send_is_included_after_preview(tmp_path):
+    client = ModelClient(
+        ModelSettings("http://127.0.0.1:8080/v1", "fixture"), opener=ModelEndpoint()
+    )
+    original = "Telescope discovered a planet near a nearby star."
+    with closing(open_database(tmp_path / "gleanerd.sqlite3")) as db:
+        save_source(db, Source("news", "rss", "https://example.org/feed"))
+        ingest(db, CONFIG, client, "first", original)
+    preview = preview_telegram(CONFIG, data_dir=tmp_path, now=NOW)
+    assert len(preview) == 1 and "example.org/first" in preview[0].html
+    with closing(open_database(tmp_path / "gleanerd.sqlite3")) as db:
+        ingest(db, CONFIG, client, "repeat", original)
+    sender = Sender()
+    assert (
+        export_digest(CONFIG, data_dir=tmp_path, sender=sender, clock=lambda: NOW).sent
+        == 1
+    )
+    assert "example.org/first" in sender.sent[0]
+    assert "example.org/repeat" in sender.sent[0]

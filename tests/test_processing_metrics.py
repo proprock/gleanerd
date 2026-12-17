@@ -71,7 +71,7 @@ def cycle(tmp_path, monkeypatch, capsys):
     return path, run
 
 
-def test_cycle_counts_exact_links_and_model_repeats(cycle, monkeypatch):
+def test_cycle_reports_stage_counts_without_private_text(cycle, monkeypatch):
     path, run = cycle
     now = _NOW
     original = "A secret fixture telescope reported ACME-314."
@@ -129,22 +129,13 @@ def test_cycle_counts_exact_links_and_model_repeats(cycle, monkeypatch):
     assert event["cycle_id"]
     assert event["counts"]["processed"] == 4
     stages = event["stages"]
-    assert stages["exact_copy_batch"]["counts"] == {
-        "checked": 4,
-        "matches": 1,
-        "linked_with_forward": 1,
+    assert stages["grouping"]["counts"] == {
+        "completed": 4,
+        "deferred": 0,
+        "pending_after": 0,
+        "oldest_after_s": 0,
     }
-    assert stages["exact_copy_history"]["counts"] == {
-        "checked": 3,
-        "matches": 1,
-        "linked_without_forward": 1,
-    }
-    assert stages["candidate_retrieval"]["counts"]["candidates"] >= 1
-    assert stages["grouping"]["counts"]["forwards_with_changed_text"] == 1
-    assert stages["model_comparison"]["counts"] == {
-        "requests": 1,
-        "repeats_with_changed_text": 1,
-    }
+    assert stages["model_comparison"]["counts"] == {"requests": 1}
     assert stages["profile_selection"]["counts"]["saved"] == 2
     for stage in [event, *stages.values()]:
         assert datetime.fromisoformat(stage["started_at"]).utcoffset() == timedelta(0)
@@ -174,7 +165,6 @@ def test_cycle_records_comparison_timeout_and_preserves_pending(cycle, monkeypat
     event, output = run(Endpoint())
     assert event["stages"]["model_comparison"]["failures"] == {"timeout": 1}
     assert event["counts"]["deferred"] == 2
-    assert event["stages"]["exact_copy_batch"]["counts"] == {"checked": 3, "matches": 1}
     assert "private endpoint diagnostic" not in output.err
     with closing(open_database(path)) as db:
         assert {
@@ -186,23 +176,21 @@ def test_cycle_records_comparison_timeout_and_preserves_pending(cycle, monkeypat
 
 
 @pytest.mark.parametrize(
-    ("content", "reason"),
+    "content",
     [
-        ("{private malformed reply", "malformed_json"),
-        (
-            json.dumps(
-                {
-                    "decision": "repeat",
-                    "story_id": "private-unknown-story",
-                    "publication_ids": [2, 1],
-                }
-            ),
-            "invalid_reference",
+        "{private malformed reply",
+        json.dumps(
+            {
+                "decision": "repeat",
+                "story_id": "private-unknown-story",
+                "publication_ids": [2, 1],
+            }
         ),
     ],
+    ids=["malformed_json", "invalid_reference"],
 )
-def test_cycle_breaks_down_invalid_comparison_and_preserves_pending(
-    cycle, monkeypatch, content, reason
+def test_cycle_counts_invalid_comparison_and_preserves_pending(
+    cycle, monkeypatch, content
 ):
     path, run = cycle
 
@@ -229,11 +217,8 @@ def test_cycle_breaks_down_invalid_comparison_and_preserves_pending(
 
     event, output = run(Endpoint())
     comparison = event["stages"]["model_comparison"]
-    assert comparison["details"]["failed_fresh"] == 1
-    assert comparison["details"]["failed_candidates_1"] == 1
-    assert comparison["details"]["failed_ms"] >= 0
     assert comparison["failures"] == {"invalid_response": 1}
-    assert comparison["counts"] == {"requests": 1, f"invalid_response_{reason}": 1}
+    assert comparison["counts"] == {"requests": 1}
     assert event["counts"]["deferred"] == 1
     for private_data in (
         "ACME-314",
@@ -333,7 +318,7 @@ def test_cycle_logs_rss_output_without_logging_feed_urls(tmp_path, monkeypatch, 
     assert "example.org" not in output.err
 
 
-def test_cycle_tracks_retries_and_both_queue_ages(cycle, monkeypatch):
+def test_cycle_reports_both_queue_ages(cycle, monkeypatch):
     path, run = cycle
     monkeypatch.setattr(app, "export_due_digest", lambda config: app.DispatchResult())
 
@@ -350,29 +335,19 @@ def test_cycle_tracks_retries_and_both_queue_ages(cycle, monkeypatch):
         )
 
     event, _ = run(Endpoint())
-    grouping = event["stages"]["grouping"]["details"]
-    assert grouping["pending_before"] == 2
-    assert grouping["oldest_before_s"] == 7200
+    grouping = event["stages"]["grouping"]["counts"]
     assert grouping["pending_after"] == 1
     assert grouping["oldest_after_s"] == 3600
-    assert grouping["fresh_attempts"] == 2
     assert grouping["completed"] == 1
-    assert grouping["retrieved_0"] == grouping["retrieved_1"] == 1
-    assert grouping["authorized_1"] == grouping["evidence_identifier"] == 1
-    assert grouping["comparison_bypassed"] == 1
     event, _ = run(Endpoint())
-    grouping = event["stages"]["grouping"]["details"]
-    assert grouping["retry_attempts"] == 1
-    assert grouping["completed"] == 0
-    selection = event["stages"]["profile_selection"]["details"]
-    assert selection["pending_before"] == selection["pending_after"] == 1
+    assert event["stages"]["grouping"]["counts"]["completed"] == 0
+    selection = event["stages"]["profile_selection"]["counts"]
+    assert selection["pending_after"] == 1
     assert selection["oldest_after_s"] == 7200
-    assert selection["retry_attempts"] == 1
-    assert selection["reason_retry"] == 1
-    assert event["stages"]["model_selection"]["details"]["failed_retry"] == 1
+    assert event["stages"]["model_selection"]["failures"] == {"timeout": 1}
 
 
-def test_permission_filtered_shortlist_is_visible_without_model_call(tmp_path):
+def test_permission_filtered_shortlist_skips_model_call(tmp_path):
     from gleanerd.config import Config
     from gleanerd.metrics import observe_cycle
     from gleanerd.processing.pipeline import process_batch
@@ -393,9 +368,6 @@ def test_permission_filtered_shortlist_is_visible_without_model_call(tmp_path):
         with observe_cycle(emit=False) as stages:
             process_batch(db, config, client, now=_NOW, limit=2)
     assert "model_comparison" not in stages
-    metrics = stages["grouping"].details
-    assert metrics["retrieved_1"] == 1
-    assert metrics["authorized_0"] == metrics["comparison_bypassed"] == 2
 
 
 def test_edit_during_comparison_leaves_new_revision_in_queue(cycle, monkeypatch):
@@ -426,9 +398,9 @@ def test_edit_during_comparison_leaves_new_revision_in_queue(cycle, monkeypatch)
                 db, Publication("news", i, f"Telescope XR-457 update {i}", _NOW)
             )
     event, _ = run(EditEndpoint())
-    details = event["stages"]["grouping"]["details"]
-    assert details["completed"] == 1
-    assert details["pending_after"] == 1
+    counts = event["stages"]["grouping"]["counts"]
+    assert counts["completed"] == 1
+    assert counts["pending_after"] == 1
     with closing(open_database(path)) as db:
         (new,) = pending_publications(db, limit=1)
         assert new.revision == 2
@@ -465,10 +437,9 @@ def test_bad_reference_recovers_once_on_later_cycle(cycle, monkeypatch):
         ):
             save_publication(db, Publication("news", str(i), text, _NOW))
     first, _ = run(endpoint)
-    assert first["stages"]["model_comparison"]["details"]["invalid_support"] == 1
+    assert first["stages"]["model_comparison"]["failures"] == {"invalid_response": 1}
     assert endpoint.calls == 1
-    second, _ = run(endpoint)
-    assert second["stages"]["grouping"]["details"]["retry_attempts"] == 1
+    run(endpoint)
     run(endpoint)
     assert endpoint.calls == 2
     with closing(open_database(path)) as db:

@@ -423,8 +423,8 @@ def _replay(
                 }
             )
         queues = {}
-        for name, key in (("grouping", None), ("selection", profile)):
-            pending, age, retries, _ = queue_snapshot(db, now, profile_key=key)
+        for name, selection in (("grouping", False), ("selection", True)):
+            pending, age, retries = queue_snapshot(db, now, selection=selection)
             queues[name] = {"pending": pending, "oldest_s": age, "retries": retries}
         all_rows = _observations(db)
         observed = {case.id: all_rows[case.id] for case in cases}
@@ -453,13 +453,6 @@ def _replay(
             else 0
             for name in ("criteria", "comparison", "selection", "excerpt")
         },
-        "comparison_validation_errors": {
-            name.removeprefix("invalid_response_"): count
-            for name, count in comparison.counts.items()
-            if name.startswith("invalid_response_")
-        }
-        if (comparison := stages.get("model_comparison"))
-        else {},
         "early_criteria": observation.report()
         if (observation := stages.get("early_criteria"))
         else {},
@@ -467,12 +460,6 @@ def _replay(
         if (evaluation := stages.get("model_criteria"))
         else {},
         "selection_backlog_candidates": selection_backlog,
-        "evidenced_repeat": dict(stages["evidenced_repeat"].counts)
-        if "evidenced_repeat" in stages
-        else {},
-        "stage_details": {
-            name: dict(stage.details) for name, stage in stages.items() if stage.details
-        },
         "joined_distractors": [
             case.id
             for case in cases
@@ -532,11 +519,6 @@ def main() -> None:
         default=0,
         help="Simulate up to two later cycles for pending comparisons.",
     )
-    parser.add_argument(
-        "--skip-disjoint-comparisons",
-        action="store_true",
-        help="Test the numbered-subject comparison bypass.",
-    )
     samples = parser.add_mutually_exclusive_group()
     samples.add_argument(
         "--sample",
@@ -573,16 +555,9 @@ def main() -> None:
     args = parser.parse_args()
     if args.criteria_mode != "off" and args.mode != "pipeline":
         parser.error("Criteria evaluation requires --mode pipeline.")
-    if (
-        args.retry_rounds or args.skip_disjoint_comparisons
-    ) and args.mode != "pipeline":
+    if args.retry_rounds and args.mode != "pipeline":
         parser.error("Comparison experiments require --mode pipeline.")
     settings = load_config(args.config)
-    if args.skip_disjoint_comparisons:
-        settings = replace(
-            settings,
-            comparison=replace(settings.comparison, skip_disjoint_comparisons=True),
-        )
     fixture = _load_fixture("baseline" if args.dense else args.sample or "all")
     history = []
     if args.dense:
@@ -643,13 +618,10 @@ def main() -> None:
         "lookback_hours": config.comparison.lookback_hours,
         "candidate_limit": config.comparison.candidate_limit,
         "adaptive_candidates": config.comparison.adaptive_candidates,
-        "skip_disjoint_comparisons": config.comparison.skip_disjoint_comparisons,
         "retry_rounds": args.retry_rounds,
         "timeout_seconds": model.settings.timeout,
         "criteria_mode": config.criteria_mode,
-        "direct_excerpts": config.direct_excerpts,
-        "direct_excerpt_max_chars": config.direct_excerpt_max_chars,
-        "indexed_excerpts": config.indexed_excerpts,
+        "announcement_mode": config.announcement_mode,
         "input_order": [case.id for case in cases],
         "stream_expectations": expected_stream,
     }

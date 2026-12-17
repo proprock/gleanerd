@@ -3,7 +3,6 @@ from datetime import datetime
 from sqlite3 import Connection
 
 from gleanerd.config import STORY_EXCERPT_LIMIT, Config, source_processing
-from gleanerd.metrics import detail
 from gleanerd.model import (
     MAX_CANDIDATES,
     SOURCE_TEXT_LIMIT,
@@ -71,10 +70,8 @@ def compare_publication(
         ]
         shown[key] = [entry for entry in history if client.allows(entry.permission)]
         # Only a first revision can safely supply the longer current text.
-        # Budget allocation may omit part of a prefix, so keep its separate slot.
         if (
             (excerpt := current.get(key)) is not None
-            and not client.settings.bounded_comparison
             and candidate.supporting_publication.revision == 1
             and excerpt.id == source.id
             and len(excerpt.text) == STORY_EXCERPT_LIMIT
@@ -83,7 +80,6 @@ def compare_publication(
         ):
             current[key] = source
             shown[key] = [entry for entry in shown[key] if entry != excerpt]
-            detail("model_comparison", shared_prefix_chars=len(excerpt.text))
         if len(sources) >= MAX_CANDIDATES:
             break
     return client.compare(

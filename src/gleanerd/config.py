@@ -8,7 +8,6 @@ from typing import Literal
 from urllib.parse import urlsplit
 
 type Destination = int | str
-type TelegramTransport = Literal["bot", "mtproto"]
 type ProcessingPermission = Literal["local", "external", "disabled"]
 type AnnouncementMode = Literal["lead", "summary", "excerpt"]
 STORY_EXCERPT_LIMIT = 1200
@@ -36,8 +35,6 @@ class ComparisonSettings:
     lookback_hours: int = 168
     candidate_limit: int = 5
     adaptive_candidates: bool = False
-    bounded_comparison: bool = False
-    skip_disjoint_comparisons: bool = False
 
     def __post_init__(self) -> None:
         if type(self.lookback_hours) is not int or not 1 <= self.lookback_hours <= 8760:
@@ -76,6 +73,31 @@ def _export_schedule(export: dict[str, object]) -> ExportSchedule | None:
 
 
 @dataclass(frozen=True)
+class TelegramHistory:
+    """How the listener reads a channel's history.
+
+    ``page_size`` posts are requested at a time. A channel without a saved
+    position imports its ``initial`` most recent posts; zero only saves the
+    position, so the channel starts with posts published after it.
+    """
+
+    page_size: int = 50
+    initial: int = 0
+
+
+def telegram_history_page_size(value: object, label: str) -> int:
+    if type(value) is not int or not 1 <= value <= 100:
+        raise ConfigError(f"{label} must be an integer from 1 to 100.")
+    return value
+
+
+def telegram_initial_history(value: object, label: str) -> int:
+    if type(value) is not int or value < 0:
+        raise ConfigError(f"{label} must be an integer of zero or more.")
+    return value
+
+
+@dataclass(frozen=True)
 class TelegramFolder:
     title: str
     processing: ProcessingPermission
@@ -94,32 +116,37 @@ class Config:
     comparison: ComparisonSettings = field(default_factory=ComparisonSettings)
     export_schedule: ExportSchedule | None = None
     telegram_folders: dict[str, TelegramFolder] = field(default_factory=dict)
+    telegram_history: TelegramHistory = field(default_factory=TelegramHistory)
     keep_uncertain_sources: frozenset[str] = frozenset()
     criteria: dict[str, str] = field(default_factory=dict)
     criteria_mode: Literal["off", "observe", "apply"] = "off"
-    erid_criterion: str | None = None
     criterion_overrides: dict[str, dict[str, CriterionBinding]] = field(
         default_factory=dict
     )
     source_criteria: dict[str, dict[str, CriterionAction]] = field(default_factory=dict)
-    direct_excerpts: bool = False
-    direct_excerpt_max_chars: int | None = None
-    indexed_excerpts: bool = False
-    group_articles: bool = False
     telegram_mode: Literal["scheduled", "stream"] = "scheduled"
-    telegram_transport: TelegramTransport = "bot"
     single_media: bool = False
     include_code: bool = False
     telegram_debug: bool = False
-    announcement_mode: AnnouncementMode | None = None
+    announcement_mode: AnnouncementMode = "lead"
     announcement_max_chars: int = DEFAULT_ANNOUNCEMENT_MAX_CHARS
 
-    @property
-    def uses_legacy_announcements(self) -> bool:
-        return self.announcement_mode is None and (
-            self.direct_excerpts
-            or self.direct_excerpt_max_chars is not None
-            or self.indexed_excerpts
+
+_REMOVED_PROCESSING = (
+    "bounded_comparison",
+    "skip_disjoint_comparisons",
+    "direct_excerpts",
+    "direct_excerpt_max_chars",
+    "indexed_excerpts",
+    "erid_criterion",
+)
+_REMOVED_TELEGRAM = ("group_articles", "transport")
+
+
+def _reject_removed(table: dict[str, object], name: str, keys: tuple[str, ...]) -> None:
+    if removed := [key for key in keys if key in table]:
+        raise ConfigError(
+            f"Remove unsupported {name} setting(s): {', '.join(removed)}."
         )
 
 
@@ -135,23 +162,16 @@ def load_config(path: Path) -> Config:
     topics = _table(data, "topics")
     export = _table(data, "export")
     telegram = _table(export, "telegram")
-    group_articles = telegram.get("group_articles", False)
-    if not isinstance(group_articles, bool):
-        raise ConfigError("export.telegram.group_articles must be a boolean.")
+    _reject_removed(telegram, "export.telegram", _REMOVED_TELEGRAM)
     delivery_mode = telegram.get("mode", "scheduled")
     if delivery_mode != "scheduled" and delivery_mode != "stream":
         raise ConfigError("export.telegram.mode must be scheduled or stream.")
-    transport = telegram.get("transport", "bot")
-    if transport != "bot" and transport != "mtproto":
-        raise ConfigError("export.telegram.transport must be bot or mtproto.")
     single_media = telegram.get("single_media", False)
     if not isinstance(single_media, bool):
         raise ConfigError("export.telegram.single_media must be a boolean.")
     include_code = telegram.get("include_code", False)
     if not isinstance(include_code, bool):
         raise ConfigError("export.telegram.include_code must be a boolean.")
-    if include_code and transport != "mtproto":
-        raise ConfigError("export.telegram.include_code requires MTProto transport.")
     telegram_debug = telegram.get("debug", False)
     if not isinstance(telegram_debug, bool):
         raise ConfigError("export.telegram.debug must be a boolean.")
@@ -183,6 +203,7 @@ def load_config(path: Path) -> Config:
         raise ConfigError("Telegram destinations must refer to configured topic keys.")
 
     processing = _table(data, "processing")
+    _reject_removed(processing, "processing", _REMOVED_PROCESSING)
     criteria_mode = processing.get("criteria_mode", "off")
     match criteria_mode:
         case "observe":
@@ -195,32 +216,18 @@ def load_config(path: Path) -> Config:
             raise ConfigError(
                 "Processing criteria_mode must be off, observe, or apply."
             )
-    direct = processing.get("direct_excerpts", False)
-    if not isinstance(direct, bool):
-        raise ConfigError("processing.direct_excerpts must be a boolean.")
-    direct_limit = processing.get("direct_excerpt_max_chars")
-    if direct_limit is not None and (
-        type(direct_limit) is not int or not 0 <= direct_limit <= STORY_EXCERPT_LIMIT
-    ):
-        raise ConfigError(
-            f"processing.direct_excerpt_max_chars must be an integer from 0 to {STORY_EXCERPT_LIMIT}."
-        )
-    indexed = processing.get("indexed_excerpts", False)
-    if not isinstance(indexed, bool):
-        raise ConfigError("processing.indexed_excerpts must be a boolean.")
-    announcement_mode: AnnouncementMode | None = None
-    if "announcement_mode" in processing or "announcement_max_chars" in processing:
-        match processing.get("announcement_mode", "lead"):
-            case "lead":
-                announcement_mode = "lead"
-            case "summary":
-                announcement_mode = "summary"
-            case "excerpt":
-                announcement_mode = "excerpt"
-            case _:
-                raise ConfigError(
-                    "processing.announcement_mode must be lead, summary, or excerpt."
-                )
+    announcement_mode: AnnouncementMode
+    match processing.get("announcement_mode", "lead"):
+        case "lead":
+            announcement_mode = "lead"
+        case "summary":
+            announcement_mode = "summary"
+        case "excerpt":
+            announcement_mode = "excerpt"
+        case _:
+            raise ConfigError(
+                "processing.announcement_mode must be lead, summary, or excerpt."
+            )
     announcement_max_chars = processing.get(
         "announcement_max_chars", DEFAULT_ANNOUNCEMENT_MAX_CHARS
     )
@@ -235,21 +242,12 @@ def load_config(path: Path) -> Config:
     lookback = processing.get("lookback_hours", defaults.lookback_hours)
     limit = processing.get("candidate_limit", defaults.candidate_limit)
     adaptive = processing.get("adaptive_candidates", defaults.adaptive_candidates)
-    bounded = processing.get("bounded_comparison", defaults.bounded_comparison)
-    skip_disjoint = processing.get("skip_disjoint_comparisons", False)
-    if not isinstance(skip_disjoint, bool):
-        raise ConfigError("processing.skip_disjoint_comparisons must be a boolean.")
-    if not isinstance(bounded, bool):
-        raise ConfigError("processing.bounded_comparison must be a boolean.")
     if not isinstance(adaptive, bool):
         raise ConfigError("processing.adaptive_candidates must be a boolean.")
     if type(lookback) is not int or type(limit) is not int:
         raise ConfigError("Processing lookback and candidate limit must be integers.")
 
     criteria = _criteria(data)
-    erid = processing.get("erid_criterion")
-    if erid is not None and (not isinstance(erid, str) or erid not in criteria):
-        raise ConfigError("processing.erid_criterion must name a configured criterion.")
     sources = _table(data, "sources")
     overrides = {
         source: bindings
@@ -271,23 +269,16 @@ def load_config(path: Path) -> Config:
         model=_table(data, "model"),
         destinations=destinations,
         export_channels=frozenset(export_channels),
-        comparison=ComparisonSettings(
-            lookback, limit, adaptive, bounded, skip_disjoint
-        ),
+        comparison=ComparisonSettings(lookback, limit, adaptive),
         export_schedule=schedule,
-        group_articles=group_articles,
         telegram_mode="stream" if delivery_mode == "stream" else "scheduled",
-        telegram_transport="mtproto" if transport == "mtproto" else "bot",
         single_media=single_media,
         include_code=include_code,
         telegram_debug=telegram_debug,
         telegram_folders=_telegram_folders(data, criteria),
+        telegram_history=_telegram_history(data),
         criteria=criteria,
         criteria_mode=mode,
-        erid_criterion=erid,
-        direct_excerpts=direct,
-        direct_excerpt_max_chars=direct_limit,
-        indexed_excerpts=indexed,
         announcement_mode=announcement_mode,
         announcement_max_chars=announcement_max_chars,
         criterion_overrides=overrides,
@@ -353,6 +344,20 @@ def resolve_source_criteria(
         if active:
             resolved[source] = active
     return resolved
+
+
+def _telegram_history(data: dict[str, object]) -> TelegramHistory:
+    telegram = _table(data, "telegram")
+    return TelegramHistory(
+        page_size=telegram_history_page_size(
+            telegram.get("history_page_size", TelegramHistory.page_size),
+            "telegram.history_page_size",
+        ),
+        initial=telegram_initial_history(
+            telegram.get("initial_history", TelegramHistory.initial),
+            "telegram.initial_history",
+        ),
+    )
 
 
 def _telegram_folders(

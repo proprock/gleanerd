@@ -1,9 +1,10 @@
 import asyncio
 from contextlib import closing
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
+from telethon.errors import FloodWaitError
 from telethon.tl.types import (
     Channel,
     ChatPhotoEmpty,
@@ -25,6 +26,8 @@ from gleanerd.storage import (
 )
 
 _PUBLISHED = datetime(2026, 12, 1, tzinfo=UTC)
+
+
 _RECEIVED = datetime(2026, 12, 10, tzinfo=UTC)
 
 
@@ -191,10 +194,10 @@ def test_cli_listener_registers_new_messages_and_edits(tmp_path, monkeypatch):
         def add_event_handler(self, handler, builder):
             handlers.append((handler, builder))
 
-        async def get_messages(self, channel, *, limit, min_id, reverse):
-            assert min_id == 0 and not reverse
+        async def get_messages(self, channel, *, limit, min_id, reverse, offset_id=0):
+            assert min_id == 0 and not reverse and offset_id == 0
             assert channel.id == 1234
-            assert limit == 50
+            assert limit == 1
             return []
 
         async def run_until_disconnected(self):
@@ -227,3 +230,221 @@ def test_cli_listener_registers_new_messages_and_edits(tmp_path, monkeypatch):
             db.execute("SELECT title FROM sources WHERE id='input'").fetchone()[0]
             == "Synthetic fixture"
         )
+
+
+_DATE = datetime(2026, 12, 1, tzinfo=UTC)
+
+
+_CHANNEL = Channel(1234, "Fixture", ChatPhotoEmpty(), _DATE, broadcast=True)
+
+
+def _post(number, text=None, *, edited_at=None):
+    return Message(
+        number, PeerChannel(1234), _DATE, text or f"Post {number}", edit_date=edited_at
+    )
+
+
+def test_recovery_reopens_between_pages_and_ignores_live_id_as_cursor(tmp_path):
+    from gleanerd.sources.telegram import publication_from_message, reconcile_history
+    from gleanerd.storage import read_history_cursor
+
+    path = tmp_path / "test.sqlite3"
+    with closing(open_database(path)) as db:
+        save_source(db, Source("news", "telegram", "1234", cursor="10"))
+        save_source(db, Source("other", "telegram", "9876", cursor="7"))
+
+        class InterruptedClient:
+            async def get_messages(
+                self, channel, *, limit, min_id, reverse, offset_id=0
+            ):
+                assert channel is _CHANNEL
+                assert limit == 2 and reverse
+                if min_id == 10:
+                    return [_post(11), _post(12)]
+                assert min_id == 12
+                live = publication_from_message("news", _CHANNEL, _post(15), _DATE)
+                assert live is not None
+                save_publication(db, live)
+                raise InterruptedError("Stopped between pages")
+
+        with pytest.raises(InterruptedError):
+            asyncio.run(
+                reconcile_history(
+                    InterruptedClient(), db, "news", _CHANNEL, page_size=2
+                )
+            )
+        assert read_history_cursor(db, "news") == 12
+
+    with closing(open_database(path)) as db:
+        save_source(db, Source("news", "telegram", "1234"))
+
+        class RecoveredClient:
+            async def get_messages(
+                self, channel, *, limit, min_id, reverse, offset_id=0
+            ):
+                assert limit == 2 and reverse
+                return [
+                    _post(number) for number in range(min_id + 1, min(min_id + 3, 16))
+                ]
+
+        assert (
+            asyncio.run(
+                reconcile_history(RecoveredClient(), db, "news", _CHANNEL, page_size=2)
+            )
+            == 2
+        )
+        assert read_history_cursor(db, "news") == 15
+        assert read_history_cursor(db, "other") == 7
+        rows = pending_publications(db, limit=10)
+        assert sorted(int(row.publication.native_id) for row in rows) == [
+            11,
+            12,
+            13,
+            14,
+            15,
+        ]
+
+
+class _NewestFirstClient:
+    """Serves posts 1..newest newest first, as Telegram pages without a cursor."""
+
+    def __init__(self, newest):
+        self.newest = newest
+        self.requests = []
+
+    async def get_messages(self, channel, *, limit, min_id, reverse, offset_id=0):
+        assert channel is _CHANNEL and min_id == 0 and not reverse
+        self.requests.append((limit, offset_id))
+        top = (offset_id or self.newest + 1) - 1
+        return [_post(number) for number in range(top, max(top - limit, 0), -1)]
+
+
+def _first_import(tmp_path, client, **settings):
+    from gleanerd.sources.telegram import reconcile_history
+    from gleanerd.storage import read_history_cursor
+
+    with closing(open_database(tmp_path / "test.sqlite3")) as db:
+        save_source(db, Source("news", "telegram", "1234"))
+        received = asyncio.run(
+            reconcile_history(client, db, "news", _CHANNEL, **settings)
+        )
+        stored = sorted(
+            int(row.publication.native_id) for row in pending_publications(db, limit=50)
+        )
+        return received, read_history_cursor(db, "news"), stored
+
+
+def test_first_history_import_of_zero_only_saves_the_position(tmp_path):
+    client = _NewestFirstClient(20)
+
+    assert _first_import(tmp_path, client, page_size=5, initial=0) == (0, 20, [])
+    assert client.requests == [(1, 0)]
+
+
+def test_first_history_import_within_one_page_reads_latest_posts(tmp_path):
+    client = _NewestFirstClient(20)
+
+    assert _first_import(tmp_path, client, page_size=5, initial=3) == (
+        3,
+        20,
+        [18, 19, 20],
+    )
+    assert client.requests == [(3, 0)]
+
+
+def test_first_history_import_pages_back_until_the_initial_count(tmp_path):
+    client = _NewestFirstClient(20)
+
+    assert _first_import(tmp_path, client, page_size=5, initial=12) == (
+        12,
+        20,
+        list(range(9, 21)),
+    )
+    assert client.requests == [(5, 0), (5, 16), (2, 11)]
+
+
+def test_first_history_import_stops_at_the_start_of_the_channel(tmp_path):
+    client = _NewestFirstClient(7)
+
+    assert _first_import(tmp_path, client, page_size=5, initial=12) == (
+        7,
+        7,
+        list(range(1, 8)),
+    )
+    assert client.requests == [(5, 0), (5, 3)]
+
+
+def test_recovery_waits_before_retrying_same_page(tmp_path, monkeypatch):
+    from gleanerd.sources.telegram import reconcile_history
+
+    attempts = []
+
+    async def record_wait(seconds):
+        attempts.append(("wait", seconds))
+
+    class FixtureClient:
+        async def get_messages(self, channel, *, limit, min_id, reverse, offset_id=0):
+            attempts.append(("page", min_id))
+            if len(attempts) == 1:
+                raise FloodWaitError(request=None, capture=17)
+            return [_post(11)]
+
+    monkeypatch.setattr("gleanerd.sources.telegram.sleep", record_wait)
+    with closing(open_database(tmp_path / "test.sqlite3")) as db:
+        save_source(db, Source("news", "telegram", "1234", cursor="10"))
+        assert (
+            asyncio.run(
+                reconcile_history(FixtureClient(), db, "news", _CHANNEL, page_size=2)
+            )
+            == 1
+        )
+        assert attempts == [("page", 10), ("wait", 17), ("page", 10)]
+
+
+def test_history_does_not_replace_a_newer_live_edit(tmp_path):
+    from gleanerd.sources.telegram import publication_from_message, reconcile_history
+
+    class FixtureClient:
+        async def get_messages(self, channel, *, limit, min_id, reverse, offset_id=0):
+            assert min_id == 0 and not reverse
+            return [_post(11, "Earlier caption")]
+
+    with closing(open_database(tmp_path / "test.sqlite3")) as db:
+        save_source(db, Source("news", "telegram", "1234"))
+        edit = _post(11, "Live edit", edited_at=_DATE + timedelta(minutes=5))
+        publication = publication_from_message("news", _CHANNEL, edit, _DATE)
+        assert publication is not None
+        save_publication(db, publication)
+
+        assert (
+            asyncio.run(
+                reconcile_history(FixtureClient(), db, "news", _CHANNEL, initial=1)
+            )
+            == 0
+        )
+        (stored,) = pending_publications(db, limit=5)
+        assert stored.publication.text == "Live edit"
+
+
+def test_failed_history_page_leaves_saved_cursor_and_rows_unchanged(tmp_path):
+    import sqlite3
+
+    from gleanerd.sources.telegram import reconcile_history
+    from gleanerd.storage import read_history_cursor
+
+    class FixtureClient:
+        async def get_messages(self, channel, *, limit, min_id, reverse, offset_id=0):
+            return [_post(11), _post(12)]
+
+    with closing(open_database(tmp_path / "test.sqlite3")) as db:
+        save_source(db, Source("news", "telegram", "1234", cursor="10"))
+        db.execute("""
+            CREATE TEMP TRIGGER fail_second_post BEFORE INSERT ON publications
+            WHEN NEW.native_id = '12'
+            BEGIN SELECT RAISE(ABORT, 'fixture interrupted page'); END
+        """)
+        with pytest.raises(sqlite3.IntegrityError, match="fixture interrupted page"):
+            asyncio.run(reconcile_history(FixtureClient(), db, "news", _CHANNEL))
+
+        assert read_history_cursor(db, "news") == 10
+        assert pending_publications(db, limit=10) == []

@@ -104,6 +104,7 @@ def test_unavailable_telegram_channel_retries_without_blocking_healthy_channel(
 
     from telethon.tl.types import Channel, ChatPhotoEmpty
 
+    from gleanerd.config import TelegramHistory
     from gleanerd.sources.telegram import watch_channel
     from gleanerd.storage import source_health
 
@@ -127,7 +128,9 @@ def test_unavailable_telegram_channel_retries_without_blocking_healthy_channel(
             def add_event_handler(self, handler, builder):
                 pass
 
-            async def get_messages(self, channel, *, limit, min_id, reverse):
+            async def get_messages(
+                self, channel, *, limit, min_id, reverse, offset_id=0
+            ):
                 if channel.id == 5678:
                     healthy.set()
                 return []
@@ -144,12 +147,26 @@ def test_unavailable_telegram_channel_retries_without_blocking_healthy_channel(
         async with asyncio.TaskGroup() as group:
             group.create_task(
                 watch_channel(
-                    client, db, "flaky", "@flaky_channel", set(), claimed, delay
+                    client,
+                    db,
+                    "flaky",
+                    "@flaky_channel",
+                    set(),
+                    claimed,
+                    delay,
+                    TelegramHistory(),
                 )
             )
             group.create_task(
                 watch_channel(
-                    client, db, "healthy", "@healthy_channel", set(), claimed, delay
+                    client,
+                    db,
+                    "healthy",
+                    "@healthy_channel",
+                    set(),
+                    claimed,
+                    delay,
+                    TelegramHistory(),
                 )
             )
             await first_failure.wait()

@@ -9,10 +9,10 @@ from typing import Protocol, runtime_checkable
 
 from gleanerd.config import ConfigError, Destination
 from gleanerd.export.telegram import (
-    BotAuthenticationError,
     RejectDelivery,
     RetryDelivery,
     StoryVersion,
+    TelegramAuthenticationError,
     UncertainDelivery,
 )
 from gleanerd.storage import write_transaction
@@ -103,7 +103,7 @@ def sync_reactions(
             readings = reader.read_reactions(destination, ids)
         except (
             ConfigError,
-            BotAuthenticationError,
+            TelegramAuthenticationError,
             RejectDelivery,
             RetryDelivery,
             UncertainDelivery,

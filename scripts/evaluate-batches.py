@@ -204,7 +204,7 @@ def _measure(client, items, width, combined, *, rules=RULES, byte_limit=6000):
         "fallback": fallback,
         "fallback_s": round(fallback_s, 2),
         "calls": sum(s.counts["requests"] for s in stages.values()),
-        "tokens": sum(s.details["prompt_tokens"] for s in stages.values()),
+        "tokens": sum(s.counts["prompt_tokens"] for s in stages.values()),
     }
 
 
@@ -346,7 +346,6 @@ def _cycle_probe(client, live):
         topics={"tech": {"terms": list(load_profile(live).topics[0].terms)}},
         interests=live.interests,
         destinations={"tech": -1001234567890},
-        direct_excerpts=True,
     )
     keys = active_criteria_keys(cfg, client)
     now = datetime(2026, 12, 12, 12, tzinfo=UTC)
@@ -435,7 +434,6 @@ def promotion_report(client, live, cases):
         topics={topic.key: live.topics[topic.key]},
         interests=live.interests,
         destinations={topic.key: -1001234567890},
-        direct_excerpts=True,
     )
     now = datetime(2026, 12, 12, 12, tzinfo=UTC)
     expected = {}

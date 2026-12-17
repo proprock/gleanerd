@@ -1,6 +1,6 @@
 import re
 from collections import Counter
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from sqlite3 import Connection
 
@@ -104,7 +104,6 @@ class StoryCandidate:
     story: Story
     supporting_publication: PendingPublication
     evidence: MatchEvidence
-    unique_notice: bool = False
 
 
 @dataclass(frozen=True)
@@ -266,17 +265,6 @@ def find_candidates(
                 best[story_id] = best_with_details[story_id]
             else:
                 del best[story_id]
-    # Resolve ambiguity across the full window before limiting the shortlist.
-    if len(incoming_notices) == 1:
-        owners = [
-            key for key, notices in story_notices.items() if notices & incoming_notices
-        ]
-        if (
-            len(owners) == 1
-            and (owner := best.get(owners[0]))
-            and incoming_notices.intersection(owner.evidence.identifiers)
-        ):
-            best[owners[0]] = replace(owner, unique_notice=True)
     if settings.adaptive_candidates:
         return _rank_by_evidence(list(best.values()), publication)[
             : settings.candidate_limit
