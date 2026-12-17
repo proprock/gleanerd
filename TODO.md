@@ -196,6 +196,14 @@ Proposed decision order for each bounded batch:
   rules decide is joined or kept apart. Open: four hesitations the owner
   marked as repeats, and a roundup post joined with one of its items.
 
+  Status (2026-12-17, branch `fix/l73-grouping`): the same-event audit asks
+  one report order when the first report is not shorter than the incoming
+  one, else both (see [L73 audit](docs/PILOT_QUALITY.md#l73-same-event-audit-in-one-report-order)).
+  It joins the Altman and SQLite retellings and keeps the Astra release whole;
+  not merged. Still open: the Python course reposts of 6 and 8 hours, the
+  Kaspersky/Gostev commentary, and the Habr hourly digest joined with one of
+  its items (a prompt sentence did not help).
+
 - [ ] **L83 Terra | Keep a new-fact retelling as a version of its story**
 
   The same-event audit now makes the Nano Banana parallax post (920) its own

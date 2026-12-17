@@ -66,6 +66,11 @@ counters at the end of each regular cycle (see
 [PILOT.md](PILOT.md#inspect-processing-milestones)). They carry no experiment
 diagnostics; scripts measure their own outcomes from replay results.
 
+A replay compares only sources the config enables. After folders change, a
+source of the archived data may be disabled and its posts are never sent to
+the model, which makes a replay look cleaner than it is. Run replays with a
+config copy in which every archived source is enabled (`processing = "local"`).
+
 ## Private regression tests
 
 ```sh

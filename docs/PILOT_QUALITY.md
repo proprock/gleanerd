@@ -1754,3 +1754,24 @@ required. The replay includes additional captured publications and
 `--max-unrelated` also fails if a follow-up pair fails or is unassessed. A
 `--cases` filter limits the original cases, not the independent follow-up
 pairs. No full copied-database replay has yet verified the subsequent review.
+
+### L73 same-event audit in one report order
+
+All runs use temperature 0 (L123) and the same model cache. The audit asked
+both report orders; of 17 owner-labeled hesitations, the first order alone
+would have admitted two retellings the owner wanted joined and none of the
+13 rejected ones. On the full pilot copy (1,594 publications):
+
+| Audit | Multi-source stories | Result |
+|---|---|---|
+| Both orders (before) | 51 | the reference |
+| First order only | 55 | four good joins, but the six-source GPT-6.3 Astra release split into three stories: a 275-character opinion became the first report and the full announcements failed the audit against it |
+| First order when the first report is not shorter, else both | 53 | the release stays whole; three of the four good joins and one new unlabeled join (Claude Duet, 15 and 1552) |
+
+On the L68 replay all three variants matched the baseline (four of five
+positive links, no unrelated link, both release controls, follow-up 3 of 4),
+except that the first-order variant joined one more correct pair. A prompt
+sentence saying a digest differs from one of its items did not change the
+model's answer for the Habr digest and its item. A replay run against a
+config that lacks archived sources silently skips their comparisons; give
+the replay a config in which every archived source is enabled.
