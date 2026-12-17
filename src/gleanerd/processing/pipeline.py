@@ -207,7 +207,20 @@ def _process_publication(
         existing_story = None
         contribution = "uncertain" if candidates else "original"
 
-    story = _assign(db, config, client, item, existing_story, contribution)
+    saved_as = None
+    if (
+        contribution == "repeat"
+        and prior_story is not None
+        and existing_story is not None
+        and existing_story.id == prior_story.id
+        and (first := first_story_update(db, prior_story.id)) is not None
+        and first.publication_id == item.id
+    ):
+        # An unchanged edit of a story's first post stays its first report (L119).
+        saved_as = first.contribution
+    story = _assign(
+        db, config, client, item, existing_story, contribution, saved_as=saved_as
+    )
     if story is None:
         return None
     record_grouping(
@@ -440,8 +453,13 @@ def _assign(
     item: PendingPublication,
     existing_story: Story | None,
     contribution: str,
+    *,
+    saved_as: str | None = None,
 ) -> Story | None:
-    """Save the publication as a repeat or a new story version with its announcement."""
+    """Save the publication as a repeat or a new story version with its announcement.
+
+    ``saved_as`` stores another contribution for a repeat that adds no version.
+    """
     excerpt = item.publication.text.strip()[:STORY_EXCERPT_LIMIT]
     if existing_story is None:
         story = Story(uuid4().hex, excerpt, "", 0.0, 1)
@@ -471,7 +489,7 @@ def _assign(
         db,
         item,
         story,
-        contribution=contribution,
+        contribution=saved_as or contribution,
         record_update=contribution != "repeat",
         announcement=announcement,
         expected_story_update=existing_story.update_number if existing_story else None,

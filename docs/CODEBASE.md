@@ -78,7 +78,9 @@ and owns its own polling and recovery rules.
    publication to a story with several versions, a second check compares
    the publication with the story's first version. A repeat attaches its
    source. An update or correction adds a story version. Anything else starts
-   a new story. Invalid replies and timeouts are counted per revision; after
+   a new story. An edit is compared with its current story first; when that
+   story's first report is the same post, the reply may name the post twice,
+   and a repeat leaves it the story's first report. Invalid replies and timeouts are counted per revision; after
    three, the publication starts a separate story (`comparison_fallback`).
    Other model errors leave the publication pending.
 6. **Announcement.** Each new version stores an announcement chosen by

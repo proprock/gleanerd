@@ -789,10 +789,11 @@ def _parse_decision(
         label in _LINKED_LABELS
         and isinstance(story_id, str)
         and story_id in candidates
-        and len(ids) == len(set(ids))
-        and set(ids) == {incoming_id, candidates[story_id].id}
+        and set(ids) == (expected := {incoming_id, candidates[story_id].id})
+        # An edit compared with its own first version names one post twice.
+        and (len(ids) == len(expected) or len(expected) == 1 and len(ids) == 2)
     ):
-        return ModelDecision(label, story_id, tuple(ids))
+        return ModelDecision(label, story_id, tuple(dict.fromkeys(ids)))
     raise ModelResponseError(
         "The model returned an invalid comparison reference.",
         reason="invalid_reference",

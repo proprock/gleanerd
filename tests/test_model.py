@@ -71,6 +71,7 @@ def test_model_validates_and_sends_only_bounded_publication_data(tmp_path):
         '{"decision":"repeat","story_id":"invented","publication_ids":[1,2]}',
         '{"decision":"repeat","story_id":"S1","publication_ids":[1,999]}',
         '{"decision":"repeat","story_id":"S1","publication_ids":[1]}',
+        '{"decision":"repeat","story_id":"S1","publication_ids":[1,1]}',
     ],
 )
 def test_malformed_model_decisions_are_rejected(reply):

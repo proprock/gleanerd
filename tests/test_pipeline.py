@@ -289,6 +289,60 @@ def test_edited_story_restarts_comparison_limit_and_retains_prior_version(tmp_pa
         assert "3 stops" in new.excerpt
 
 
+@pytest.mark.parametrize(
+    ("label", "versions", "contribution"),
+    [("repeat", 1, "original"), ("correction", 2, "correction")],
+)
+def test_edit_of_a_storys_only_post_compares_with_its_first_version(
+    tmp_path, label, versions, contribution
+):
+    from gleanerd.processing.pipeline import process_batch
+    from gleanerd.storage import eligible_story_updates
+
+    class SelfEndpoint:
+        """Names the same post twice: the candidate is its own first version (L119)."""
+
+        def __init__(self):
+            self.comparisons = 0
+
+        def open(self, request, *, timeout):
+            data = json.loads(json.loads(request.data)["messages"][1]["content"])
+            if "first" in data:
+                return _same_event_reply()
+            self.comparisons += 1
+            (candidate,) = data["candidates"]
+            incoming = data["incoming"]["publication_id"]
+            assert candidate["publication_id"] == incoming
+            reply = {
+                "decision": label,
+                "story_id": candidate["story_id"],
+                "publication_ids": [incoming, incoming],
+            }
+            return io.BytesIO(
+                json.dumps(
+                    {"choices": [{"message": {"content": json.dumps(reply)}}]}
+                ).encode()
+            )
+
+    endpoint = SelfEndpoint()
+    client = ModelClient(
+        ModelSettings("http://127.0.0.1:8080/v1", "fixture"), opener=endpoint
+    )
+    config = Config(sources={"news": {"processing": "local"}})
+    with closing(open_database(tmp_path / "self.db")) as db:
+        save_source(db, Source("news", "rss", "https://example.org"))
+        for text in ("Line AX-221 has 3 stops.", "Line AX-221 has 4 stops."):
+            save_publication(db, Publication("news", "same", text, _NOW))
+            assert process_batch(db, config, client, now=_NOW, limit=1).processed == 1
+
+        assert endpoint.comparisons == 1
+        updates = list(eligible_story_updates(db))
+        assert len(updates) == versions
+        assert updates[-1].contribution == contribution
+        (row,) = db.execute("SELECT contribution FROM story_sources")
+        assert row[0] == contribution
+
+
 _NOW_blank_posts = datetime(2026, 12, 10, tzinfo=UTC)
 
 
