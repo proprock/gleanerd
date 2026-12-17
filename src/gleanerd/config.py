@@ -16,6 +16,9 @@ DEFAULT_ANNOUNCEMENT_MAX_CHARS = 256
 type CriterionAction = Literal["highlight", "ignore"]
 type CriterionBinding = CriterionAction | Literal["disable"]
 
+# A lower rank is more restrictive.
+PERMISSION_RANK = {"disabled": 0, "local": 1, "external": 2}
+
 _CONFIG_KEY = re.compile(r"[A-Za-z0-9_-]+")
 _CHANNEL_ID_OFFSET = 1_000_000_000_000
 _MAX_CHANNEL_ID = 997_852_516_352
@@ -37,9 +40,9 @@ class ComparisonSettings:
     adaptive_candidates: bool = False
 
     def __post_init__(self) -> None:
-        if type(self.lookback_hours) is not int or not 1 <= self.lookback_hours <= 8760:
+        if type(self.lookback_hours) is not int or not 0 <= self.lookback_hours <= 8760:
             raise ConfigError(
-                "processing.lookback_hours must be an integer from 1 to 8760."
+                "processing.lookback_hours must be an integer from 0 to 8760."
             )
         if type(self.candidate_limit) is not int or not 1 <= self.candidate_limit <= 20:
             raise ConfigError(
@@ -77,12 +80,15 @@ class TelegramHistory:
     """How the listener reads a channel's history.
 
     ``page_size`` posts are requested at a time. A channel without a saved
-    position imports its ``initial`` most recent posts; zero only saves the
-    position, so the channel starts with posts published after it.
+    position imports the posts of its last ``initial_hours`` hours, at most
+    ``initial`` of them when ``initial`` is positive. With ``initial_hours``
+    zero it imports its ``initial`` most recent posts; with both zero it only
+    saves the position, so the channel starts with posts published after it.
     """
 
     page_size: int = 50
     initial: int = 0
+    initial_hours: int = 24
 
 
 def telegram_history_page_size(value: object, label: str) -> int:
@@ -94,6 +100,12 @@ def telegram_history_page_size(value: object, label: str) -> int:
 def telegram_initial_history(value: object, label: str) -> int:
     if type(value) is not int or value < 0:
         raise ConfigError(f"{label} must be an integer of zero or more.")
+    return value
+
+
+def telegram_initial_history_hours(value: object, label: str) -> int:
+    if type(value) is not int or not 0 <= value <= 8760:
+        raise ConfigError(f"{label} must be an integer from 0 to 8760.")
     return value
 
 
@@ -128,6 +140,8 @@ class Config:
     single_media: bool = False
     include_code: bool = False
     telegram_debug: bool = False
+    export_summary: bool = True
+    link_title_length: int = 120
     announcement_mode: AnnouncementMode = "lead"
     announcement_max_chars: int = DEFAULT_ANNOUNCEMENT_MAX_CHARS
 
@@ -141,6 +155,8 @@ _REMOVED_PROCESSING = (
     "erid_criterion",
 )
 _REMOVED_TELEGRAM = ("group_articles", "transport")
+UNCERTAIN_TOPIC = "uncertain"
+"""Topic of folder posts whose topic the model cannot decide."""
 
 
 def _reject_removed(table: dict[str, object], name: str, keys: tuple[str, ...]) -> None:
@@ -175,10 +191,26 @@ def load_config(path: Path) -> Config:
     telegram_debug = telegram.get("debug", False)
     if not isinstance(telegram_debug, bool):
         raise ConfigError("export.telegram.debug must be a boolean.")
+    export_summary = telegram.get("summary", True)
+    if not isinstance(export_summary, bool):
+        raise ConfigError("export.telegram.summary must be a boolean.")
+    link_title_length = telegram.get("link_title_length", 120)
+    if (
+        not isinstance(link_title_length, int)
+        or isinstance(link_title_length, bool)
+        or link_title_length < 20
+    ):
+        raise ConfigError(
+            "export.telegram.link_title_length must be an integer of at least 20."
+        )
     schedule = _export_schedule(export)
     if delivery_mode == "stream" and schedule is not None:
         raise ConfigError("Remove export.schedule to enable stream delivery.")
-    channels = _table(telegram, "channels")
+    if "channels" in telegram:
+        raise ConfigError(
+            "export.telegram.channels was removed: set each topic's channel "
+            "in topics.<key>.telegram.channel."
+        )
     destinations = {}
     export_channels = set()
 
@@ -191,16 +223,27 @@ def load_config(path: Path) -> Config:
         enabled = settings.get("enabled", True)
         if not isinstance(enabled, bool):
             raise ConfigError(f"Topic '{topic}' requires a boolean enabled setting.")
-        if enabled and topic not in channels:
-            raise ConfigError(f"Topic '{topic}' is missing a Telegram destination.")
-        if topic in channels:
-            destination = _normalize_destination(topic, channels[topic])
-            export_channels.add(destination)
+        title = settings.get("title")
+        if title is not None and (not isinstance(title, str) or not title.strip()):
+            raise ConfigError(f"Topic '{topic}' requires a nonempty title.")
+        if topic == UNCERTAIN_TOPIC and (
+            rules := [key for key in ("terms", "priority") if key in settings]
+        ):
+            raise ConfigError(
+                f"Remove {', '.join(rules)} from topics.{UNCERTAIN_TOPIC}: it only "
+                "receives folder posts whose topic the model cannot decide."
+            )
+        channel = _table(settings, "telegram").get("channel")
+        if channel is None:
             if enabled:
-                destinations[topic] = destination
-
-    if channels.keys() - topics.keys():
-        raise ConfigError("Telegram destinations must refer to configured topic keys.")
+                raise ConfigError(
+                    f"Topic '{topic}' is missing topics.{topic}.telegram.channel."
+                )
+            continue
+        destination = _normalize_destination(topic, channel)
+        export_channels.add(destination)
+        if enabled:
+            destinations[topic] = destination
 
     processing = _table(data, "processing")
     _reject_removed(processing, "processing", _REMOVED_PROCESSING)
@@ -249,6 +292,9 @@ def load_config(path: Path) -> Config:
 
     criteria = _criteria(data)
     sources = _table(data, "sources")
+    list_sources, list_keep, list_bindings = _rss_lists(
+        data, criteria, path.parent, set(sources)
+    )
     overrides = {
         source: bindings
         for source in sources
@@ -262,8 +308,11 @@ def load_config(path: Path) -> Config:
         )
     }
 
+    overrides |= list_bindings
+    folders = _telegram_folders(data, criteria)
     return Config(
-        sources=sources,
+        sources={**list_sources, **sources},
+        keep_uncertain_sources=frozenset(list_keep),
         topics=topics,
         interests=_table(data, "interests"),
         model=_table(data, "model"),
@@ -275,7 +324,9 @@ def load_config(path: Path) -> Config:
         single_media=single_media,
         include_code=include_code,
         telegram_debug=telegram_debug,
-        telegram_folders=_telegram_folders(data, criteria),
+        export_summary=export_summary,
+        link_title_length=link_title_length,
+        telegram_folders=folders,
         telegram_history=_telegram_history(data),
         criteria=criteria,
         criteria_mode=mode,
@@ -357,7 +408,120 @@ def _telegram_history(data: dict[str, object]) -> TelegramHistory:
             telegram.get("initial_history", TelegramHistory.initial),
             "telegram.initial_history",
         ),
+        initial_hours=telegram_initial_history_hours(
+            telegram.get("initial_history_hours", TelegramHistory.initial_hours),
+            "telegram.initial_history_hours",
+        ),
     )
+
+
+def _rss_lists(
+    data: dict[str, object],
+    criteria: dict[str, str],
+    base: Path,
+    reserved: set[str],
+) -> tuple[dict[str, object], set[str], dict[str, dict[str, CriterionBinding]]]:
+    """Expand named RSS list files into ordinary RSS sources."""
+    lists = _table(_table(data, "rss"), "lists")
+    permissions: dict[str, ProcessingPermission] = {}
+    keep_urls: set[str] = set()
+    url_bindings: dict[str, dict[str, CriterionBinding]] = {}
+    for key in lists:
+        if not _CONFIG_KEY.fullmatch(key):
+            raise ConfigError(
+                "RSS list keys must use letters, digits, underscores or hyphens."
+            )
+        settings = _table(lists, key)
+        label = f"RSS list '{key}'"
+        enabled = settings.get("enabled", True)
+        if not isinstance(enabled, bool):
+            raise ConfigError(f"{label} requires a boolean enabled setting.")
+        name = settings.get("file")
+        if not isinstance(name, str) or not name.strip():
+            raise ConfigError(f"{label} requires a nonempty file path.")
+        permission = _processing_permission(settings.get("processing", "local"), label)
+        list_bindings = _criterion_bindings(settings, criteria, label)
+        keep = settings.get("keep_uncertain", False)
+        if type(keep) is not bool:
+            raise ConfigError(f"{label} requires a boolean keep_uncertain setting.")
+        if not enabled:
+            continue
+        for url in _feed_urls(base / name, label, name):
+            previous = permissions.get(url)
+            if (
+                previous is None
+                or PERMISSION_RANK[permission] < PERMISSION_RANK[previous]
+            ):
+                permissions[url] = permission
+            if keep:
+                keep_urls.add(url)
+            if list_bindings:
+                merged = url_bindings.setdefault(url, {})
+                for criterion, action in list_bindings.items():
+                    if criterion not in merged or action == "highlight":
+                        merged[criterion] = action
+
+    sources: dict[str, object] = {}
+    keep_uncertain: set[str] = set()
+    bindings: dict[str, dict[str, CriterionBinding]] = {}
+    taken = set(reserved)
+    for url, permission in permissions.items():
+        base_id = rss_source_id(url)
+        source_id, number = base_id, 1
+        while source_id in taken:
+            number += 1
+            source_id = f"{base_id}-{number}"
+        taken.add(source_id)
+        sources[source_id] = {"kind": "rss", "url": url, "processing": permission}
+        if url in keep_urls:
+            keep_uncertain.add(source_id)
+        if url in url_bindings:
+            bindings[source_id] = url_bindings[url]
+    return sources, keep_uncertain, bindings
+
+
+_UNINFORMATIVE = {"data", "index", "rss", "atom"}
+
+
+def rss_source_id(url: str) -> str:
+    """Name a feed from its address: ``https://xkcd.com/rss.xml`` is ``rss-xkcd-com``.
+
+    The scheme, a port, the generic words data, index, rss and atom, and the
+    file extension carry no information and are dropped.
+    """
+    parts = urlsplit(url)
+    segments = [segment for segment in parts.path.split("/") if segment]
+    if segments:
+        segments[-1] = segments[-1].rsplit(".", 1)[0]
+    words = [parts.hostname or "", *segments, parts.query]
+    kept = [
+        token
+        for word in words
+        for token in re.split(r"[^a-z0-9]+", word.lower())
+        if token and token not in _UNINFORMATIVE
+    ]
+    return "-".join(["rss", *kept])
+
+
+def _feed_urls(path: Path, label: str, name: str) -> list[str]:
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError, UnicodeError:
+        raise ConfigError(
+            f"{label} cannot read its file '{name}'. Check the path and encoding."
+        ) from None
+    urls = []
+    for number, line in enumerate(text.splitlines(), 1):
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if not _is_http_url(line) or any(ch.isspace() for ch in line):
+            raise ConfigError(
+                f"{label} file '{name}' line {number} must be an HTTP or HTTPS "
+                "feed URL, a blank line or a # comment."
+            )
+        urls.append(line)
+    return urls
 
 
 def _telegram_folders(

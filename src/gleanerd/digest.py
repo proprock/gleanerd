@@ -33,9 +33,17 @@ class SourceLink:
     contribution: str
     title: str | None = None
     published_at: datetime | None = None
+    headline: str | None = None
 
     @property
     def label(self) -> str:
+        """Channel and the start of the linked post, so a wrong link is visible."""
+        if self.headline:
+            return f"{self.channel_label}: {self.headline}"
+        return self.channel_label
+
+    @property
+    def channel_label(self) -> str:
         name = self.title or self.source_id
         if self.title is None and self.url.lower().startswith(
             ("https://t.me/", "http://t.me/")
@@ -45,8 +53,8 @@ class SourceLink:
                 name = f"@{public[1]}"
             elif self.source_id != "Telegram original":
                 name = "Telegram"
-        if self.contribution == "repeat":
-            return f"{name} (copy)"
+        # No copy marker: the model's repeat label is often wrong, while links
+        # are ordered by publication time, so the original source comes first.
         if self.contribution == "forward":
             return f"{name} (forward)"
         return name
@@ -110,16 +118,19 @@ def describe_digest_entries(
                 representative.publication.language,
                 update.contribution,
                 update.source_id,
-                _links(db, update, representative, titles),
+                _links(db, config, update, representative, titles),
             )
         )
     return entries
 
 
+# A lowercase continuation after a period often completes an abbreviation.
+# Also keep Russian city names with their preceding location marker.
+_SENTENCE_END = re.compile(r"(?<=[!?…]) |(?<=\.)(?<!\b[Вв] г\.) (?![a-zа-яё])")
+
+
 def _excerpt_sentences(text: str) -> list[str]:
-    # A lowercase continuation after a period often completes an abbreviation.
-    # Also keep Russian city names with their preceding location marker.
-    parts = re.split(r"(?<=[!?…]) |(?<=\.)(?<!\b[Вв] г\.) (?![a-zа-яё])", text)
+    parts = _SENTENCE_END.split(text)
     if not parts[-1].endswith((".", "!", "?", "…")):
         parts.pop()
     return parts
@@ -172,6 +183,7 @@ def _limit_announcement(text: str, limit: int) -> str:
 
 def _links(
     db: Connection,
+    config: Config,
     update: StoryUpdate,
     representative: PendingPublication,
     titles: dict[str, str],
@@ -180,7 +192,9 @@ def _links(
     sources.extend(
         story_publications(db, update.story_id, through_update=update.number)
     )
-    original = _telegram_original(db, sources, titles) if update.number == 1 else None
+    original = (
+        _telegram_original(db, config, sources, titles) if update.number == 1 else None
+    )
     sources.extend(
         (item, "forward") for item in uncaptioned_forwards(db, representative)
     )
@@ -213,6 +227,7 @@ def _links(
                 contribution,
                 titles.get(publication.source_id),
                 publication.published_at,
+                headline(publication.text, config.link_title_length),
             )
         )
     return tuple(links)
@@ -220,6 +235,7 @@ def _links(
 
 def _telegram_original(
     db: Connection,
+    config: Config,
     sources: list[tuple[PendingPublication, str]],
     titles: dict[str, str],
 ) -> SourceLink | None:
@@ -255,8 +271,40 @@ def _telegram_original(
                 "original",
                 titles.get(publication.source_id),
                 publication.published_at,
+                headline(publication.text, config.link_title_length),
             )
-    return SourceLink(forwarded.id, "Telegram original", reference, "original")
+    # The original predates every forward of it, so it is listed first by time.
+    forwarded_at = [
+        item.publication.published_at
+        for item, _ in sources
+        if item.publication.forward_reference == reference
+        and item.publication.published_at is not None
+    ]
+    return SourceLink(
+        forwarded.id,
+        "Telegram original",
+        reference,
+        "original",
+        published_at=min(forwarded_at, default=None),
+        headline=headline(forwarded.publication.text, config.link_title_length),
+    )
+
+
+def headline(text: str, limit: int) -> str | None:
+    """Return the first sentence of a post in its original wording, shortened.
+
+    A line break ends the sentence, so a title line stands on its own.
+    """
+    line = next(
+        (" ".join(line.split()) for line in text.splitlines() if line.strip()), ""
+    )
+    sentence = _SENTENCE_END.split(line, maxsplit=1)[0]
+    if len(sentence) <= limit:
+        return sentence or None
+    cut = sentence[: limit - 1]
+    if " " in cut:
+        cut = cut.rsplit(" ", 1)[0]
+    return cut.rstrip(" ,.;:-–—") + "…"
 
 
 def is_source_url(url: str) -> bool:

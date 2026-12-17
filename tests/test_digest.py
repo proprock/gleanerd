@@ -135,7 +135,10 @@ def test_cross_language_digest_preserves_representative_and_correction_sources(
         assert correction.language == "en"
         assert correction.contribution == "correction"
         assert correction.description == _CORRECTION
-        assert (correction.source_links[0].label, correction.source_links[0].url) == (
+        assert (
+            correction.source_links[0].channel_label,
+            correction.source_links[0].url,
+        ) == (
             "fix",
             "https://fix.example.org/story",
         )
@@ -167,7 +170,7 @@ def test_invalid_summary_falls_back_to_attributed_source_excerpt(tmp_path, reply
 
         (entry,) = build_digest_entries(db, config, client=client)
         assert entry.description == _RUSSIAN
-        assert [(link.label, link.url) for link in entry.source_links] == [
+        assert [(link.channel_label, link.url) for link in entry.source_links] == [
             ("ru", "https://ru.example.org/story")
         ]
         assert entry.source_links[0].publication_id == 1
@@ -222,11 +225,13 @@ def test_digest_leads_with_the_telegram_original_even_when_copy_is_ingested_firs
             _NOW,
         ]
         (part,) = render_topic_parts([entry], config.destinations)
-        assert "@copy_channel (copy)" in part.html
+        assert ">@copy_channel" in part.html
+        assert "(copy)" not in part.html
 
 
 def test_digest_keeps_telegram_reference_when_original_is_not_ingested(tmp_path):
     from gleanerd.digest import build_digest_entries
+    from gleanerd.export.telegram import render_topic_parts
 
     config = Config(topics={"science": {"terms": ["телескоп"]}})
     with closing(open_database(tmp_path / "test.sqlite3")) as db:
@@ -257,7 +262,14 @@ def test_digest_keeps_telegram_reference_when_original_is_not_ingested(tmp_path)
             ("https://t.me/c/100/3", "original"),
             ("https://t.me/news_channel/9", "forward"),
         ]
-        assert [link.published_at for link in entry.source_links] == [None, _NOW]
+        # Without its own time the original takes its earliest forward's time,
+        # so time ordering cannot move it below the forwards.
+        assert [link.published_at for link in entry.source_links] == [_NOW, _NOW]
+        (part,) = render_topic_parts([entry], {"science": -100123})
+        assert part.html.index("https://t.me/c/100/3") < part.html.index(
+            "https://t.me/news_channel/9"
+        )
+        assert ">Telegram original: " in part.html
 
 
 def test_permission_change_preserves_settled_semantic_answer(tmp_path):
@@ -476,9 +488,10 @@ def test_telegram_links_use_channel_title_or_public_name(tmp_path, title, url, l
         select_stories(db, _CONFIG, client=None, limit=1)
         (entry,) = build_digest_entries(db, _CONFIG, client=None)
     (link,) = entry.source_links
-    assert (link.label, link.url) == (label, url)
+    assert (link.channel_label, link.url) == (label, url)
     (part,) = render_topic_parts([entry], _CONFIG.destinations)
-    assert f'<a href="{url}">{escape(label)}</a>' in part.html
+    shown = f"{label}: {_RUSSIAN.splitlines()[0].strip()}"
+    assert f'<a href="{url}">{escape(shown)}</a>' in part.html
 
 
 def test_preview_preserves_saved_announcement_when_config_changes(tmp_path):

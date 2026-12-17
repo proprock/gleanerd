@@ -28,7 +28,7 @@ model endpoint. Scheduled and operator-initiated runs use the same functions.
 | `export/bot.py` | Text-only Bot API client reserved for service messages |
 | `reactions.py` | Reader reactions on delivered posts |
 | `metrics.py` | Per-cycle counters and timings |
-| `config.py` | TOML configuration and validation |
+| `config.py` | TOML configuration and validation; expands `[rss.lists]` files into RSS sources |
 | `app.py` | CLI, cycle orchestration, preview, export and status |
 
 A new source adapter maps its platform IDs, links and cursor to `Publication`
@@ -44,11 +44,20 @@ and owns its own polling and recovery rules.
 2. **Exact copies.** A pending batch collapses publications with the same
    comparison key (text with whitespace collapsed). A plain forward joins its
    original when the stored text matches. Each member keeps its own ID, text
-   and link. A recent story whose first version has the same key takes the
-   publication as a repeat without inference.
+   and link. A recent story whose first version has the same words takes the
+   publication as a repeat without inference; links, mentions, hashtags,
+   emoji, punctuation and letter case may differ in a post of at least eight
+   words, every word may not; a shorter post must match exactly. Telegram's
+   forward metadata is final: a forward joins the story holding its original
+   or another forward of it, and an original joins the story holding its
+   forward, whatever the text (an edited original included). Each grouped
+   publication records its wall time in `processing_times`.
 3. **Candidates.** Recent stories are shortlisted by shared links, names,
    dates, identifiers and words (`processing.lookback_hours`,
-   `processing.candidate_limit`). Comparison uses each story's first report,
+   `processing.candidate_limit`; a zero lookback compares nothing with earlier
+   stories). A story whose first report is a post of the same Telegram channel
+   is dropped unless the two posts share at least eight opening words or one
+   is a forward: such posts were series episodes and roundups, not repeats. Comparison uses each story's first report,
    or its stored first excerpt if an edit replaced that text. With
    `processing.adaptive_candidates`, words and links common to many stories
    lose weight before the limit is applied. A revised publication's current
@@ -75,8 +84,8 @@ and owns its own polling and recovery rules.
 7. **Selection.** Local rules match topic terms, exclusions and exceptions in
    the excerpt. Exceptions win over exclusions and topic priority breaks
    ties. An authorized local model resolves the rest. A folder with
-   `keep_uncertain` keeps items the model cannot decide. Each story gets one
-   primary topic.
+   `keep_uncertain` sends items the model cannot decide to the reserved
+   `uncertain` topic. Each story gets one primary topic.
 8. **Export.** Each primary topic renders to Telegram HTML parts for its
    configured channel. An edition stores its parts and reserves their story
    versions in one transaction before sending.

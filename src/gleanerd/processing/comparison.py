@@ -50,8 +50,9 @@ def compare_publication(
             continue
         key = candidate.story.id
         sources[key] = source
-        if candidate.story.update_number > 1:
-            first_reports[key] = source
+        # The local model often answers repeat for any first candidate; a
+        # separate same-event check of the two reports catches most of these.
+        first_reports[key] = source
         if latest := latest_story_update(db, key):
             latest_source = ModelSource(
                 latest.publication_id,

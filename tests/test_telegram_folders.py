@@ -116,8 +116,8 @@ def test_folder_discovery_keeps_cursors_and_filters_channels(tmp_path):
         channel = "explicit_channel"
 
         [topics.tech]
-        [export.telegram.channels]
-        tech = "https://t.me/output_channel"
+        [topics.tech.telegram]
+        channel = "https://t.me/output_channel"
         """,
     )
     folder = DialogFilter(

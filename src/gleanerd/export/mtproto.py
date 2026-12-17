@@ -9,8 +9,10 @@ from tempfile import TemporaryDirectory
 
 from telethon import TelegramClient
 from telethon.errors import FloodWaitError, RPCError
+from telethon.tl.functions.messages import MarkDialogUnreadRequest, SendReactionRequest
 from telethon.tl.types import (
     Channel,
+    InputDialogPeer,
     Message,
     MessageEntityCode,
     MessageEntityPre,
@@ -19,6 +21,7 @@ from telethon.tl.types import (
     ReactionCustomEmoji,
     ReactionEmoji,
 )
+from telethon.utils import get_input_peer
 
 from gleanerd.config import ConfigError, Destination
 from gleanerd.export.telegram import (
@@ -137,6 +140,32 @@ class MtprotoSender:
         )
         if not result:
             raise UncertainDelivery("Telegram did not confirm MTProto deletion.")
+
+    def mark_unread(self, destination: Destination, /) -> None:
+        """Set Telegram's manual unread mark; it does not change the counter."""
+        channel = self._destination(destination)
+        peer = InputDialogPeer(get_input_peer(channel))
+        if not self._call(self._client(MarkDialogUnreadRequest(peer, unread=True))):
+            raise UncertainDelivery("Telegram did not confirm the unread mark.")
+
+    def set_reactions(
+        self, destination: Destination, message_id: int, reactions: tuple[str, ...], /
+    ) -> None:
+        """Set the session owner's reactions on a channel message."""
+        chosen: list[ReactionEmoji | ReactionCustomEmoji] = [
+            ReactionCustomEmoji(document_id=int(value.removeprefix("custom:")))
+            if value.startswith("custom:")
+            else ReactionEmoji(emoticon=value)
+            for value in reactions
+        ]
+        channel = self._destination(destination)
+        self._call(
+            self._client(
+                SendReactionRequest(
+                    get_input_peer(channel), message_id, reaction=list(chosen)
+                )
+            )
+        )
 
     def has_standalone(self, peer: int, message_id: int) -> bool:
         try:

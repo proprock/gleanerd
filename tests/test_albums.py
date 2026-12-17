@@ -389,3 +389,69 @@ def test_single_media_keeps_first_album_item_with_original_link(
         (1,),
     )
     assert "Telescope." in caption and "https://t.me/c/12/3" in caption
+
+
+def test_test_export_restores_remembered_label_for_the_same_links(tmp_path):
+    import json
+
+    from gleanerd.app import export_test_digest, undo_test_digest
+
+    class Labeling(DebugSender):
+        def __init__(self):
+            super().__init__()
+            self.reactions = []
+
+        def set_reactions(self, destination, message_id, reactions):
+            self.reactions.append((message_id, reactions))
+
+    seed(tmp_path / "gleanerd.sqlite3")
+    sender = Labeling()
+    memory = tmp_path / "labels.json"
+    export_test_digest(
+        CONFIG, "space", data_dir=tmp_path, sender=sender, reaction_memory=memory
+    )
+    data = json.loads(memory.read_text())
+    assert [m["message_id"] for m in data["messages"]] == [12]
+    assert not sender.reactions
+    data["messages"][0]["reactions"] = ["👍"]
+    memory.write_text(json.dumps(data))
+    undo_test_digest(data_dir=tmp_path, sender=sender)
+
+    sender.album = (21, 22, 23)
+    export_test_digest(
+        CONFIG, "space", data_dir=tmp_path, sender=sender, reaction_memory=memory
+    )
+    assert sender.reactions == [(21, ("👍",))]
+
+
+def test_test_export_can_skip_stories_already_labeled(tmp_path):
+    import json
+
+    from gleanerd.app import export_test_digest, undo_test_digest
+
+    class Labeling(DebugSender):
+        def set_reactions(self, destination, message_id, reactions):
+            raise AssertionError("A skipped story has nothing to restore.")
+
+    seed(tmp_path / "gleanerd.sqlite3")
+    sender = Labeling()
+    memory = tmp_path / "labels.json"
+    export_test_digest(
+        CONFIG, "space", data_dir=tmp_path, sender=sender, reaction_memory=memory
+    )
+    data = json.loads(memory.read_text())
+    data["messages"][0]["reactions"] = ["👍"]
+    memory.write_text(json.dumps(data))
+    undo_test_digest(data_dir=tmp_path, sender=sender)
+    sent = len(sender.sent)
+
+    result = export_test_digest(
+        CONFIG,
+        "space",
+        data_dir=tmp_path,
+        sender=sender,
+        reaction_memory=memory,
+        skip_labeled=True,
+    )
+    assert result.sent == 0
+    assert len(sender.sent) == sent

@@ -270,8 +270,8 @@ def test_mtproto_exact_test_sample_uses_original_media_and_code(
         [topics.tech]
         terms = ["python"]
         [export.telegram]
-        [export.telegram.channels]
-        tech = -1001234567890
+        [topics.tech.telegram]
+        channel = -1001234567890
     """)
     config = replace(load_config(path), telegram_debug=debug)
     now = datetime(2026, 12, 12, tzinfo=UTC)
@@ -366,8 +366,8 @@ def test_normal_export_code_matches_preview_and_is_opt_in(tmp_path, monkeypatch)
         terms = ["python"]
         [export.telegram]
         include_code = true
-        [export.telegram.channels]
-        tech = -1001234567890
+        [topics.tech.telegram]
+        channel = -1001234567890
     """)
     config = load_config(config_path)
     now = datetime(2026, 12, 12, tzinfo=UTC)
@@ -432,8 +432,8 @@ def test_cli_exports_story_file_in_exact_order_with_debug_labels(tmp_path, monke
         [topics.tech]
         [export.telegram]
         debug = true
-        [export.telegram.channels]
-        tech = -1001234567890
+        [topics.tech.telegram]
+        channel = -1001234567890
     """)
     local = tmp_path / ".local"
     local.mkdir()
@@ -490,13 +490,14 @@ def test_cli_exports_story_file_in_exact_order_with_debug_labels(tmp_path, monke
         )
         == 0
     )
-    assert len(sent) == 3
-    assert sent[0].index("second") < sent[0].index("first")
-    for html, story in zip(sent[1:], ("second", "first"), strict=True):
+    assert len(sent) == 4
+    assert "second" in sent[0] and "first" not in sent[0]
+    assert "first" in sent[2] and "second" not in sent[2]
+    for html, story in zip(sent[1::2], ("second", "first"), strict=True):
         assert html.index("1.") < html.index("ID:") < html.rindex(story)
     with closing(open_database(local / "gleanerd.sqlite3")) as db:
         assert db.execute("SELECT count(*) FROM deliveries").fetchone()[0] == 0
-        assert db.execute("SELECT count(*) FROM telegram_test_parts").fetchone()[0] == 3
+        assert db.execute("SELECT count(*) FROM telegram_test_parts").fetchone()[0] == 4
 
 
 class ReactionClient:
@@ -553,3 +554,53 @@ def test_read_reactions_distinguishes_unavailable_and_incomplete_from_empty():
     with Runner() as runner:
         sender = MtprotoSender(runner, cast(TelegramClient, client), [DESTINATION])
         assert sender.read_reactions(DESTINATION, (7, 8, 9)) == {7: None, 8: None}
+
+
+def test_test_export_sends_every_selected_story_in_its_own_message(
+    tmp_path, monkeypatch
+):
+    path = tmp_path / "config.toml"
+    path.write_text("""
+        [topics.tech]
+        terms = ["python"]
+        [topics.tech.telegram]
+        channel = -1001234567890
+    """)
+    config = load_config(path)
+    now = datetime(2026, 12, 12, tzinfo=UTC)
+    names = [f"story{index:02}" for index in range(12)]
+    with closing(open_database(tmp_path / "gleanerd.sqlite3")) as db:
+        save_source(db, Source("news", "telegram", "123", title="Fixture"))
+        for index, name in enumerate(names, 1):
+            text = f"Python {name}"
+            save_publication(
+                db,
+                Publication(
+                    "news", str(index), text, now, f"https://t.me/fixture/{index}"
+                ),
+            )
+            (item,) = pending_publications(db, limit=1)
+            assert save_processing_result(
+                db,
+                item,
+                Story(name, text, "", 0, 1),
+                contribution="original",
+                record_update=True,
+            )
+        assert select_stories(db, config, client=None, limit=20) == 12
+    sent = []
+
+    class Sender:
+        def send(self, destination, html):
+            sent.append(html)
+            return len(sent)
+
+    @contextmanager
+    def open_sender(data_dir, destinations):
+        yield Sender()
+
+    monkeypatch.setattr("gleanerd.app.open_mtproto_sender", open_sender)
+    assert export_test_digest(config, "tech", data_dir=tmp_path).sent == 12
+    shown = [[name for name in names if name in html] for html in sent]
+    assert all(len(found) == 1 for found in shown)
+    assert sorted(found for (found,) in shown) == names

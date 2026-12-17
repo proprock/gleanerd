@@ -42,8 +42,8 @@ def cycle(tmp_path, monkeypatch, capsys):
         processing = "local"
         [topics.science]
         terms = ["telescope"]
-        [export.telegram.channels]
-        science = -1001234567890
+        [topics.science.telegram]
+        channel = -1001234567890
         [export.schedule]
         interval_hours = 1
     """)
@@ -82,6 +82,8 @@ def test_cycle_reports_stage_counts_without_private_text(cycle, monkeypatch):
         def open(self, request, *, timeout):
             request_data = json.loads(request.data)
             data = json.loads(request_data["messages"][1]["content"])
+            if "first" in data:
+                return _same_event_reply()
             incoming = data["incoming"]
             candidate = data["candidates"][0]
             reply = {
@@ -110,12 +112,8 @@ def test_cycle_reports_stage_counts_without_private_text(cycle, monkeypatch):
             record_update=True,
         )
         save_publication(db, Publication("copies", "2", original, now))
-        save_publication(
-            db,
-            Publication(
-                "copies", "3", changed, now, forward_reference="https://t.me/c/1234/1"
-            ),
-        )
+        # A repost, not a forward: a forward would join without comparison.
+        save_publication(db, Publication("copies", "3", changed, now))
         save_publication(db, Publication("news", "4", draft, now))
         save_publication(
             db,
@@ -135,7 +133,8 @@ def test_cycle_reports_stage_counts_without_private_text(cycle, monkeypatch):
         "pending_after": 0,
         "oldest_after_s": 0,
     }
-    assert stages["model_comparison"]["counts"] == {"requests": 1}
+    # One comparison and its same-event check.
+    assert stages["model_comparison"]["counts"] == {"requests": 3}
     assert stages["profile_selection"]["counts"]["saved"] == 2
     for stage in [event, *stages.values()]:
         assert datetime.fromisoformat(stage["started_at"]).utcoffset() == timedelta(0)
@@ -159,7 +158,8 @@ def test_cycle_records_comparison_timeout_and_preserves_pending(cycle, monkeypat
             db, Publication("news", "1", "The telescope observed ACME-314.", now)
         )
         changed = "The telescope corrected ACME-314."
-        save_publication(db, Publication("news", "2", changed, now))
+        # Another channel: a same-channel post with another opening is a series.
+        save_publication(db, Publication("copies", "2", changed, now))
         save_publication(db, Publication("copies", "3", changed, now))
 
     event, output = run(Endpoint())
@@ -207,7 +207,7 @@ def test_cycle_counts_invalid_comparison_and_preserves_pending(
         save_publication(
             db,
             Publication(
-                "news",
+                "copies",
                 "2",
                 "The telescope privately corrected ACME-314.",
                 _NOW,
@@ -379,7 +379,7 @@ def test_edit_during_comparison_leaves_new_revision_in_queue(cycle, monkeypatch)
             data = json.loads(json.loads(request.data)["messages"][1]["content"])
             with closing(open_database(path)) as db:
                 save_publication(
-                    db, Publication("news", "2", "Telescope XR-457 retracted", _NOW)
+                    db, Publication("copies", "2", "Telescope XR-457 retracted", _NOW)
                 )
             decision = {
                 "decision": "unrelated",
@@ -393,9 +393,9 @@ def test_edit_during_comparison_leaves_new_revision_in_queue(cycle, monkeypatch)
             )
 
     with closing(open_database(path)) as db:
-        for i in ("1", "2"):
+        for source, i in (("news", "1"), ("copies", "2")):
             save_publication(
-                db, Publication("news", i, f"Telescope XR-457 update {i}", _NOW)
+                db, Publication(source, i, f"Telescope XR-457 update {i}", _NOW)
             )
     event, _ = run(EditEndpoint())
     counts = event["stages"]["grouping"]["counts"]
@@ -415,6 +415,8 @@ def test_bad_reference_recovers_once_on_later_cycle(cycle, monkeypatch):
 
         def open(self, request, *, timeout):
             data = json.loads(json.loads(request.data)["messages"][1]["content"])
+            if "first" in data:
+                return _same_event_reply()
             self.calls += 1
             reply = {
                 "decision": "repeat",
@@ -435,7 +437,8 @@ def test_bad_reference_recovers_once_on_later_cycle(cycle, monkeypatch):
         for i, text in enumerate(
             ("Telescope TX-241 started.", "New telescope TX-241 started.")
         ):
-            save_publication(db, Publication("news", str(i), text, _NOW))
+            source = "copies" if i else "news"
+            save_publication(db, Publication(source, str(i), text, _NOW))
     first, _ = run(endpoint)
     assert first["stages"]["model_comparison"]["failures"] == {"invalid_response": 1}
     assert endpoint.calls == 1
@@ -468,3 +471,12 @@ def test_model_p95_includes_failed_calls_without_exposing_samples(monkeypatch):
     report = stages["model_selection"].report()
     assert report["p95_ms"] == 19
     assert "latencies" not in report
+
+
+def _same_event_reply():
+    """Answer the model's same-event check of two reports as one event."""
+    return io.BytesIO(
+        json.dumps(
+            {"choices": [{"message": {"content": json.dumps({"same_event": True})}}]}
+        ).encode()
+    )

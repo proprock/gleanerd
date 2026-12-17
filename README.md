@@ -46,6 +46,29 @@ An RSS or Atom source has `kind = "rss"` and a feed URL. If a publisher is
 unavailable, the cycle imports cached items and reports the source on
 standard error; it retries at least five minutes later.
 
+Feeds can also come from named list files, one feed URL per line (blank
+lines and `#` comments are skipped; a relative path is read from the
+configuration file's directory):
+
+```toml
+[rss.lists.it]
+file = "gleanerd-rss-it.txt"
+processing = "local"
+keep_uncertain = true
+highlight = ["priority_open_weight_models"]
+ignore = ["commercial_promotion"]
+```
+
+A list takes the same `processing`, `keep_uncertain`, `highlight` and `ignore`
+settings as a Telegram folder, and `enabled = false` skips it. A criterion that
+is not bound is not applied. Each URL becomes an RSS source named from its address without
+the scheme, the words `data`, `index`, `rss` and `atom`, and the extension:
+`https://techcrunch.com/feed/` is `rss-techcrunch-com-feed`,
+`https://xkcd.com/rss.xml` is `rss-xkcd-com`. A repeated name gets `-2`, `-3`. A URL in several lists is one source with the most
+restrictive processing permission, and a highlight wins over an ignore. A
+source in `[sources]` can still set its own bindings. Restart after editing a
+list file.
+
 A Telegram source has `kind = "telegram"` and a public username, numeric
 channel ID or private post link. The reader account must have joined the
 channel. Input channels can also come from a Telegram folder of the
@@ -61,9 +84,12 @@ keep_uncertain = true
 The listener resolves folders at startup; restart it after changing folder
 membership. Export destinations are never used as input. A channel in several
 folders is ingested once with the most restrictive processing permission.
-`keep_uncertain = true` keeps items whose topic the model cannot decide, for
-a folder with one enabled topic and no required inclusions. An explicit
-rejection still rejects.
+`keep_uncertain = true` sends items whose topic the model cannot decide to
+the reserved topic `uncertain` (`[topics.uncertain]` with a channel, no terms
+or priority); without that topic they are rejected. With several topics, a folder
+post for which the topic selection finds none gets a second, curated-folder
+check. An explicit rejection still rejects, and the option needs an empty
+`interests.include`.
 
 ### Criteria
 
@@ -111,14 +137,34 @@ changes apply to new versions only.
 
 ### Telegram output
 
-Map each enabled topic to a destination in `[export.telegram.channels]`: a
+Each enabled topic names its destination in `[topics.<key>.telegram]`: a
 numeric channel ID, a private `https://t.me/c/<channel>/<post>` link or a
-public `https://t.me/<username>` link. Invite links are rejected.
+public `https://t.me/<username>` link. Invite links are rejected. Several
+topics may share one channel; an export then covers them in one summary. An
+optional `title` names the topic for people.
+
+```toml
+[topics.tech]
+title = "IT"
+terms = ["software", "hardware"]
+
+[topics.tech.telegram]
+channel = "https://t.me/c/1234567890/42"
+```
 
 News is published as the Telegram reader account through MTProto, using an
 owner-only temporary copy of its session. The account needs permission to post
 in each destination, and to delete posts for test undo. The Telegram bot
 does not publish news.
+
+Source links form a numbered list below the news. Each is labeled
+`Channel: first sentence of the post` in its original wording; a line break
+ends the sentence, and `link_title_length` (120 characters by default) caps
+it. A wrongly attached source is thus visible without opening it. When a
+message has no room for every label, links keep the channel name or a bare
+`link` label, so no link that fits is dropped; earlier links get headlines
+first. Links are ordered by publication time, so the
+earliest source comes first; copies are not marked.
 
 `[export.telegram]` options, all false by default:
 
@@ -128,6 +174,20 @@ does not publish news.
   1,000 characters, when it fits.
 - `debug`: add messages with numbered source links, publication times
   (`DD.MM.YY HH:MM`, local time), story ID and version.
+
+`summary` (true by default) makes the bot post a short summary below each
+nonempty export in every channel: publications decided, duplicates and
+rejections in the channel's topics since the previous export to that channel
+(a test export counts every topic), news exported to it, grouping time for
+publications processed in the same window (all topics: total, average and
+longest, model calls included) and, after a blank line, a link to the first
+exported news message. A publication counts once it has a decision, so a
+received publication still waiting for processing appears in a later summary. It needs
+`GLEANERD_TELEGRAM_BOT_TOKEN` and the bot as a channel admin; without the token
+the summary waits and is retried. Independently of this option, the reader
+session marks each channel with new news as unread, because posts sent through
+the reader's own account do not raise its unread counter. The test export does
+the same, and `--undo-test-digest` also removes its summary.
 
 Original albums and unprotected, non-expiring photos and documents are reused
 without downloading. The announcement and links become the caption (up to
@@ -156,7 +216,7 @@ All commands take `--config .local/config.toml`.
 | *(no flag)* | Run one cycle: poll RSS, process pending work, export if due |
 | `--listen-telegram` | Run the Telegram listener |
 | `--telegram-page-size N` | With `--listen-telegram`: posts per history request |
-| `--telegram-initial-history N` | With `--listen-telegram`: latest posts a new channel imports |
+| `--telegram-initial-history N` | With `--listen-telegram`: overrides `initial_history` for one run |
 | `--status` | Source health, pending counts, rejected and uncertain deliveries |
 | `--preview-digest` | Show destinations and HTML of the next edition without reserving |
 | `--send-digest` | Publish selected entries now |
@@ -174,8 +234,11 @@ signed-in user session at `.local/telegram.session` with mode `0600`:
 uv run --locked gleanerd --config .local/config.toml --listen-telegram
 ```
 
-A new channel, one without a saved position, only saves the position of its
-latest post by default, so it starts with posts published after the first
+A new channel, one without a saved position, imports its posts of the last
+24 hours by default (`initial_history_hours`); `initial_history` caps their
+number when it is positive. With `initial_history_hours = 0` the channel imports
+its `initial_history` latest posts instead, and with both zero it only saves the
+position of its latest post, so it starts with posts published after the first
 start. Later starts recover newer history from the saved cursor in pages of
 `history_page_size` posts. Live posts, captions and edits are stored as they arrive. Albums
 settle for five seconds before processing.
@@ -184,8 +247,11 @@ settle for five seconds before processing.
 [telegram]
 # Posts per history request, 1 to 100.
 history_page_size = 50
-# Latest posts a new channel imports; 0 only saves its position. A larger
-# count than history_page_size is read in several pages.
+# Hours of recent posts a new channel imports, 0 to 8760; 0 turns the window off.
+initial_history_hours = 24
+# Without the window: latest posts a new channel imports; 0 only saves its
+# position. With the window: the most posts it imports; 0 means no limit.
+# A count larger than history_page_size is read in several pages.
 initial_history = 0
 ```
 
@@ -203,20 +269,31 @@ from the final message if new sources arrive before delivery.
 ### Test export
 
 The test topic must resolve to a numeric channel ID. Only one test export can
-be active per database. It does not change normal delivery state.
+be active per database. It does not change normal delivery state. By default it
+sends every article selected for the topic, each in its own message, so a
+reaction applies to exactly one article.
 
 ```sh
 uv run --locked gleanerd --config .local/config.toml --test-send-digest test --test-digest-with-media --test-digest-limit 1
 uv run --locked gleanerd --config .local/config.toml --undo-test-digest
 ```
 
-- `--test-digest-limit N`: up to ten articles (default three).
+- `--test-digest-limit N`: at most N articles.
 - `--test-digest-with-media`: only articles with copyable attachments.
-- `--test-digest-source URL`: specific representative Telegram posts, up to
-  ten, in order. Add `--test-digest-with-code` to show their code fragments.
+- `--test-digest-source URL`: specific representative Telegram posts, in
+  order. Add `--test-digest-with-code` to show their code fragments.
 - `--test-digest-file PATH`: exact story versions, one `story-id version` per
   line, `#` for comments. Archived versions are allowed. It cannot be combined
   with the other options.
+- `--test-reaction-memory PATH` (development aid, also with
+  `--sync-reactions`): a private JSON file that records each test message's
+  source links and the reader's latest reactions on it. A later test export
+  puts the remembered reactions on a story whose source links are exactly the
+  same, in any order, so a replay needs labels only for changed stories. The
+  latest label for a link set wins.
+- `--test-skip-labeled` (development aid, with `--test-reaction-memory`):
+  leave out stories whose source links already have a remembered label, so a
+  review shows only new or changed groupings.
 
 Undo deletes every confirmed message recorded in the test journal. If a
 confirmation was lost, remove leftover messages by hand and run

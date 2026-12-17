@@ -5,12 +5,13 @@ from datetime import UTC, datetime
 from hashlib import sha256
 from sqlite3 import Connection
 
-from gleanerd.config import Config, ConfigError, source_processing
+from gleanerd.config import UNCERTAIN_TOPIC, Config, ConfigError, source_processing
 from gleanerd.metrics import count, observing_cycle, queue
 from gleanerd.model import (
     FolderSelectionSource,
     ModelClient,
     ModelError,
+    ModelSelection,
     ModelSource,
     observe_model,
 )
@@ -50,7 +51,7 @@ def load_profile(config: Config) -> InterestProfile:
     for key, raw in config.topics.items():
         if not isinstance(raw, dict):
             raise ConfigError(f"Topic '{key}' requires a configuration table.")
-        if not raw.get("enabled", True):
+        if not raw.get("enabled", True) or key == UNCERTAIN_TOPIC:
             continue
         priority = raw.get("priority", 0)
         if type(priority) is not int:
@@ -132,13 +133,13 @@ def _selection_key(
     semantic_model = client.settings.name if client and client.settings.local else None
     state = {
         "profile": profile_data,
-        "selection_revision": 2,
+        "selection_revision": 3,
         "inference": semantic_model,
         "permissions": privacy,
     }
     if client and (criteria_keys := active_criteria_keys(config, client)):
         state["source_criteria"] = criteria_keys
-    if config.keep_uncertain_sources:
+    if config.keep_uncertain_sources and _routes_uncertain(config):
         state["keep_uncertain_sources"] = sorted(config.keep_uncertain_sources)
     return sha256(
         json.dumps(state, ensure_ascii=False, sort_keys=True).encode()
@@ -149,24 +150,53 @@ def selection_profile_key(config: Config, client: ModelClient | None) -> str:
     return _selection_key(config, asdict(load_profile(config)), client)
 
 
+def _routes_uncertain(config: Config) -> bool:
+    topic = config.topics.get(UNCERTAIN_TOPIC)
+    return isinstance(topic, dict) and topic.get("enabled", True) is not False
+
+
 def _folder_source(
     db: Connection,
     config: Config,
     client: ModelClient,
     update: StoryUpdate,
     source: ModelSource,
-) -> ModelSource:
-    if update.source_id not in config.keep_uncertain_sources:
-        return source
+) -> FolderSelectionSource | None:
+    """Return a source whose undecided topic goes to the uncertain topic."""
+    if update.source_id not in config.keep_uncertain_sources or not _routes_uncertain(
+        config
+    ):
+        return None
     item = get_publication(db, update.publication_id)
     if not item:
-        return source
+        return None
     if rule := active_criteria_keys(config, client).get(update.source_id):
         evaluation = read_criterion_evaluation(db, item, rule)
         if not evaluation or evaluation.decision == "ignore":
-            return source
+            return None
     return FolderSelectionSource(
         source.id, source.text, source.permission, item.publication.has_media
+    )
+
+
+def _folder_selection(
+    client: ModelClient,
+    folder: FolderSelectionSource,
+    profile: object,
+    topic: str | None,
+) -> ModelSelection:
+    """Route a folder post by the curated-folder check.
+
+    ``topic`` is the single model topic, or None when the topic selection
+    already found no topic among several.
+    """
+    verdict, reason = client.check_folder(folder, profile)
+    if verdict is False:
+        return ModelSelection(None, (), 0.0, reason)
+    if verdict and topic:
+        return ModelSelection(topic, (), 1.0, reason)
+    return ModelSelection(
+        UNCERTAIN_TOPIC, (), 1.0, "Kept uncertain folder item. " + reason
     )
 
 
@@ -223,20 +253,29 @@ def select_stories(
                             (local_route.primary_topic, *local_route.secondary_tags),
                         )
                     else:
-                        if (
-                            needs_model
-                            and not profile.include
-                            and len(profile.topics) == 1
-                        ):
-                            source = _folder_source(db, config, client, update, source)
-                        result = client.select(
-                            source,
+                        folder = (
+                            _folder_source(db, config, client, update, source)
+                            if needs_model and not profile.include
+                            else None
+                        )
+                        model_profile = (
                             asdict(InterestProfile((), (), (), profile.topics))
                             if highlighted
-                            else profile_data,
-                            tuple(rule.key for rule in profile.topics),
-                            binary=len(profile.topics) == 1,
+                            else profile_data
                         )
+                        keys = tuple(rule.key for rule in profile.topics)
+                        if folder and len(keys) == 1:
+                            result = _folder_selection(
+                                client, folder, model_profile, keys[0]
+                            )
+                        else:
+                            result = client.select(
+                                source, model_profile, keys, binary=len(keys) == 1
+                            )
+                            if folder and not result.primary_topic:
+                                result = _folder_selection(
+                                    client, folder, model_profile, None
+                                )
             except ModelError:
                 if needs_model:
                     defer_story_selection(db, story_id, number)

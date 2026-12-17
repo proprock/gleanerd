@@ -121,7 +121,7 @@ def test_reader_failure_does_not_block_regular_export(tmp_path):
 
     config_path = tmp_path / "config.toml"
     config_path.write_text(
-        f"[topics.tech]\n[export.telegram]\n[export.telegram.channels]\ntech={DESTINATION}\n"
+        f"[topics.tech]\n[export.telegram]\n[topics.tech.telegram]\nchannel = {DESTINATION}\n"
     )
     config = load_config(config_path)
     with closing(open_database(tmp_path / "gleanerd.sqlite3")) as db:
@@ -165,3 +165,39 @@ def test_undo_retires_test_target_and_keeps_reaction_history(tmp_path):
             ).fetchone()[0]
             == 1
         )
+
+
+def test_test_export_waits_for_repeated_pauses_and_resends_the_part(
+    tmp_path, monkeypatch
+):
+    from gleanerd.export import test_run
+
+    waits = []
+    monkeypatch.setattr(test_run, "sleep", waits.append)
+
+    class PausingSender(Sender):
+        calls = 0
+
+        def send(self, destination, html):
+            self.calls += 1
+            if self.calls in (2, 3):
+                raise RetryDelivery("Wait.", retry_after=3600 * self.calls)
+            return 40 + self.calls
+
+        def delete_messages(self, destination, ids):
+            pass
+
+    with closing(open_database(tmp_path / "test.sqlite3")) as db:
+        parts = [
+            DigestPart("tech", DESTINATION, name, 4, (story(db, name),))
+            for name in ("first", "second")
+        ]
+        sender = PausingSender()
+        assert test_run.send_test_parts(db, sender, DESTINATION, parts).sent == 2
+        assert waits == [7200, 10800]
+        assert [
+            json.loads(row[0])
+            for row in db.execute(
+                "SELECT message_ids FROM telegram_test_parts ORDER BY part_number"
+            )
+        ] == [[41], [44]]

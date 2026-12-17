@@ -1,0 +1,282 @@
+from contextlib import closing
+from datetime import UTC, datetime, timedelta
+
+import pytest
+
+from gleanerd.app import export_digest
+from gleanerd.config import load_config
+from gleanerd.export.delivery import stage_edition
+from gleanerd.export.telegram import DigestPart, RejectDelivery, RetryDelivery
+from gleanerd.publications import Publication
+from gleanerd.storage import (
+    Source,
+    Story,
+    open_database,
+    pending_publications,
+    record_processing_time,
+    save_processing_result,
+    save_publication,
+    save_source,
+)
+
+pytestmark = pytest.mark.export_close
+
+# decision_log records real time, so the export clock follows it.
+NOW = datetime.now(UTC) + timedelta(minutes=1)
+DESTINATION = -1001234567890
+
+
+def _story(db, name, *, repeat_of=None, topic="tech", relevance=1):
+    save_source(db, Source("news", "rss", "https://example.test/"))
+    save_publication(db, Publication("news", name, name, NOW))
+    (pending,) = pending_publications(db, limit=1)
+    if repeat_of is not None:
+        save_processing_result(
+            db,
+            pending,
+            Story(repeat_of, repeat_of, topic, relevance, 1),
+            contribution="repeat",
+        )
+        return None
+    save_processing_result(
+        db,
+        pending,
+        Story(name, name, topic, relevance, 1),
+        contribution="original",
+        record_update=True,
+    )
+    # A selection logs the original's decision, as the pipeline does.
+    db.execute(
+        """INSERT INTO story_selections
+        (story_id, update_number, profile_key, secondary_tags, reason)
+        VALUES (?, 1, 'fixture', '[]', 'fixture')""",
+        (name,),
+    )
+    return (name, 1)
+
+
+def _config(tmp_path, extra=""):
+    path = tmp_path / "config.toml"
+    path.write_text(
+        f"[topics.tech]\n[export.telegram]\n{extra}\n"
+        f"[topics.tech.telegram]\nchannel = {DESTINATION}\n"
+    )
+    return load_config(path)
+
+
+class Reader:
+    def __init__(self, *, reject=False):
+        self.sent = []
+        self.marked = []
+        self.reject = reject
+
+    def send(self, destination, html):
+        if self.reject:
+            raise RejectDelivery("fixture")
+        self.sent.append(html)
+        return 100 + len(self.sent)
+
+    def mark_unread(self, destination):
+        self.marked.append(destination)
+
+
+class Bot:
+    def __init__(self, failures=()):
+        self.sent = []
+        self.failures = list(failures)
+
+    def send(self, destination, html):
+        if self.failures:
+            raise self.failures.pop(0)
+        self.sent.append((destination, html))
+        return 900 + len(self.sent)
+
+
+def _stage(tmp_path, key, names):
+    with closing(open_database(tmp_path / "gleanerd.sqlite3")) as db:
+        parts = [
+            DigestPart("tech", DESTINATION, name, 4, (_story(db, name),))
+            for name in names
+        ]
+        assert stage_edition(db, key, parts, now=NOW)
+
+
+def _export(tmp_path, config, reader, bot):
+    return export_digest(
+        config, data_dir=tmp_path, clock=lambda: NOW, sender=reader, bot=bot
+    )
+
+
+def test_export_posts_one_summary_below_news_and_marks_channel_unread(tmp_path):
+    config = _config(tmp_path)
+    _stage(tmp_path, "first", ["one", "two"])
+    with closing(open_database(tmp_path / "gleanerd.sqlite3")) as db:
+        _story(db, "copy", repeat_of="one")
+        _story(db, "dull", relevance=0)
+        _story(db, "elsewhere", topic="other")
+        _story(db, "elsewhere copy", repeat_of="elsewhere", topic="other")
+    reader, bot = Reader(), Bot()
+
+    assert _export(tmp_path, config, reader, bot).sent == 2
+    ((destination, html),) = bot.sent
+    assert destination == DESTINATION
+    assert "Input: 4" in html
+    assert "Duplicates: 1" in html
+    assert "Rejected: 1" in html
+    assert "Exported: 2" in html
+    assert 'href="https://t.me/c/1234567890/101"' in html
+    assert reader.marked == [DESTINATION]
+
+    _export(tmp_path, config, reader, bot)
+    assert len(bot.sent) == 1
+    assert reader.marked == [DESTINATION]
+
+
+def test_topics_sharing_a_channel_get_one_summary(tmp_path):
+    path = tmp_path / "config.toml"
+    path.write_text(
+        f"[topics.tech.telegram]\nchannel = {DESTINATION}\n"
+        f"[topics.games.telegram]\nchannel = {DESTINATION}\n"
+    )
+    config = load_config(path)
+    with closing(open_database(tmp_path / "gleanerd.sqlite3")) as db:
+        parts = [
+            DigestPart(topic, DESTINATION, topic, 4, (_story(db, topic, topic=topic),))
+            for topic in ("tech", "games")
+        ]
+        assert stage_edition(db, "shared", parts, now=NOW)
+    reader, bot = Reader(), Bot()
+
+    assert _export(tmp_path, config, reader, bot).sent == 2
+    ((destination, html),) = bot.sent
+    assert destination == DESTINATION
+    assert "Input: 2" in html
+    assert "Exported: 2" in html
+    assert html.count("First news") == 1
+    assert reader.marked == [DESTINATION]
+
+
+def test_next_summary_counts_only_since_the_previous_export(tmp_path):
+    config = _config(tmp_path)
+    reader, bot = Reader(), Bot()
+    _stage(tmp_path, "first", ["one"])
+    _export(tmp_path, config, reader, bot)
+    _stage(tmp_path, "second", ["two"])
+    later = NOW + timedelta(minutes=1)
+    export_digest(
+        config, data_dir=tmp_path, clock=lambda: later, sender=reader, bot=bot
+    )
+
+    assert "Input: 1" in bot.sent[0][1]
+    assert "Input: 0" in bot.sent[1][1]
+    assert 'href="https://t.me/c/1234567890/102"' in bot.sent[1][1]
+    assert reader.marked == [DESTINATION, DESTINATION]
+
+
+def test_disabled_summary_still_marks_channel_unread(tmp_path):
+    config = _config(tmp_path, "summary = false")
+    _stage(tmp_path, "first", ["one"])
+    reader, bot = Reader(), Bot()
+
+    _export(tmp_path, config, reader, bot)
+    assert bot.sent == []
+    assert reader.marked == [DESTINATION]
+
+
+def test_failed_summary_is_retried_once_without_delaying_unread_mark(tmp_path):
+    config = _config(tmp_path)
+    _stage(tmp_path, "first", ["one"])
+    reader, bot = Reader(), Bot([RetryDelivery("fixture")])
+
+    _export(tmp_path, config, reader, bot)
+    assert bot.sent == []
+    assert reader.marked == [DESTINATION]
+    _export(tmp_path, config, reader, bot)
+    _export(tmp_path, config, reader, bot)
+    assert len(bot.sent) == 1
+    assert reader.marked == [DESTINATION]
+
+
+def test_export_without_confirmed_news_has_no_summary_or_mark(tmp_path):
+    config = _config(tmp_path)
+    _stage(tmp_path, "first", ["one"])
+    reader, bot = Reader(reject=True), Bot()
+
+    assert _export(tmp_path, config, reader, bot).rejected == 1
+    assert bot.sent == []
+    assert reader.marked == []
+
+
+def test_test_export_summary_is_undone_with_its_news(tmp_path, monkeypatch):
+    from contextlib import contextmanager
+
+    from gleanerd.app import export_test_digest, undo_test_digest
+    from gleanerd.preferences import select_stories
+
+    config_path = tmp_path / "config.toml"
+    config_path.write_text(
+        f'[topics.tech]\nterms = ["python"]\n'
+        f"[topics.tech.telegram]\nchannel = {DESTINATION}\n"
+    )
+    config = load_config(config_path)
+    with closing(open_database(tmp_path / "gleanerd.sqlite3")) as db:
+        save_source(db, Source("news", "telegram", "123", title="Fixture"))
+        for index in (1, 2):
+            text = f"Python news {index}"
+            save_publication(
+                db,
+                Publication(
+                    "news", str(index), text, NOW, f"https://t.me/fixture/{index}"
+                ),
+            )
+            (item,) = pending_publications(db, limit=1)
+            save_processing_result(
+                db,
+                item,
+                Story(str(index), text, "", 0, 1),
+                contribution="original",
+                record_update=True,
+            )
+        assert select_stories(db, config, client=None, limit=5) == 2
+
+    class TestReader(Reader):
+        def __init__(self):
+            super().__init__()
+            self.deleted = []
+
+        def delete_messages(self, destination, ids):
+            self.deleted.extend(ids)
+
+    reader, bot = TestReader(), Bot()
+
+    @contextmanager
+    def open_sender(data_dir, destinations):
+        yield reader
+
+    monkeypatch.setattr("gleanerd.app.open_mtproto_sender", open_sender)
+    monkeypatch.setattr("gleanerd.app.BotSender", lambda token: bot)
+    monkeypatch.setenv("GLEANERD_TELEGRAM_BOT_TOKEN", "1:fixture")
+
+    assert export_test_digest(config, "tech", data_dir=tmp_path).sent == 2
+    ((_, html),) = bot.sent
+    assert "Exported: 2" in html
+    assert reader.marked == [DESTINATION]
+    assert undo_test_digest(data_dir=tmp_path) == 3
+    assert sorted(reader.deleted) == [101, 102, 901]
+    with closing(open_database(tmp_path / "gleanerd.sqlite3")) as db:
+        assert db.execute("SELECT count(*) FROM channel_exports").fetchone()[0] == 0
+
+
+def test_summary_reports_processing_time_and_sets_the_link_apart(tmp_path):
+    config = _config(tmp_path)
+    _stage(tmp_path, "first", ["one", "two"])
+    with closing(open_database(tmp_path / "gleanerd.sqlite3")) as db:
+        ids = [row[0] for row in db.execute("SELECT id FROM publications")]
+        for publication_id, elapsed_ms in zip(ids, (25_000, 40_000)):
+            record_processing_time(db, publication_id, 1, elapsed_ms)
+    reader, bot = Reader(), Bot()
+
+    _export(tmp_path, config, reader, bot)
+    ((_, html),) = bot.sent
+    assert "Processing: 2 publications in 1 min 5 s, 32.5 s each, longest 40 s" in html
+    assert '\n\n<a href="https://t.me/c/1234567890/101">' in html

@@ -1626,6 +1626,111 @@ guard. These are isolated comparison probes, not a measured live error rate.
 Only one of the 40 reached the proposed unrelated-result fallback, so this
 sample cannot validate that fallback's false-merge rate.
 
+### Same-event audit for every match
+
+The private review of the 55 multi-source stories of a full replay marked 15
+as wrong. A probe of seven absurd merges showed correct model inputs: the
+local model answered repeat for an unrelated first-version candidate that
+shared only common words. The existing same-event audit of two reports
+separated 43 of 44 such false pairs and kept 13 of 14 true pairs; it cut a
+weekly roundup from one of its items. The audit now runs for every candidate
+match, which adds one model call per match.
+
+The full L68 replay with the audit, compared with the previous replay:
+
+| Measure | Before | After |
+| --- | ---: | ---: |
+| Stories | 240 | 306 |
+| Repeat contributions | 118 | 52 |
+| Owner-labeled unrelated links assigned | 5 | 3 |
+| Owner-labeled positive links assigned | 5 | 4 |
+| Follow-up pairs passed | 2 of 4 | 2 of 4 |
+| Release controls passed | 2 of 2 | 2 of 2 |
+| Multi-source stories | 55 | 35 |
+| Elapsed time | 67 min | 73 min |
+
+Of 66 split repeats, most were the reviewed absurd merges and same-author
+series. A few split pairs report the same event (a MiniMax M4 release and its
+technical report, a Starship flight, a Microsoft harness article). The Nano
+Banana new-fact source is now its own story rather than a hidden repeat, so
+follow-up pair 338/920 still fails for a different reason. The KasperskyOS
+episodes and pair 1195/1197 remain grouped.
+
+### Same event in both report orders
+
+The local model's same-event answer depends on which report comes first. The
+audit now asks both orders and keeps a match only when both agree; the second
+call runs only after the first agrees. Results on the same copied database:
+
+| Measure | One order | Both orders |
+|---|---|---|
+| Stories | 306 | 314 |
+| Repeat contributions | 52 | 44 |
+| Owner-labeled unrelated links assigned | 3 | 2 |
+| Owner-labeled positive links assigned | 4 | 1 |
+| Follow-up pairs passed | 2 of 4 | 3 of 4 |
+| Release controls passed | 2 of 2 | 2 of 2 |
+| Multi-source stories | 35 | 32 |
+| Elapsed time | 73 min | 76 min |
+
+Of the 35 stories from the private review, six of nine rejected stories were
+split, including pair 1195/1197; one new same-channel pair was formed. Three
+of 26 accepted stories lost a source: a same-channel Nano Banana post, an
+Alice roundup and repeated course posts. The three lost positive links all
+belong to the Nano Banana case. Identical reposts still join in both orders.
+
+### Literal repeats, forwards and same-channel series
+
+Literal reposts now join by words (links, mentions, hashtags, emoji,
+punctuation and case may differ), a forward joins the story holding its
+original, and a story whose first report is another post of the same Telegram
+channel is not compared unless the posts share eight opening words. On the
+same copied database:
+
+| Measure | Both orders | With these rules |
+|---|---|---|
+| Stories | 314 | 324 |
+| Model comparisons | not traced | 219 |
+| Same-channel stories dropped before comparison | — | 315 |
+| Owner-labeled unrelated links assigned | 2 | 0 |
+| Owner-labeled positive links assigned | 1 | 1 |
+| Follow-up pairs passed | 3 of 4 | 3 of 4 |
+| Release controls passed | 2 of 2 | 2 of 2 |
+| Elapsed time | 76 min | 44 min |
+
+All nine stories the owner rejected in the private review are split. Of 26
+accepted stories, six lost a source: four same-channel retellings with
+different openings (expected from the rule) and two hesitations where the
+comparison proposed the right story but the same-event check disagreed (Nano
+Banana 922, a repeated course). The candidate limit caused none of these
+losses, although 326 of 345 publications had more than two qualifying stories.
+A rule requiring only 80 % of opening words was rejected: on the pilot copy it
+joined giveaway posts for different software versions and, in tests, hid
+changed numbers and added negations.
+
+### Full pilot copy with deterministic repeats
+
+A full replay of the 1,594-publication pilot copy took 138 min with the rules
+above (6.3 s per processed publication, 1,236 stories, 733 model comparisons,
+966 same-channel drops). A static check of every pair then found two forward
+gaps: an original that arrived after its forward and a forward whose text
+differed from the original. Forward metadata is now a final repeat in both
+directions. The second replay (135 min, 1,235 stories, 850 model requests)
+joins every pair the rules decide:
+
+| Pairs decided without the model | Pairs | Joined, first replay | Joined, second |
+|---|---|---|---|
+| Literal repeat | 38 | 37 | 38 |
+| Forward | 2 | 1 | 2 |
+| Same-channel split (must stay apart) | 27,621 | 5 joined | 0 joined |
+
+In the owner review of 30 cases from the first replay, the same-event check
+was right in 13 of 17 hesitations (the comparison proposed a story, the check
+refused it); four should have joined, including two retellings in other
+channels. Of 13 new multi-source stories, 11 were accepted, one was rejected
+(a channel's hourly roundup joined with one of its items) and one was
+unlabeled.
+
 ### Follow-up owner review
 
 The original L68 export and its 335-link score remain frozen. An optional

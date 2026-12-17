@@ -213,7 +213,7 @@ def test_debug_adds_numbered_links_and_trailing_id_per_version():
     assert parts[:1] == normal
     assert parts[1].html == (
         '<a href="https://example.org/1?x=3&amp;y=4">1. wire</a> · ?\n'
-        '<a href="https://example.org/2">2. wire-2 (copy)</a> · ?\n\n'
+        '<a href="https://example.org/2">2. wire-2</a> · ?\n\n'
         "ID: story1 / v2"
     )
     assert parts[2].html.endswith("ID: story2 / v2")
@@ -221,9 +221,12 @@ def test_debug_adds_numbered_links_and_trailing_id_per_version():
 
 
 def test_debug_uses_compact_links_when_needed_without_losing_links():
-    _, part = render_topic_parts(
-        [_entry_debug_telegram("s")], {"news": -100123}, max_units=30, debug=True
+    entry = _entry_debug_telegram("s")
+    first, second = entry.source_links
+    entry = replace(
+        entry, source_links=(first, replace(second, source_id="wire-2 agency"))
     )
+    _, part = render_topic_parts([entry], {"news": -100123}, max_units=30, debug=True)
     assert ">1. wire</a>" in part.html
     assert ">2</a>" in part.html
     assert part.html.endswith("ID: s / v2")
@@ -246,7 +249,7 @@ def test_debug_shows_each_sources_actual_publication_time():
     )
     assert first.published_at is not None and second.published_at is not None
     assert (
-        f"1. wire-2 (copy)</a> · {second.published_at.astimezone():%d.%m.%y %H:%M}"
+        f"1. wire-2</a> · {second.published_at.astimezone():%d.%m.%y %H:%M}"
         in part.html
     )
     assert (
@@ -476,3 +479,50 @@ def test_cached_debug_preview_tracks_system_timezone(tmp_path, monkeypatch):
             assert "08.12.26 17:46" in second[-1].html
     finally:
         time.tzset()
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (
+            "\n  ⚡️ OpenAI   выпустили модель\nВторая строка",
+            "⚡️ OpenAI выпустили модель",
+        ),
+        ("   \n\t", None),
+        (
+            "Вышел ty 1.0: Astral рекомендует чекер. Авторы uv выпустили релиз.",
+            "Вышел ty 1.0: Astral рекомендует чекер.",
+        ),
+        (
+            "Aurora сегодня радует — вышла Lumen Grove 3 с превосходным качеством текста",
+            "Aurora сегодня радует — вышла Lumen Grove 3 с превосходным…",
+        ),
+    ],
+)
+def test_source_headline_keeps_the_first_sentence_in_original_wording(text, expected):
+    from gleanerd.digest import headline
+
+    assert headline(text, 60) == expected
+    assert expected is None or len(expected) <= 60
+
+
+def test_long_link_labels_fall_back_instead_of_dropping_links():
+    from gleanerd.export.telegram import _render_entry
+
+    links = tuple(
+        SourceLink(
+            index,
+            f"channel{index}",
+            f"https://example.org/{index}",
+            "original",
+            f"Channel {index}",
+            headline=f"Post {index} " + "word " * 10,
+        )
+        for index in range(1, 9)
+    )
+    entry = DigestEntry("s", 1, "tech", "Story.", None, "original", "channel1", links)
+    html, _ = _render_entry(entry, max_units=230)
+    for index in range(1, 9):
+        assert f'{index}. <a href="https://example.org/{index}">Channel {index}' in html
+    assert "Channel 1: Post 1" in html
+    assert "Channel 8: Post 8" not in html
