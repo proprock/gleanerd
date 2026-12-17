@@ -526,8 +526,7 @@ async def watch_channel(
                 source_id,
                 kind="telegram",
                 error="Telegram requested a delay.",
-                retry_at=datetime.now(UTC)
-                + max(retry_delay, timedelta(seconds=error.seconds)),
+                retry_at=datetime.now(UTC) + timedelta(seconds=error.seconds),
             )
         except (OSError, RPCError, TelegramSourceError) as error:
             message = (

@@ -3,7 +3,8 @@
 A post published through the reader's own session does not raise the reader's
 unread counter, so every nonempty export ends with Telegram's manual unread
 mark on the channel. An optional bot summary below the news gives counts since
-the previous export to the same channel and a link to the first news message.
+the previous export to the same channel and how much of the channel is still
+unread; its buttons link to the first news message and mark the export read.
 """
 
 import sys
@@ -14,7 +15,7 @@ from sqlite3 import Connection
 from typing import Protocol, runtime_checkable
 
 from gleanerd.config import Destination
-from gleanerd.export.bot import BotSender, read_button
+from gleanerd.export.bot import BotSender, summary_keyboard
 from gleanerd.export.telegram import (
     RejectDelivery,
     RetryDelivery,
@@ -22,7 +23,7 @@ from gleanerd.export.telegram import (
     TelegramAuthenticationError,
     UncertainDelivery,
 )
-from gleanerd.storage import write_transaction
+from gleanerd.storage import claim_problems, write_transaction
 
 
 @runtime_checkable
@@ -46,11 +47,12 @@ def summary_html(
     *,
     now: datetime,
     exported: int,
-    first_message_id: int,
+    problems: bool = False,
 ) -> str:
     """Count decisions since the previous export to this channel.
 
-    Counts cover the channel's topics; None (a test export) counts every topic.
+    Counts cover the channel's topics; None (a test export) counts every topic
+    and leaves out the unread line.
     """
     previous = db.execute(
         "SELECT max(finished_at) FROM channel_exports WHERE destination = ?",
@@ -99,8 +101,45 @@ def summary_html(
             f"Processing: {processed} publications in {_duration(total_ms)}, "
             f"{_duration(total_ms / processed)} each, longest {_duration(longest_ms)}"
         )
-    link = escape(message_link(destination, first_message_id), quote=True)
-    return "\n".join(lines) + f'\n\n<a href="{link}">First news</a>'
+    text = "\n".join(lines)
+    if problems and (found := claim_problems(db, int(destination), reported_at=now)):
+        text += "\n\n<b>Problems</b>\n" + "\n".join(
+            escape(
+                f"{_PROBLEMS.get(kind, kind)} ×{count}. Last: {message}", quote=False
+            )
+            for kind, count, message in found
+        )
+    if topics is not None:
+        text += "\n\n" + _unread_line(db, destination)
+    return text
+
+
+_PROBLEMS = {"send_backoff": "Sending retried with a growing pause"}
+
+
+def _unread_line(db: Connection, destination: Destination) -> str:
+    """News messages of exports not yet marked read, of all sent to the channel.
+
+    Run before this export is journaled, so it counts as unread.
+    """
+    unread, total, batches = db.execute(
+        """SELECT
+            coalesce(sum(CASE WHEN c.export_key IS NULL OR
+                (c.read_at IS NULL AND c.deleted_at IS NULL) THEN n END), 0),
+            coalesce(sum(n), 0),
+            count(DISTINCT CASE WHEN c.export_key IS NULL OR
+                (c.read_at IS NULL AND c.deleted_at IS NULL) THEN d.edition_key END)
+        FROM (SELECT edition_key,
+                     coalesce(json_array_length(message_ids), 1) AS n
+              FROM deliveries
+              WHERE destination = ? AND status = 'sent' AND edition_key IS NOT NULL
+             ) AS d
+        LEFT JOIN channel_exports c
+          ON c.destination = ? AND c.export_key = d.edition_key""",
+        (str(destination), str(destination)),
+    ).fetchone()
+    noun = "batch" if batches == 1 else "batches"
+    return f"Unread: {unread} of {total} ({batches} {noun})"
 
 
 def _duration(milliseconds: float) -> str:
@@ -124,30 +163,28 @@ def record_export(
     exported: int,
     first_message_id: int,
     summary: bool,
+    problems: bool = False,
 ) -> None:
     """Journal a finished export once, before any summary or mark is sent."""
     html = (
         summary_html(
-            db,
-            destination,
-            topics,
-            now=now,
-            exported=exported,
-            first_message_id=first_message_id,
+            db, destination, topics, now=now, exported=exported, problems=problems
         )
         if summary
         else None
     )
     db.execute(
         """INSERT OR IGNORE INTO channel_exports
-        (destination, export_key, finished_at, summary_html, summary_status)
-        VALUES (?, ?, ?, ?, ?)""",
+        (destination, export_key, finished_at, summary_html, summary_status,
+         first_message_id)
+        VALUES (?, ?, ?, ?, ?, ?)""",
         (
             str(destination),
             export_key,
             _timestamp(now),
             html,
             "pending" if summary else "disabled",
+            first_message_id,
         ),
     )
 
@@ -158,14 +195,18 @@ def record_finished_editions(
     *,
     now: datetime,
     summary: bool,
+    problems: bool = False,
 ) -> None:
-    """Journal each edition whose parts for a channel are all settled."""
+    """Journal each edition whose parts for a channel are all settled.
+
+    With ``problems`` each summary also reports the problems not yet shown.
+    """
     rows = db.execute(
         """
         SELECT d.edition_key, d.destination,
-               (SELECT message_id FROM deliveries f
+               (SELECT min(message_id) FROM deliveries f
                 WHERE f.edition_key = d.edition_key AND f.destination = d.destination
-                  AND f.status = 'sent' ORDER BY f.part_number LIMIT 1) AS first_id,
+                  AND f.status = 'sent') AS first_id,
                (SELECT count(*) FROM delivery_updates u JOIN deliveries s
                   ON s.destination = u.destination AND s.delivery_key = u.delivery_key
                 WHERE s.edition_key = d.edition_key AND s.destination = d.destination
@@ -196,11 +237,12 @@ def record_finished_editions(
                 exported=exported,
                 first_message_id=first_id,
                 summary=summary,
+                problems=problems,
             )
 
 
 def close_exports(
-    db: Connection, reader: UnreadMarker, bot: Sender | None
+    db: Connection, reader: UnreadMarker, bot: Sender | None, *, delete: bool = False
 ) -> tuple[int, ...]:
     """Send pending summaries, then mark each exported channel unread.
 
@@ -210,10 +252,11 @@ def close_exports(
     """
     sent: list[int] = []
     pending = db.execute(
-        """SELECT destination, export_key, summary_html FROM channel_exports
+        """SELECT destination, export_key, summary_html, first_message_id
+        FROM channel_exports
         WHERE summary_status = 'pending' ORDER BY finished_at"""
     ).fetchall()
-    for destination, export_key, html in pending:
+    for destination, export_key, html, first_id in pending:
         if bot is None:
             print(
                 "Export summary is waiting: set GLEANERD_TELEGRAM_BOT_TOKEN "
@@ -223,7 +266,14 @@ def close_exports(
             break
         try:
             message_id = (
-                bot.send(int(destination), html, reply_markup=read_button())
+                bot.send(
+                    int(destination),
+                    html,
+                    reply_markup=summary_keyboard(
+                        message_link(destination, first_id) if first_id else None,
+                        delete=delete,
+                    ),
+                )
                 if isinstance(bot, BotSender)
                 else bot.send(int(destination), html)
             )

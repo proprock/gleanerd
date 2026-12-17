@@ -1,4 +1,5 @@
 import json
+import sys
 from collections.abc import Callable, Generator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
@@ -18,7 +19,7 @@ from gleanerd.export.telegram import (
     UncertainDelivery,
 )
 from gleanerd.reactions import register_reaction_target, register_rejected_target
-from gleanerd.storage import write_transaction
+from gleanerd.storage import record_problem, write_transaction
 
 
 @dataclass(frozen=True)
@@ -39,6 +40,17 @@ class DispatchResult:
     retried: int = 0
     uncertain: int = 0
     rejected: int = 0
+    # Seconds Telegram asked to wait; the run stopped there.
+    wait: int = 0
+
+    def __add__(self, other: DispatchResult) -> DispatchResult:
+        return DispatchResult(
+            self.sent + other.sent,
+            self.retried + other.retried,
+            self.uncertain + other.uncertain,
+            self.rejected + other.rejected,
+            max(self.wait, other.wait),
+        )
 
 
 @contextmanager
@@ -231,7 +243,14 @@ def delivery_status(db: Connection) -> tuple[dict[str, int], list[Delivery]]:
     return counts, issues
 
 
-def _next_delivery(db: Connection, now: datetime) -> Row | None:
+def _next_delivery(
+    db: Connection, now: datetime, *, after_summaries: bool = False
+) -> Row | None:
+    """The next part to send, in order per channel.
+
+    With ``after_summaries`` a new export to a channel also waits until the
+    previous export's summary is in place, so a summary stays below its news.
+    """
     return db.execute(
         """
         SELECT part.rowid, part.* FROM deliveries AS part
@@ -242,14 +261,29 @@ def _next_delivery(db: Connection, now: datetime) -> Row | None:
               WHERE earlier.destination = part.destination AND earlier.rowid < part.rowid
                 AND earlier.edition_key IS NOT NULL AND earlier.status IN ('pending', 'sending')
           )
+          AND NOT (? AND EXISTS (
+              SELECT 1 FROM deliveries AS earlier
+              WHERE earlier.destination = part.destination AND earlier.rowid < part.rowid
+                AND earlier.edition_key IS NOT NULL
+                AND earlier.edition_key != part.edition_key
+                AND earlier.status = 'sent'
+                AND NOT EXISTS (
+                    SELECT 1 FROM channel_exports AS closed
+                    WHERE closed.destination = earlier.destination
+                      AND closed.export_key = earlier.edition_key
+                      AND closed.summary_status != 'pending'
+                )
+          ))
         ORDER BY part.rowid LIMIT 1
         """,
-        (_timestamp(now),),
+        (_timestamp(now), after_summaries),
     ).fetchone()
 
 
-def ready_to_send(db: Connection, now: datetime) -> bool:
-    return _next_delivery(db, now) is not None
+def ready_to_send(
+    db: Connection, now: datetime, *, after_summaries: bool = False
+) -> bool:
+    return _next_delivery(db, now, after_summaries=after_summaries) is not None
 
 
 def check_album_copyable(
@@ -286,13 +320,25 @@ def send_captioned_part(
 
 
 def dispatch_pending(
-    db: Connection, sender: Sender, *, clock: Callable[[], datetime], limit: int = 100
+    db: Connection,
+    sender: Sender,
+    *,
+    clock: Callable[[], datetime],
+    limit: int = 100,
+    after_summaries: bool = False,
+    sleep: Callable[[float], None] | None = None,
 ) -> DispatchResult:
-    """Drain ready parts while holding the exclusive export lock."""
-    sent = retried = uncertain = rejected = 0
-    for _ in range(limit):
+    """Drain up to ``limit`` ready parts while holding the exclusive export lock.
+
+    A Telegram wait limits the whole account: with ``sleep`` the run waits
+    exactly as long as Telegram asks and goes on with the same part; without
+    it the run stops there and the part waits for a later run. Failures
+    without a stated wait back off longer with each attempt.
+    """
+    sent = retried = uncertain = rejected = wait = handled = 0
+    while handled < limit:
         with write_transaction(db):
-            row = _next_delivery(db, clock())
+            row = _next_delivery(db, clock(), after_summaries=after_summaries)
             if row is None:
                 break
             db.execute(
@@ -327,10 +373,31 @@ def dispatch_pending(
             _finish(db, part, "pending", error=str(error))
             raise ConfigError(str(error)) from None
         except RetryDelivery as error:
-            seconds = min(60 * 2 ** min(part.attempts, 6), 3600)
-            retry_at = clock() + timedelta(seconds=max(seconds, error.retry_after))
+            seconds = error.retry_after or min(60 * 2 ** min(part.attempts, 6), 3600)
+            retry_at = clock() + timedelta(seconds=seconds)
             _finish(db, part, "pending", error=str(error), retry_at=retry_at)
+            if error.retry_after:
+                wait += error.retry_after
+                if sleep is None:
+                    retried += 1
+                    break
+                print(
+                    f"Telegram asked to wait {error.retry_after} s; "
+                    "the export goes on after it.",
+                    file=sys.stderr,
+                )
+                sleep(error.retry_after)
+                continue
             retried += 1
+            with write_transaction(db):
+                record_problem(
+                    db,
+                    "send_backoff",
+                    f"{error} Attempt {part.attempts + 1}, "
+                    f"next try in {seconds // 60} min.",
+                    occurred_at=clock(),
+                    destination=int(part.destination),
+                )
         except RejectDelivery as error:
             _finish(db, part, "rejected", error=str(error))
             rejected += 1
@@ -348,7 +415,8 @@ def dispatch_pending(
             )
             sent += 1
             rejected += media_error is not None
-    return DispatchResult(sent, retried, uncertain, rejected)
+        handled += 1
+    return DispatchResult(sent, retried, uncertain, rejected, wait)
 
 
 def _finish(
@@ -364,7 +432,8 @@ def _finish(
     with write_transaction(db):
         db.execute(
             """
-            UPDATE deliveries SET status = ?, retry_at = ?, error = ?, message_id = ?
+            UPDATE deliveries
+            SET status = ?, retry_at = ?, error = ?, message_id = ?, message_ids = ?
             WHERE destination = ? AND delivery_key = ? AND status = 'sending'
             """,
             (
@@ -372,6 +441,7 @@ def _finish(
                 _timestamp(retry_at) if retry_at else None,
                 error,
                 message_ids[0] if message_ids else None,
+                json.dumps(list(message_ids)) if message_ids else None,
                 str(part.destination),
                 part.key,
             ),

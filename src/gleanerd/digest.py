@@ -43,6 +43,20 @@ class SourceLink:
         return self.channel_label
 
     @property
+    def channel_url(self) -> str | None:
+        """The source channel or site; None for a private Telegram channel."""
+        parts = urlsplit(self.url)
+        if parts.hostname in {"t.me", "telegram.me"}:
+            public = _TELEGRAM_PUBLIC_POST.fullmatch(parts.path)
+            return f"https://t.me/{public[1]}" if public and public[1] != "c" else None
+        return f"{parts.scheme}://{parts.netloc}/"
+
+    @property
+    def channel_name(self) -> str:
+        """The source's name, without the forward marker."""
+        return self.channel_label.removesuffix(" (forward)")
+
+    @property
     def channel_label(self) -> str:
         name = self.title or self.source_id
         if self.title is None and self.url.lower().startswith(

@@ -56,6 +56,7 @@ def test_captioned_album_is_staged_with_its_article_and_confirms_once(tmp_path):
         stage_edition,
         with_attachments,
     )
+    from gleanerd.storage import export_message_ids
 
     media = {("1", 1): (-1000000001234, (11, 12))}
     calls = []
@@ -81,6 +82,7 @@ def test_captioned_album_is_staged_with_its_article_and_confirms_once(tmp_path):
         assert outcome.sent == 1
         assert outcome.rejected == outcome.uncertain == 0
         assert edition_deliveries(db, "fixture")[0].message_id == 801
+        assert export_message_ids(db, _CHANNEL, "fixture") == (801, 802)
         assert db.execute(
             "SELECT shown_at FROM story_updates WHERE story_id='1'"
         ).fetchone()[0]
@@ -926,3 +928,97 @@ def test_repeat_before_send_is_included_after_preview(tmp_path):
     )
     assert "example.org/first" in sender.sent[0]
     assert "example.org/repeat" in sender.sent[0]
+
+
+def test_a_telegram_wait_is_retried_exactly_then_and_stops_the_run(tmp_path):
+    from gleanerd.export.delivery import (
+        dispatch_pending,
+        stage_edition,
+    )
+    from gleanerd.export.telegram import RetryDelivery
+
+    attempts = []
+
+    class FakeSender:
+        def send(self, destination, html):
+            attempts.append(html)
+            raise RetryDelivery("Telegram asked to wait 30 s.", retry_after=30)
+
+    with closing(open_database(tmp_path / "test.sqlite3")) as db:
+        _seed(db, 2)
+        assert stage_edition(db, "fixture", _parts(2), now=_NOW)
+        db.execute("UPDATE deliveries SET attempts = 6")
+        outcome = dispatch_pending(db, FakeSender(), clock=lambda: _NOW)
+
+        assert (outcome.retried, outcome.wait) == (1, 30)
+        assert attempts == ["Part 1"]
+        # A wait Telegram states is not a problem for the owner.
+        assert db.execute("SELECT count(*) FROM problems").fetchone()[0] == 0
+        rows = db.execute(
+            "SELECT status, retry_at FROM deliveries ORDER BY part_number"
+        ).fetchall()
+        assert [tuple(row) for row in rows] == [
+            (
+                "pending",
+                (_NOW + timedelta(seconds=30)).isoformat(timespec="microseconds"),
+            ),
+            ("pending", None),
+        ]
+
+
+def test_a_failure_without_a_stated_wait_backs_off(tmp_path):
+    from gleanerd.export.delivery import (
+        dispatch_pending,
+        stage_edition,
+    )
+    from gleanerd.export.telegram import RetryDelivery
+
+    class FakeSender:
+        def send(self, destination, html):
+            raise RetryDelivery("Could not connect to Telegram before sending.")
+
+    with closing(open_database(tmp_path / "test.sqlite3")) as db:
+        _seed(db, 1)
+        assert stage_edition(db, "fixture", _parts(1), now=_NOW)
+        db.execute("UPDATE deliveries SET attempts = 2")
+        outcome = dispatch_pending(db, FakeSender(), clock=lambda: _NOW)
+
+        assert (outcome.retried, outcome.wait) == (1, 0)
+        assert db.execute("SELECT retry_at FROM deliveries").fetchone()[0] == (
+            _NOW + timedelta(seconds=240)
+        ).isoformat(timespec="microseconds")
+        ((destination, kind, message),) = db.execute(
+            "SELECT destination, kind, message FROM problems"
+        ).fetchall()
+        assert (destination, kind) == (str(_CHANNEL), "send_backoff")
+        assert message.endswith("Attempt 3, next try in 4 min.")
+
+
+def test_a_running_export_waits_as_telegram_asks_and_goes_on(tmp_path):
+    from gleanerd.export.delivery import dispatch_pending, stage_edition
+    from gleanerd.export.telegram import RetryDelivery
+
+    now = _NOW
+    sent = []
+    waits = []
+
+    class FakeSender:
+        def send(self, destination, html):
+            if not waits:
+                raise RetryDelivery("Telegram asked to wait 28 s.", retry_after=28)
+            sent.append(html)
+            return 600 + len(sent)
+
+    def wait(seconds):
+        nonlocal now
+        waits.append(seconds)
+        now += timedelta(seconds=seconds)
+
+    with closing(open_database(tmp_path / "test.sqlite3")) as db:
+        _seed(db, 2)
+        assert stage_edition(db, "fixture", _parts(2), now=_NOW)
+        outcome = dispatch_pending(db, FakeSender(), clock=lambda: now, sleep=wait)
+
+    assert waits == [28]
+    assert sent == ["Part 1", "Part 2"]
+    assert (outcome.sent, outcome.retried, outcome.wait) == (2, 0, 28)

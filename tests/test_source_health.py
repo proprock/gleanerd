@@ -3,6 +3,7 @@ from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import pytest
 from requests import ConnectionError, Response
 from requests.adapters import HTTPAdapter
 
@@ -184,3 +185,43 @@ def test_unavailable_telegram_channel_retries_without_blocking_healthy_channel(
 
     with closing(open_database(tmp_path / "test.sqlite3")) as db:
         asyncio.run(asyncio.wait_for(simulate(db), timeout=5))
+
+
+def test_a_telegram_wait_on_a_source_is_honored_exactly(tmp_path, monkeypatch):
+    import asyncio
+
+    from telethon.errors import FloodWaitError
+
+    from gleanerd.config import TelegramHistory
+    from gleanerd.sources.telegram import watch_channel
+
+    waits = []
+
+    class FakeClient:
+        async def get_entity(self, reference):
+            raise FloodWaitError(request=None, capture=17)
+
+    async def record_wait(seconds):
+        waits.append(seconds)
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr("gleanerd.sources.telegram.sleep", record_wait)
+    with (
+        closing(open_database(tmp_path / "test.sqlite3")) as db,
+        pytest.raises(asyncio.CancelledError),
+    ):
+        asyncio.run(
+            watch_channel(
+                FakeClient(),
+                db,
+                "busy",
+                "@busy_channel",
+                set(),
+                set(),
+                timedelta(minutes=5),
+                TelegramHistory(),
+            )
+        )
+
+    (seconds,) = waits
+    assert 16 < seconds <= 17

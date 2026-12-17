@@ -216,13 +216,19 @@ owner-only temporary copy of its session. The account needs permission to post
 in each destination, and to delete posts for test undo. The Telegram bot
 does not publish news.
 
-Source links form a numbered list below the news. Each is labeled
-`Channel: first sentence of the post` in its original wording; a line break
-ends the sentence, and `link_title_length` (120 characters by default) caps
-it. A wrongly attached source is thus visible without opening it. When a
-message has no room for every label, links keep the channel name or a bare
-`link` label, so no link that fits is dropped; earlier links get headlines
-first. Links are ordered by publication time, so the
+A message holds the news of one source. Its first line names that source and
+links to it: `https://t.me/<username>` for a public channel, the site root for
+a web source, plain text for a private channel. Within one export of a topic,
+each source's news is kept together, in the order of its first news.
+
+Source links follow each news item, one per line. Each is labeled with the
+first sentence of the post in its original wording; a line break ends the
+sentence, and `link_title_length` (120 characters by default) caps it. A link
+to another source (a repeat or retelling) keeps that source's name:
+`Channel: first sentence`. A wrongly attached source is thus visible without
+opening it. When a message has no room for every label, links keep the
+channel name or a bare `link` label, so no link that fits is dropped; earlier
+links get headlines first. Links are ordered by publication time, so the
 earliest source comes first; copies are not marked.
 
 `[export.telegram]` options, all false by default:
@@ -246,13 +252,28 @@ false rejection, 👍 a right one. `--sync-reactions` (or an export) reads them,
 `--decisions --outcome rejected` shows them as `owner_reaction` and
 `owner_meaning`, and `--status` counts them, to tune the rules.
 
+One export run composes at most `batch_size` stories (100 by default) and
+sends at most that many messages; the rest waits for the next run. When
+Telegram asks to wait, while sending or while reading source posts, the run
+waits exactly that long and goes on; only an unrecoverable error stops it.
+The command prints the total wait. Failures without a stated wait are retried after a pause that grows with
+each attempt, up to an hour.
+Such a retry is a problem for the owner: it is printed to the log and
+journaled. With `report_problems = true` (false by default) the next summary
+of that channel lists the problems not yet shown under «Problems», grouped by
+kind with the latest message; a problem without a channel goes to the next
+summary of any channel.
+
 `summary` (true by default) makes the bot post a short summary below each
 nonempty export in every channel: publications decided, duplicates and
 rejections in the channel's topics since the previous export to that channel
 (a test export counts every topic), news exported to it, grouping time for
 publications processed in the same window (all topics: total, average and
-longest, model calls included) and, after a blank line, a link to the first
-exported news message. A publication counts once it has a decision, so a
+longest, model calls included) and, after a blank line, how much of the channel
+is unread: `Unread: 6 of 450 (2 batches)` counts the news messages of exports
+not yet marked read, this one included, of all sent to the channel. A new
+export to a channel waits until the previous export's summary is posted, so
+each summary stays below its own news. A publication counts once it has a decision, so a
 received publication still waiting for processing appears in a later summary. It needs
 `GLEANERD_TELEGRAM_BOT_TOKEN` and the bot as a channel admin; without the token
 the summary waits and is retried. Independently of this option, the reader
@@ -260,15 +281,26 @@ session marks each channel with new news as unread, because posts sent through
 the reader's own account do not raise its unread counter. The test export does
 the same, and `--undo-test-digest` also removes its summary.
 
-The bot summary carries a «✅ Прочитано» button. The listener answers it (it
+Below the summary are two buttons: «⬆ First news» opens the export's first
+news message, and «✅ Mark read». The listener answers it (it
 holds the reader session, so it must be running): the reader's press marks
-each Telegram source of the news sent to that channel read up to its newest
-original there, rejected posts in the trash channel included, then the button
-shows the time. Telegram marks a channel read only up to one message, as
-opening that original from its link would, so older posts of the same source
-sent to other channels are marked too. Only the reader's own account may
+each Telegram source of the news in that export read up to its newest original
+there, rejected posts in the trash channel included, then the button shows the
+time. Telegram marks a channel read only up to one message and never back, as
+opening that original from its link would: older posts of the same source,
+including those sent to other channels, are marked too, and pressing an older
+export after a newer one changes nothing. Only the reader's own account may
 press it; after a Telegram flood limit the remaining sources wait for the next
 press.
+
+With `delete_on_read = true` (false by default) the action reads
+«🗑 Read & delete» and is drawn red. A press only asks for confirmation:
+«⚠️ Confirm delete» within 30 seconds goes on, «Cancel» or a later
+confirmation restores the buttons. After marking the sources read, the
+confirmed press saves the owner's reactions on the export, then deletes its messages, albums
+included, and last the summary with the button, so exports can be read and
+cleared in any order. The saved reactions still count as topic examples and in
+the rule review. After a Telegram limit the button stays for another press.
 
 Original albums and unprotected, non-expiring photos and documents are reused
 without downloading. The announcement and links become the caption (up to

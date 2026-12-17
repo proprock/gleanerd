@@ -3,6 +3,7 @@ import asyncio
 import json
 import os
 import sys
+import time
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
@@ -274,21 +275,49 @@ def _article_media(
 def _article_codes(
     db: Connection, updates: Sequence[tuple[str, StoryUpdate]], sender: Sender | None
 ) -> dict[StoryVersion, str]:
+    return {
+        (update.story_id, update.number): code
+        for _, update in updates
+        if (code := _article_code(db, update, sender))
+    }
+
+
+def _article_code(
+    db: Connection, update: StoryUpdate, sender: Sender | None
+) -> str | None:
     lookup = getattr(sender, "original_code", None)
     if lookup is None:
-        if updates:
-            raise ConfigError("The export sender cannot retrieve original code.")
-        return {}
-    blocks = {}
-    for _, update in updates:
-        version = (update.story_id, update.number)
-        if (
-            (original := telegram_story_message(db, *version))
-            and (code := lookup(*original))
-            and len(code) <= 1000
-        ):
-            blocks[version] = code
-    return blocks
+        raise ConfigError("The export sender cannot retrieve original code.")
+    original = telegram_story_message(db, update.story_id, update.number)
+    code = lookup(*original) if original else None
+    return code if code and len(code) <= 1000 else None
+
+
+def _story_extras(
+    db: Connection,
+    config: Config,
+    update: StoryUpdate,
+    sender: Sender | None,
+    sleep: Callable[[float], None] | None,
+) -> tuple[tuple[int, tuple[int, ...]] | None, str | None] | None:
+    """A story's source media and code; None when composing must stop here."""
+    while True:
+        try:
+            return (
+                _article_media(
+                    db, update, sender=sender, single_media=config.single_media
+                ),
+                _article_code(db, update, sender) if config.include_code else None,
+            )
+        except RetryDelivery as error:
+            if sleep is None or not error.retry_after:
+                return None
+            print(
+                f"Telegram asked to wait {error.retry_after} s; "
+                "composing goes on after it.",
+                file=sys.stderr,
+            )
+            sleep(error.retry_after)
 
 
 def _pending_parts(
@@ -297,22 +326,36 @@ def _pending_parts(
     *,
     sender: Sender | None = None,
     now: datetime | None = None,
+    sleep: Callable[[float], None] | None = None,
 ) -> list[DigestPart]:
-    updates = list(
+    """Compose up to a batch of stories, reading their source posts.
+
+    When Telegram asks to wait, ``sleep`` waits as told and composing goes
+    on; without it (a preview) composing stops and the rest waits.
+    """
+    updates = []
+    media = {}
+    code_blocks = {}
+    # Read the batch first: waiting for Telegram with an open cursor would hold
+    # the database's read lock and fail the listener's writes.
+    selected = list(
         selected_story_updates(
-            db, topics=tuple(config.destinations), limit=_PENDING_BATCH
+            db, topics=tuple(config.destinations), limit=config.export_batch
         )
     )
-    media = {
-        (update.story_id, update.number): attachment
-        for _, update in updates
-        if (
-            attachment := _article_media(
-                db, update, sender=sender, single_media=config.single_media
-            )
-        )
-    }
-    code_blocks = _article_codes(db, updates, sender) if config.include_code else {}
+    for routed_topic, update in selected:
+        version = (update.story_id, update.number)
+        found = _story_extras(db, config, update, sender, sleep)
+        if found is None:
+            # Telegram asked to wait: send what is ready, compose the rest later.
+            count("digest_preparation", deferred_by_wait=1)
+            break
+        attachment, code = found
+        updates.append((routed_topic, update))
+        if attachment:
+            media[version] = attachment
+        if code:
+            code_blocks[version] = code
     entries = describe_digest_entries(db, config, updates, client=None)
     parts = render_topic_parts(
         entries,
@@ -321,7 +364,7 @@ def _pending_parts(
         code_blocks=code_blocks,
         debug=config.telegram_debug,
     )
-    rejected = trash_parts(db, config, now=now or _utc_now(), limit=_PENDING_BATCH)
+    rejected = trash_parts(db, config, now=now or _utc_now(), limit=config.export_batch)
     trash = {"rejected": len(rejected)} if config.trash else {}
     count("digest_preparation", entries=len(entries), parts=len(parts), **trash)
     return [*with_attachments(media, parts), *rejected]
@@ -388,8 +431,12 @@ def export_digest(
     clock: Callable[[], datetime] = _utc_now,
     sender: Sender | None = None,
     bot: Sender | None = None,
+    sleep: Callable[[float], None] = time.sleep,
 ) -> DispatchResult:
-    return _run_export(config, data_dir, clock, sender, bot, scheduled=False)
+    """Export pending news, waiting through Telegram's pause requests."""
+    return _run_export(
+        config, data_dir, clock, sender, bot, scheduled=False, sleep=sleep
+    )
 
 
 def export_test_digest(
@@ -642,12 +689,17 @@ def export_due_digest(
     clock: Callable[[], datetime] = _utc_now,
     sender: Sender | None = None,
     bot: Sender | None = None,
+    sleep: Callable[[float], None] = time.sleep,
 ) -> DispatchResult:
     if config.telegram_mode == "stream":
-        return _run_export(config, data_dir, clock, sender, bot, scheduled=False)
+        return _run_export(
+            config, data_dir, clock, sender, bot, scheduled=False, sleep=sleep
+        )
     if config.export_schedule is None:
         return DispatchResult()
-    return _run_export(config, data_dir, clock, sender, bot, scheduled=True)
+    return _run_export(
+        config, data_dir, clock, sender, bot, scheduled=True, sleep=sleep
+    )
 
 
 def collect_telegram_reactions(
@@ -679,6 +731,7 @@ def _run_export(
     bot: Sender | None,
     *,
     scheduled: bool,
+    sleep: Callable[[float], None],
 ) -> DispatchResult:
     database = data_dir / "gleanerd.sqlite3"
     if not database.exists():
@@ -737,27 +790,48 @@ def _run_export(
                 )
         if stage:
             with measure("digest_preparation"):
-                parts = _pending_parts(db, config, sender=sender, now=now)
+                parts = _pending_parts(db, config, sender=sender, now=now, sleep=sleep)
                 if parts:
                     stage_edition(
                         db, slot or _manual_edition_key(parts), parts, now=now
                     )
         result = DispatchResult()
-        if ready_to_send(db, clock()):
-            if sender is None:
-                sender = stack.enter_context(
-                    open_mtproto_sender(data_dir, destinations)
-                )
-            result = dispatch_pending(db, sender, clock=clock)
-        record_finished_editions(
-            db, config.destinations, now=clock(), summary=config.export_summary
+        # With a bot to send summaries, a new export to a channel waits for the
+        # previous summary; held parts go in the second round, once it is sent.
+        held = config.export_summary and (
+            bot is not None or bool(os.environ.get("GLEANERD_TELEGRAM_BOT_TOKEN"))
         )
-        if has_open_exports(db):
-            if sender is None:
-                sender = stack.enter_context(
-                    open_mtproto_sender(data_dir, destinations)
+        for round_number in range(2):
+            ready = ready_to_send(db, clock(), after_summaries=held)
+            handled = result.sent + result.retried + result.uncertain + result.rejected
+            if round_number and (not ready or handled >= config.export_batch):
+                break
+            if ready:
+                if sender is None:
+                    sender = stack.enter_context(
+                        open_mtproto_sender(data_dir, destinations)
+                    )
+                result = result + dispatch_pending(
+                    db,
+                    sender,
+                    clock=clock,
+                    limit=config.export_batch - handled,
+                    after_summaries=held,
+                    sleep=sleep,
                 )
-            _close_exports(db, config, sender, bot)
+            record_finished_editions(
+                db,
+                config.destinations,
+                now=clock(),
+                summary=config.export_summary,
+                problems=config.report_problems,
+            )
+            if has_open_exports(db):
+                if sender is None:
+                    sender = stack.enter_context(
+                        open_mtproto_sender(data_dir, destinations)
+                    )
+                _close_exports(db, config, sender, bot)
         return replace(
             result,
             uncertain=result.uncertain + recovered,
@@ -773,7 +847,7 @@ def _close_exports(
     if bot is None and config.export_summary:
         token = os.environ.get("GLEANERD_TELEGRAM_BOT_TOKEN")
         bot = BotSender(token) if token else None
-    return close_exports(db, reader, bot)
+    return close_exports(db, reader, bot, delete=config.delete_on_read)
 
 
 def _manual_edition_key(parts: Sequence[DigestPart]) -> str:
@@ -792,6 +866,7 @@ def _dispatch_line(result: DispatchResult) -> str:
     return (
         f"Telegram parts sent {result.sent}, awaiting retry {result.retried}, "
         f"uncertain {result.uncertain}, rejected {result.rejected}."
+        + (f" Telegram waits: {result.wait} s." if result.wait else "")
     )
 
 
@@ -1040,7 +1115,13 @@ async def _watch(
         if token := os.environ.get("GLEANERD_TELEGRAM_BOT_TOKEN"):
             owner = await client.get_peer_id("me")
             button = tasks.create_task(
-                serve_read_button(client, db, BotSender(token), owner)
+                serve_read_button(
+                    client,
+                    db,
+                    BotSender(token),
+                    owner,
+                    delete=config.delete_on_read,
+                )
             )
         else:
             button = None

@@ -81,7 +81,7 @@ class MtprotoSender:
             )
         requested = set(message_ids)
         readings = {
-            message.id: _own_reaction(message)
+            message.id: own_reaction(message)
             for message in fetched
             if isinstance(message, Message) and message.id in requested
         }
@@ -258,7 +258,7 @@ class MtprotoSender:
             return self._runner.run(wait_for(request, timeout=_TIMEOUT))
         except FloodWaitError as error:
             raise RetryDelivery(
-                "Telegram requested an MTProto wait.", retry_after=error.seconds
+                f"Telegram asked to wait {error.seconds} s.", retry_after=error.seconds
             ) from None
         except RPCError as error:
             if error.code == 401:
@@ -284,7 +284,7 @@ class MtprotoSender:
 _VARIATION_SELECTOR = "\ufe0f"
 
 
-def _own_reaction(message: Message) -> tuple[bool, str | None]:
+def own_reaction(message: Message) -> tuple[bool, str | None]:
     """Whether the reactions are readable, and the reader's latest one."""
     reactions = message.reactions
     if reactions is None:

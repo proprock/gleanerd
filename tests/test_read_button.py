@@ -8,10 +8,18 @@ import pytest
 from telethon import TelegramClient
 from telethon.errors import FloodWaitError
 from telethon.tl.functions.channels import ReadHistoryRequest
-from telethon.tl.types import InputPeerChannel
+from telethon.tl.types import (
+    InputPeerChannel,
+    Message,
+    MessageReactions,
+    PeerChannel,
+    ReactionCount,
+    ReactionEmoji,
+)
 
-from gleanerd.export.bot import BotSender, ButtonPress, read_button
+from gleanerd.export.bot import BotSender, ButtonPress, summary_keyboard
 from gleanerd.publications import Publication
+from gleanerd.reactions import register_reaction_target
 from gleanerd.sources.telegram_read import mark_sources_read, serve_read_button
 from gleanerd.storage import (
     Source,
@@ -22,6 +30,7 @@ from gleanerd.storage import (
     save_processing_result,
     save_publication,
     save_source,
+    summary_export,
 )
 
 _NOW = datetime(2026, 12, 15, tzinfo=UTC)
@@ -36,11 +45,25 @@ def db(tmp_path):
         yield db
 
 
-_CHANNEL = -100
+_CHANNEL = -100777
 
 
-def _post(db, source, message, *, sent_to=None, story=None):
-    """Store a post; with ``sent_to`` its story is delivered to that channel."""
+def _export(db, key, summary_id, channel=_CHANNEL):
+    """An export to ``channel`` whose summary with the button is ``summary_id``."""
+    db.execute(
+        "INSERT OR IGNORE INTO delivery_editions (edition_key, created_at) VALUES (?, ?)",
+        (key, _NOW.isoformat()),
+    )
+    db.execute(
+        """INSERT INTO channel_exports (destination, export_key, finished_at,
+            summary_status, summary_message_id, first_message_id, unread_at)
+        VALUES (?, ?, ?, 'sent', ?, ?, ?)""",
+        (str(channel), key, _NOW.isoformat(), summary_id, 1, _NOW.isoformat()),
+    )
+
+
+def _post(db, source, message, *, sent_to=None, story=None, export="e1", ids=None):
+    """Store a post; with ``sent_to`` its story goes there in ``export`` as ``ids``."""
     save_publication(db, Publication(source, str(message), f"Post {message}", _NOW))
     item = next(
         p
@@ -58,44 +81,72 @@ def _post(db, source, message, *, sent_to=None, story=None):
     )
     if sent_to is not None and first:
         key = f"part-{story_id}"
+        ids = ids or (message + 1000,)
         db.execute(
-            """INSERT INTO deliveries (destination, delivery_key, payload, status)
-            VALUES (?, ?, '{}', 'sent')""",
-            (str(sent_to), key),
+            "INSERT OR IGNORE INTO delivery_editions (edition_key, created_at) VALUES (?, ?)",
+            (export, _NOW.isoformat()),
+        )
+        db.execute(
+            """INSERT INTO deliveries (destination, delivery_key, payload, status,
+                message_id, message_ids, edition_key)
+            VALUES (?, ?, '{}', 'sent', ?, ?, ?)""",
+            (str(sent_to), key, ids[0], json.dumps(list(ids)), export),
         )
         db.execute(
             """INSERT INTO delivery_updates (story_id, number, destination, delivery_key)
             VALUES (?, 1, ?, ?)""",
             (story_id, str(sent_to), key),
         )
+        register_reaction_target(db, sent_to, ids, ((story_id, 1),))
 
 
-def test_a_source_is_marked_up_to_its_newest_original_sent_to_the_channel(db):
+def test_a_source_is_marked_up_to_its_newest_original_in_the_export(db):
     _post(db, "news", 10, sent_to=_CHANNEL)
-    _post(db, "news", 12, sent_to=_CHANNEL)
+    _post(db, "news", 12, sent_to=_CHANNEL, export="e2")
     _post(db, "news", 15, sent_to=-200)
     _post(db, "news", 13)
     _post(db, "blog", 7, sent_to=-200)
 
-    assert read_mark_targets(db, str(_CHANNEL)) == {"news": (1001, 12)}
+    assert read_mark_targets(db, str(_CHANNEL), "e1") == {"news": (1001, 10)}
+    assert read_mark_targets(db, str(_CHANNEL), "e2") == {"news": (1001, 12)}
 
 
 def test_a_repeat_behind_a_sent_story_counts_as_its_original(db):
     _post(db, "news", 10, sent_to=_CHANNEL)
     _post(db, "blog", 9, story="news10")
 
-    assert read_mark_targets(db, str(_CHANNEL)) == {
+    assert read_mark_targets(db, str(_CHANNEL), "e1") == {
         "news": (1001, 10),
         "blog": (1002, 9),
     }
 
 
+def _reacted(message_id, emoji):
+    reactions = MessageReactions(
+        results=[ReactionCount(reaction=ReactionEmoji(emoji), count=1, chosen_order=1)]
+    )
+    return Message(
+        id=message_id,
+        peer_id=PeerChannel(100),
+        date=_NOW,
+        message="",
+        reactions=reactions,
+    )
+
+
 class _Reader:
-    def __init__(self, flood_after=None):
+    """A fake reader client: marks sources read, reads reactions, deletes."""
+
+    def __init__(self, flood_after=None, flood_deletes=0, reactions=None):
         self.read = []
+        self.deleted = []
         self.flood_after = flood_after
+        self.flood_deletes = flood_deletes
+        self.reactions = reactions or {}
 
     async def get_input_entity(self, peer):
+        if isinstance(peer, int):
+            return peer
         return InputPeerChannel(peer.channel_id, 1)
 
     async def __call__(self, request):
@@ -105,17 +156,28 @@ class _Reader:
         self.read.append((request.channel.channel_id, request.max_id))
         return True
 
+    async def get_messages(self, channel, ids):
+        return [
+            _reacted(mid, self.reactions[mid]) for mid in ids if mid in self.reactions
+        ]
+
+    async def delete_messages(self, channel, ids):
+        if self.flood_deletes:
+            self.flood_deletes -= 1
+            raise FloodWaitError(request=None, capture=30)
+        self.deleted.append((channel, tuple(ids)))
+
 
 def test_marking_reads_each_source_once_and_remembers_it(db):
     _post(db, "news", 10, sent_to=_CHANNEL)
     _post(db, "blog", 4, sent_to=_CHANNEL)
     reader = cast(TelegramClient, _Reader())
 
-    assert asyncio.run(mark_sources_read(reader, db, _CHANNEL)) == (2, 0)
+    assert asyncio.run(mark_sources_read(reader, db, _CHANNEL, "e1")) == (2, 0)
     assert sorted(cast(_Reader, reader).read) == [(1001, 10), (1002, 4)]
-    assert asyncio.run(mark_sources_read(reader, db, _CHANNEL)) == (0, 0)
+    assert asyncio.run(mark_sources_read(reader, db, _CHANNEL, "e1")) == (0, 0)
     _post(db, "news", 11, sent_to=_CHANNEL)
-    assert read_mark_targets(db, str(_CHANNEL)) == {"news": (1001, 11)}
+    assert read_mark_targets(db, str(_CHANNEL), "e1") == {"news": (1001, 11)}
 
 
 def test_a_flood_wait_leaves_the_rest_for_a_later_press(db):
@@ -123,9 +185,11 @@ def test_a_flood_wait_leaves_the_rest_for_a_later_press(db):
     _post(db, "blog", 4, sent_to=_CHANNEL)
 
     assert asyncio.run(
-        mark_sources_read(cast(TelegramClient, _Reader(flood_after=1)), db, _CHANNEL)
+        mark_sources_read(
+            cast(TelegramClient, _Reader(flood_after=1)), db, _CHANNEL, "e1"
+        )
     ) == (1, 1)
-    assert len(read_mark_targets(db, str(_CHANNEL))) == 1
+    assert len(read_mark_targets(db, str(_CHANNEL), "e1")) == 1
 
 
 class _Bot(BotSender):
@@ -133,7 +197,7 @@ class _Bot(BotSender):
         super().__init__(_TOKEN)
         self.presses = presses
         self.answers = []
-        self.labels = []
+        self.keyboards = []
 
     def button_presses(self, offset):
         if not self.presses:
@@ -143,31 +207,206 @@ class _Bot(BotSender):
     def answer(self, callback_id, text):
         self.answers.append((callback_id, text))
 
-    def relabel(self, chat_id, message_id, text):
-        self.labels.append((chat_id, message_id, text))
+    def set_keyboard(self, chat_id, message_id, keyboard):
+        self.keyboards.append((chat_id, message_id, keyboard))
 
 
-def test_only_the_owners_press_marks_sources_read(db):
+_CLOCK = 1_000_000
+
+
+def _serve(db, reader, presses, *, delete, clock=_CLOCK):
+    """Press ``(data, summary)`` buttons; a bare summary is a confirmed delete."""
+    steps = []
+    for item in presses:
+        if isinstance(item, int):
+            steps += (
+                [("read", item), (f"confirm:{_CLOCK}", item)]
+                if delete
+                else [("read", item)]
+            )
+        else:
+            steps.append(item)
+    bot = _Bot(
+        [
+            ButtonPress(n, f"q{n}", 42, data, _CHANNEL, m)
+            for n, (data, m) in enumerate(steps, 1)
+        ]
+    )
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(
+            serve_read_button(
+                cast(TelegramClient, reader),
+                db,
+                bot,
+                42,
+                delete=delete,
+                clock=lambda: clock,
+            )
+        )
+    return bot
+
+
+def _results(bot):
+    """Answers other than the confirmation prompts."""
+    return [text for _, text in bot.answers if text != "Confirm to delete this export."]
+
+
+def test_only_the_owners_press_marks_its_export_read(db):
+    _export(db, "e1", 5)
     _post(db, "news", 10, sent_to=_CHANNEL)
     reader = _Reader()
     bot = _Bot(
         [
-            ButtonPress(1, "stranger", 99, "read", -100, 5),
-            ButtonPress(2, "other", 42, "something", -100, 5),
-            ButtonPress(3, "owner", 42, "read", -100, 5),
+            ButtonPress(1, "stranger", 99, "read", _CHANNEL, 5),
+            ButtonPress(2, "other", 42, "something", _CHANNEL, 5),
+            ButtonPress(3, "owner", 42, "read", _CHANNEL, 5),
+            ButtonPress(4, "lost", 42, "read", _CHANNEL, 77),
         ]
     )
 
     with pytest.raises(asyncio.CancelledError):
         asyncio.run(serve_read_button(cast(TelegramClient, reader), db, bot, 42))
 
-    assert reader.read == [(1001, 10)]
+    assert reader.read == [(1001, 10)] and reader.deleted == []
     assert bot.answers == [
-        ("stranger", "Только для владельца."),
-        ("owner", "Отмечено каналов: 1."),
+        ("stranger", "Only the owner can."),
+        ("owner", "Sources marked read: 1."),
+        ("lost", "Unknown export."),
     ]
-    ((chat, message, label),) = bot.labels
-    assert (chat, message) == (-100, 5) and label.startswith("✅ Прочитано ")
+    ((chat, message, keyboard),) = bot.keyboards
+    (row,) = keyboard["inline_keyboard"]
+    assert (chat, message) == (_CHANNEL, 5)
+    assert row[0] == {"text": "⬆ First news", "url": "https://t.me/c/777/1"}
+    assert row[1]["text"].startswith("✅ Read ") and "style" not in row[1]
+    assert db.execute("SELECT read_at FROM channel_exports").fetchone()[0]
+
+
+def _three_exports(db):
+    """Exports e1..e3 (oldest first), summaries 11, 21, 31; e2 holds an album."""
+    _export(db, "e1", 11)
+    _post(db, "news", 10, sent_to=_CHANNEL, export="e1", ids=(1,))
+    _post(db, "blog", 4, sent_to=_CHANNEL, export="e1", ids=(2,))
+    _export(db, "e2", 21)
+    _post(db, "news", 20, sent_to=_CHANNEL, export="e2", ids=(12, 13, 14))
+    _export(db, "e3", 31)
+    _post(db, "news", 30, sent_to=_CHANNEL, export="e3", ids=(22,))
+    _post(db, "blog", 8, sent_to=_CHANNEL, export="e3", ids=(23,))
+    return {11: (1, 2), 21: (12, 13, 14), 31: (22, 23)}
+
+
+@pytest.mark.parametrize(
+    "order",
+    [(31, 21, 11), (11, 21, 31), (21, 31, 11)],
+    ids=["newest-first", "oldest-first", "middle-first"],
+)
+def test_each_press_deletes_only_its_own_export(db, order):
+    exports = _three_exports(db)
+    reader = _Reader()
+
+    bot = _serve(db, reader, list(order), delete=True)
+
+    assert reader.deleted == [
+        step
+        for summary in order
+        for step in ((_CHANNEL, exports[summary]), (_CHANNEL, (summary,)))
+    ]
+    assert len(_results(bot)) == 3
+    assert all(text.endswith(" Export deleted.") for text in _results(bot))
+    # Telegram keeps the newest mark per source, whatever the press order.
+    marks = {}
+    for channel, mark in reader.read:
+        assert mark > marks.get(channel, 0)
+        marks[channel] = mark
+    assert marks == {1001: 30, 1002: 8}
+    assert all(summary_export(db, _CHANNEL, summary) is None for summary in exports)
+
+
+def test_pressing_an_older_export_marks_only_its_own_originals(db):
+    _three_exports(db)
+    reader = _Reader()
+
+    _serve(db, reader, [11], delete=True)
+
+    assert sorted(reader.read) == [(1001, 10), (1002, 4)]
+    assert summary_export(db, _CHANNEL, 21) == ("e2", 1)
+    assert summary_export(db, _CHANNEL, 31) == ("e3", 1)
+
+
+def test_the_owners_reactions_are_saved_before_the_export_is_deleted(db):
+    _three_exports(db)
+    reader = _Reader(reactions={12: "👍", 2: "👎"})
+
+    _serve(db, reader, [21], delete=True)
+
+    rows = db.execute(
+        """SELECT o.message_id, o.reaction, t.active FROM telegram_reaction_observations o
+        JOIN telegram_reaction_targets t USING (destination, message_id)"""
+    ).fetchall()
+    assert [tuple(row) for row in rows] == [(12, "👍", 0)]
+    assert (
+        db.execute(
+            "SELECT count(*) FROM telegram_reaction_targets WHERE active = 1"
+        ).fetchone()[0]
+        == 4
+    )
+
+
+def test_a_wait_while_deleting_keeps_the_button_for_another_press(db):
+    _three_exports(db)
+    reader = _Reader(flood_deletes=1)
+
+    bot = _serve(db, reader, [21, 21], delete=True)
+
+    assert _results(bot) == [
+        "Sources marked read: 1. Not deleted: press again later.",
+        "Sources marked read: 0. Export deleted.",
+    ]
+    assert reader.deleted == [(_CHANNEL, (12, 13, 14)), (_CHANNEL, (21,))]
+    assert summary_export(db, _CHANNEL, 21) is None
+
+
+def test_without_delete_on_read_nothing_is_deleted(db):
+    _three_exports(db)
+    reader = _Reader()
+
+    _serve(db, reader, [21], delete=False)
+
+    assert reader.deleted == []
+    assert summary_export(db, _CHANNEL, 21) == ("e2", 1)
+
+
+def test_a_delete_press_only_asks_for_confirmation(db):
+    _three_exports(db)
+    reader = _Reader()
+
+    bot = _serve(db, reader, [("read", 21)], delete=True)
+
+    assert reader.read == [] and reader.deleted == []
+    ((_, message, keyboard),) = bot.keyboards
+    assert message == 21
+    assert keyboard == summary_keyboard(None, confirm_stamp=_CLOCK)
+
+
+def test_cancel_restores_the_buttons_and_keeps_the_export(db):
+    _three_exports(db)
+    reader = _Reader()
+
+    bot = _serve(db, reader, [("read", 21), ("cancel", 21)], delete=True)
+
+    assert reader.read == [] and reader.deleted == []
+    assert bot.keyboards[-1][2] == summary_keyboard("https://t.me/c/777/1", delete=True)
+    assert _results(bot) == ["Cancelled."]
+
+
+def test_a_late_confirmation_deletes_nothing(db):
+    _three_exports(db)
+    reader = _Reader()
+
+    bot = _serve(db, reader, [21], delete=True, clock=_CLOCK + 31)
+
+    assert reader.read == [] and reader.deleted == []
+    assert _results(bot) == ["Expired: press again."]
+    assert summary_export(db, _CHANNEL, 21) == ("e2", 1)
 
 
 def test_bot_requests_carry_the_button_and_parse_presses(monkeypatch):
@@ -193,8 +432,8 @@ def test_bot_requests_carry_the_button_and_parse_presses(monkeypatch):
     monkeypatch.setattr(BotSender, "_request", request)
     bot = BotSender(_TOKEN)
 
-    assert bot.send(-100, "Summary", reply_markup=read_button()) == 3
-    assert calls[0][1]["reply_markup"] == read_button()
+    assert bot.send(-100, "Summary", reply_markup=summary_keyboard(None)) == 3
+    assert calls[0][1]["reply_markup"] == summary_keyboard(None)
     first, second = bot.button_presses(None)
     method, data, max_reply = calls[1]
     assert method == "getUpdates" and data["limit"] == 20
@@ -203,7 +442,7 @@ def test_bot_requests_carry_the_button_and_parse_presses(monkeypatch):
     assert second.update_id == 9 and not second.callback_id
 
 
-def test_a_bot_summary_carries_the_read_button(db, monkeypatch):
+def test_a_bot_summary_carries_the_link_and_read_buttons(db, monkeypatch):
     from gleanerd.export.summary import close_exports
 
     sent = []
@@ -215,16 +454,27 @@ def test_a_bot_summary_carries_the_read_button(db, monkeypatch):
     monkeypatch.setattr(BotSender, "_request", request)
     db.execute(
         """INSERT INTO channel_exports
-        (destination, export_key, finished_at, summary_html, summary_status, unread_at)
-        VALUES ('-100', 'k', '2026-12-15', 'Summary', 'pending', '2026-12-15')"""
+        (destination, export_key, finished_at, summary_html, summary_status,
+         first_message_id, unread_at)
+        VALUES ('-100123', 'k', '2026-12-15', 'Summary', 'pending', 5, '2026-12-15')"""
     )
 
     class Reader:
         def mark_unread(self, destination):
             raise AssertionError("The channel was already marked unread")
 
-    assert close_exports(db, Reader(), BotSender(_TOKEN)) == (7,)
-    assert sent[0]["reply_markup"] == read_button()
+    assert close_exports(db, Reader(), BotSender(_TOKEN), delete=True) == (7,)
+    assert sent[0]["reply_markup"] == {
+        "inline_keyboard": [
+            [
+                {"text": "⬆ First news", "url": "https://t.me/c/123/5"},
+                {"text": "🗑 Read & delete", "callback_data": "read", "style": "danger"},
+            ]
+        ]
+    }
+    assert summary_keyboard(None)["inline_keyboard"] == [
+        [{"text": "✅ Mark read", "callback_data": "read"}]
+    ]
 
 
 def test_a_large_update_reply_is_still_parsed():

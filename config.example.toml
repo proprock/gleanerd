@@ -135,6 +135,15 @@ single_media = false
 include_code = false
 # Send each article as text with every source link numbered and the story ID below.
 debug = false
+# The summary button also deletes its export (posts, summary, button) after
+# marking the sources read and saving your reactions.
+delete_on_read = false
+# Stories composed into messages and messages sent per export run; the rest
+# waits for the next run.
+batch_size = 100
+# Add problems since the previous summary, such as sends retried with a
+# growing pause, to the bot summary.
+report_problems = false
 # Source link text: "Channel: first sentence of the post", cut to this many characters.
 link_title_length = 120
 # Set to "stream" to send each nonempty cycle. Remove export.schedule first.

@@ -5,7 +5,7 @@ from html import escape
 from typing import Protocol
 
 from gleanerd.config import ConfigError, Destination
-from gleanerd.digest import DigestEntry, is_source_url
+from gleanerd.digest import DigestEntry, SourceLink, is_source_url
 
 TELEGRAM_TEXT_LIMIT = 4096
 TELEGRAM_CAPTION_LIMIT = 1024
@@ -117,18 +117,29 @@ def _render_parts(
     html: list[str] = []
     updates: list[StoryVersion] = []
     units = html_bytes = 0
+    current: object = None
 
     def part() -> DigestPart:
         return DigestPart(topic, destination, "\n\n".join(html), units, tuple(updates))
 
+    # A message holds news of one source, under a line linking that source;
+    # each source's news is kept together, in order of its first news.
+    order: dict[object, int] = {}
+    for entry in entries:
+        order.setdefault(_source_key(entry), len(order))
+    entries = sorted(entries, key=lambda entry: order[_source_key(entry)])
     for entry in entries:
         version = (entry.story_id, entry.number)
+        key = _source_key(entry)
+        header = _source_header(entry)
+        header_units = _units(header[0]) + 1 if header else 0
+        header_bytes = len(header[1].encode()) + 1 if header else 0
         entry_limit = (
             min(max_units, TELEGRAM_CAPTION_LIMIT)
             if version in album_versions
             else max_units
-        )
-        body, size = _render_entry(entry, entry_limit)
+        ) - header_units
+        body, size = _render_entry(entry, entry_limit, header_source=key)
         if (code := code_blocks.get(version)) and len(code) <= 1000:
             code_size = _units(code) + 2
             body_with_code = body + f"\n\n<pre>{escape(code, quote=False)}</pre>"
@@ -140,7 +151,8 @@ def _render_parts(
                 size += code_size
         body_bytes = len(body.encode())
         if html and (
-            updates[-1] in album_versions
+            key != current
+            or updates[-1] in album_versions
             or version in album_versions
             or units + 2 + size > max_units
             or html_bytes + 2 + body_bytes > _TELEGRAM_HTML_LIMIT
@@ -149,6 +161,12 @@ def _render_parts(
             html.clear()
             updates.clear()
             units = html_bytes = 0
+        if not html and header:
+            # The source line and the first news share the first block.
+            body = header[1] + "\n" + body
+            size += header_units
+            body_bytes += header_bytes
+        current = key
         separator = 2 if html else 0
         units += size + separator
         html_bytes += body_bytes + separator
@@ -242,17 +260,49 @@ def _small_debug_parts(
     ]
 
 
-def _render_entry(entry: DigestEntry, max_units: int) -> tuple[str, int]:
+def _lead_link(entry: DigestEntry) -> SourceLink | None:
+    return next(
+        (
+            link
+            for link in entry.source_links
+            if is_source_url(link.url)
+            and len(_anchor("1", link.url).encode()) <= _TELEGRAM_HTML_LIMIT
+        ),
+        None,
+    )
+
+
+def _source_key(entry: DigestEntry) -> str | None:
+    """The source of an entry's first link, which heads its message."""
+    lead = _lead_link(entry)
+    return lead.source_id if lead else None
+
+
+def _source_header(entry: DigestEntry) -> tuple[str, str] | None:
+    """The plain and HTML line naming the entry's source, linked when public."""
+    lead = _lead_link(entry)
+    if lead is None:
+        return None
+    name = lead.channel_name
+    url = lead.channel_url
+    return name, _anchor(name, url) if url else escape(name, quote=False)
+
+
+def _link_labels(link: SourceLink, header_source: str | None) -> tuple[str, ...]:
+    """Labels from shortest to longest: the header's source needs no name."""
+    if link.source_id == header_source:
+        return (link.headline,) if link.headline else ()
+    return tuple(
+        dict.fromkeys(label for label in (link.label, link.channel_label) if label)
+    )
+
+
+def _render_entry(
+    entry: DigestEntry, max_units: int, *, header_source: str | None = None
+) -> tuple[str, int]:
     description = entry.description.strip()
     links = [
-        (
-            tuple(
-                dict.fromkeys(
-                    label for label in (link.label, link.channel_label) if label
-                )
-            ),
-            link.url,
-        )
+        (_link_labels(link, header_source), link.url)
         for link in entry.source_links
         if is_source_url(link.url)
         and len(_anchor("1", link.url).encode()) <= _TELEGRAM_HTML_LIMIT
@@ -261,9 +311,8 @@ def _render_entry(entry: DigestEntry, max_units: int) -> tuple[str, int]:
         body = _shorten(description or entry.source_id or "…", max_units)
         return escape(body, quote=False), _units(body)
 
-    # A numbered list keeps adjacent links apart; the number stays outside
-    # the link so only the label opens the source. The description keeps its
-    # room; only the first link may shorten it.
+    # One link per line. The description keeps its room; only the first link
+    # may shorten it.
     separator = 2 if description else 0
     anchors, link_units, anchor_bytes = _fit_links(
         links,
@@ -290,7 +339,7 @@ _BARE_LINK = "link"
 def _fit_links(
     links: list[tuple[tuple[str, ...], str]], max_units: int, max_bytes: int
 ) -> tuple[list[str], int, int]:
-    """Numbered source list items with the longest labels that fit.
+    """Source link lines with the longest labels that fit.
 
     Keep as many links as possible with bare labels first (the first link
     always), then widen labels (channel, then headline) in link order while
@@ -299,13 +348,9 @@ def _fit_links(
 
     def item(index: int, label: str, url: str) -> tuple[str, int, int]:
         # Every item but the first adds a line break before it.
-        text = f"{index + 1}. " + _anchor(label, url)
+        text = _anchor(label, url)
         gap = 1 if index else 0
-        return (
-            text,
-            gap + _units(f"{index + 1}. ") + _units(label),
-            gap + len(text.encode()),
-        )
+        return text, gap + _units(label), gap + len(text.encode())
 
     chosen: list[tuple[str, int, int]] = []
     units = size = 0
