@@ -232,6 +232,11 @@ def test_cli_listener_registers_new_messages_and_edits(
         async def is_bot(self):
             return False
 
+        async def iter_dialogs(self):
+            # The channel is not among the dialogs: it is resolved on its own.
+            for _ in ():
+                yield
+
         async def get_entity(self, reference):
             assert reference == "@example_public"
             return _channel(1234, "example_public")
@@ -631,3 +636,92 @@ def test_failed_history_page_leaves_saved_cursor_and_rows_unchanged(tmp_path):
 
         assert read_history_cursor(db, "news") == 10
         assert pending_publications(db, limit=10) == []
+
+
+class _DialogClient:
+    """A fake reader client that only knows its dialogs; other calls fail."""
+
+    def __init__(self, posts=()):
+        self.posts = list(posts)
+        self.history_reads = []
+        self.handlers = []
+
+    async def get_entity(self, reference):
+        raise AssertionError("a known channel is not requested again")
+
+    async def get_messages(self, channel, *, limit, min_id, reverse, offset_id=0):
+        self.history_reads.append(min_id)
+        return [post for post in self.posts if post.id > min_id][:limit]
+
+    def add_event_handler(self, handler, builder):
+        self.handlers.append(builder)
+
+
+def _watch_known(tmp_path, client, *, top, catch_up=True):
+    from gleanerd.config import TelegramHistory
+    from gleanerd.sources.telegram import DialogState, watch_channel
+
+    path = tmp_path / "test.sqlite3"
+    with closing(open_database(path)) as db:
+        save_source(db, Source("news", "telegram", "1234", cursor="10"))
+        asyncio.run(
+            watch_channel(
+                client,
+                db,
+                "news",
+                -1000000001234,
+                frozenset(),
+                set(),
+                timedelta(minutes=5),
+                TelegramHistory(catch_up=catch_up),
+                dialogs={1234: DialogState(_CHANNEL, top_id=top, read_through=None)},
+            )
+        )
+        return [
+            item.publication.native_id for item in pending_publications(db, limit=10)
+        ]
+
+
+def test_a_channel_without_new_posts_reads_no_history(tmp_path):
+    client = _DialogClient()
+
+    assert _watch_known(tmp_path, client, top=10) == []
+    assert client.history_reads == []
+    assert len(client.handlers) == 2
+
+
+def test_a_channel_with_new_posts_reads_after_its_position(tmp_path):
+    client = _DialogClient([_post(11), _post(12)])
+
+    assert _watch_known(tmp_path, client, top=12) == ["11", "12"]
+    assert client.history_reads == [10]
+
+
+def test_skipping_catch_up_reads_no_history_and_keeps_the_position(tmp_path):
+    from gleanerd.storage import read_history_cursor
+
+    client = _DialogClient([_post(11), _post(12)])
+
+    assert _watch_known(tmp_path, client, top=12, catch_up=False) == []
+    assert client.history_reads == []
+    assert len(client.handlers) == 2
+    with closing(open_database(tmp_path / "test.sqlite3")) as db:
+        assert read_history_cursor(db, "news") == 10
+
+
+def test_dialogs_give_each_joined_channel_its_newest_post_and_read_position():
+    from gleanerd.sources.telegram import read_dialogs
+
+    group = Channel(77, "Group", ChatPhotoEmpty(), _DATE, megagroup=True)
+
+    class Client:
+        async def iter_dialogs(self):
+            for entity, top in ((_CHANNEL, 40), (group, 5)):
+                yield SimpleNamespace(
+                    entity=entity,
+                    message=SimpleNamespace(id=top),
+                    dialog=SimpleNamespace(read_inbox_max_id=33),
+                )
+
+    (state,) = asyncio.run(read_dialogs(Client())).values()
+    assert (state.channel.id, state.top_id, state.read_through) == (1234, 40, 33)

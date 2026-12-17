@@ -402,3 +402,33 @@ def test_an_output_channel_in_two_folders_is_skipped_not_an_error(tmp_path):
             discover_folder_sources(cast(TelegramClient, client), config, db)
         )
     assert groups == {"it": {}, "politics": {}}
+
+
+def test_folder_members_among_the_dialogs_are_not_requested(tmp_path):
+    from gleanerd.sources.telegram_folders import discover_folder_sources
+
+    config = _config(
+        tmp_path,
+        """
+        [telegram.folders.tech]
+        title = "IT"
+        """,
+    )
+    folder = DialogFilter(
+        8,
+        TextWithEntities("IT", []),
+        pinned_peers=[],
+        include_peers=[InputPeerChannel(1001, 1), InputPeerChannel(1002, 1)],
+        exclude_peers=[],
+    )
+    known = _channel(1001, "known_channel")
+    client = _FolderClient(folder, [_channel(1002, "other_channel")])
+
+    with closing(open_database(tmp_path / "pilot.sqlite3")) as db:
+        groups = asyncio.run(
+            discover_folder_sources(
+                cast(TelegramClient, client), config, db, {1001: known}
+            )
+        )
+
+    assert set(groups["tech"].values()) == {-1000000001001, -1000000001002}

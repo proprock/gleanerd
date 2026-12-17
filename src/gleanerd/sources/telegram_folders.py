@@ -1,5 +1,6 @@
 import json
 import sys
+from collections.abc import Mapping
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -54,7 +55,9 @@ def _in_broadcast_filter(dialog: Dialog, folder: DialogFilter) -> bool:
 
 
 async def _folder_channels(
-    client: TelegramClient, folder: DialogFilter | DialogFilterChatlist
+    client: TelegramClient,
+    folder: DialogFilter | DialogFilterChatlist,
+    known: Mapping[int, Channel],
 ) -> dict[int, Channel]:
     channels = {}
     excluded = (
@@ -85,6 +88,9 @@ async def _folder_channels(
     for channel_id, peer in included.items():
         if channel_id in channels:
             continue
+        if channel_id in known:
+            channels[channel_id] = known[channel_id]
+            continue
         try:
             channel = await client.get_entity(peer)
         except (ValueError, ChannelInvalidError, ChannelPrivateError) as error:
@@ -101,8 +107,15 @@ async def _folder_channels(
 
 
 async def discover_folder_sources(
-    client: TelegramClient, config: Config, db: Connection
+    client: TelegramClient,
+    config: Config,
+    db: Connection,
+    known: Mapping[int, Channel] | None = None,
 ) -> dict[str, dict[str, int]]:
+    """Map each configured folder to its member channels.
+
+    ``known`` channels (joined dialogs by ID) are taken without a request.
+    """
     if not config.telegram_folders:
         return {}
     response = await client(GetDialogFiltersRequest())
@@ -125,7 +138,7 @@ async def discover_folder_sources(
             raise TelegramSourceError(
                 f"Telegram folder '{key}' requires exactly one matching folder title."
             )
-        channels = await _folder_channels(client, matches[0])
+        channels = await _folder_channels(client, matches[0], known or {})
         members = {}
         for channel in channels.values():
             destinations = channel_destinations(channel)

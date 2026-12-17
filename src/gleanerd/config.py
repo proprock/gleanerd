@@ -120,13 +120,17 @@ class TelegramHistory:
     zero it imports its ``initial`` most recent posts; with both zero it only
     saves the position, so the channel starts with posts published after it.
     With ``unread``, the first import also skips posts the reader has already
-    read in Telegram; the other limits still apply.
+    read in Telegram; the other limits still apply. Without ``catch_up`` (the
+    ``--skip-catch-up`` option, not a configuration key) a channel with a
+    saved position reads no history at start: posts published while the
+    listener was stopped are read by the next start with catch-up.
     """
 
     page_size: int = 50
     initial: int = 0
     initial_hours: int = 24
     unread: bool = False
+    catch_up: bool = True
 
 
 def telegram_history_page_size(value: object, label: str) -> int:

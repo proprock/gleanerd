@@ -362,6 +362,7 @@ All commands take `--config .local/config.toml`.
 | `--listen-telegram` | Run the Telegram listener |
 | `--telegram-page-size N` | With `--listen-telegram`: posts per history request |
 | `--telegram-initial-history N` | With `--listen-telegram`: overrides `initial_history` for one run |
+| `--skip-catch-up` | With `--listen-telegram`: read no channel history at start (for frequent restarts) |
 | `--status` | Source health and hashtags, pending counts, rejected and uncertain deliveries |
 | `--set-source-tag SOURCE TAG` | Rename a source's hashtag (source keys as `--status` lists them) |
 | `--preview-digest` | Show destinations and HTML of the next edition without reserving |
@@ -389,7 +390,11 @@ start. With `initial_history_unread = true` the first import also skips
 posts the reader has already read in Telegram (the channel's read mark at that
 moment); the hours and count limits still apply. Later starts recover newer
 history from the saved cursor, not from the read mark, in pages of
-`history_page_size` posts. Live posts, captions and edits are stored as they arrive. Albums
+`history_page_size` posts. At start the listener reads the dialog list once
+(100 dialogs per request) and takes each joined channel, its newest post and
+its read mark from it, so only channels with posts after their saved position
+read history. With `--skip-catch-up` no channel with a saved position reads
+history at that start; the next start without it reads what was missed. Live posts, captions and edits are stored as they arrive. Albums
 settle for five seconds before processing.
 
 ```toml

@@ -127,8 +127,10 @@ from gleanerd.reactions import (
 )
 from gleanerd.sources.rss import cached_publications, open_feed_cache, refresh_feed
 from gleanerd.sources.telegram import (
+    DialogState,
     TelegramSourceError,
     open_user_client,
+    read_dialogs,
     wait_for_disconnect,
     watch_channel,
 )
@@ -1210,10 +1212,25 @@ async def _listen(
                 print(note, flush=True)
         config = apply_topic_channels(config, data_dir)
         outputs = config.export_channels.union(config.destinations.values())
+        try:
+            dialogs = await read_dialogs(client)
+        except (RPCError, OSError) as error:
+            # Each channel is then resolved and read on its own.
+            print(
+                "The Telegram dialog list was not read; each source channel is "
+                f"requested on its own. {describe(error)}",
+                file=sys.stderr,
+            )
+            dialogs = {}
         with closing(open_database(data_dir / "gleanerd.sqlite3")) as db:
             if config.telegram_folders:
                 try:
-                    groups = await discover_folder_sources(client, config, db)
+                    groups = await discover_folder_sources(
+                        client,
+                        config,
+                        db,
+                        {key: state.channel for key, state in dialogs.items()},
+                    )
                 except TelegramSourceError as error:
                     save_folder_sources(config, data_dir, {})
                     if not inputs:
@@ -1236,7 +1253,14 @@ async def _listen(
             fail_stale_requests(db)
             with share_listener_client(client, asyncio.get_running_loop()):
                 await _watch(
-                    client, db, config, inputs, outputs, claimed_channels, data_dir
+                    client,
+                    db,
+                    config,
+                    inputs,
+                    outputs,
+                    claimed_channels,
+                    data_dir,
+                    dialogs,
                 )
 
 
@@ -1248,6 +1272,7 @@ async def _watch(
     outputs: AbstractSet[Destination],
     claimed_channels: set[int],
     data_dir: Path,
+    dialogs: Mapping[int, DialogState],
 ) -> None:
     async with asyncio.TaskGroup() as tasks:
         requests = tasks.create_task(_serve_telegram_requests(config, data_dir))
@@ -1275,6 +1300,7 @@ async def _watch(
                     claimed_channels,
                     _RETRY_DELAY,
                     config.telegram_history,
+                    dialogs=dialogs,
                 )
             )
             for source_id, reference in inputs.items()
@@ -1309,6 +1335,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         type=int,
         metavar="COUNT",
         help="Read Telegram history COUNT posts at a time (1 to 100).",
+    )
+    parser.add_argument(
+        "--skip-catch-up",
+        action="store_true",
+        help=(
+            "With --listen-telegram: read no channel history at start, only new "
+            "posts; the next start without it reads what was missed."
+        ),
     )
     parser.add_argument(
         "--telegram-initial-history",
@@ -1460,9 +1494,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.test_digest_source and args.test_digest_limit is not None:
         parser.error("--test-digest-source sets the sample size.")
     history_options = (args.telegram_page_size, args.telegram_initial_history)
-    if not args.listen_telegram and history_options != (None, None):
+    if not args.listen_telegram and (
+        history_options != (None, None) or args.skip_catch_up
+    ):
         parser.error(
-            "--telegram-page-size and --telegram-initial-history require --listen-telegram."
+            "--telegram-page-size, --telegram-initial-history and --skip-catch-up "
+            "require --listen-telegram."
         )
     try:
         if args.telegram_page_size is not None:
@@ -1573,6 +1610,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 history = replace(history, page_size=args.telegram_page_size)
             if args.telegram_initial_history is not None:
                 history = replace(history, initial=args.telegram_initial_history)
+            if args.skip_catch_up:
+                history = replace(history, catch_up=False)
             config = replace(config, telegram_history=history)
             asyncio.run(listen_telegram(config))
             return 0
