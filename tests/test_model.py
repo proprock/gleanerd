@@ -148,6 +148,30 @@ def test_topic_choice_sends_a_closed_list_and_shortens_the_reason():
     assert schema["properties"]["topic"]["enum"] == ["science", "games", None]
 
 
+def test_topic_choice_asks_for_the_reason_before_the_topic():
+    from gleanerd.model import ModelClient, ModelSettings, ModelSource
+
+    endpoint = _Endpoint(
+        json.dumps({"reason": "About a telescope.", "topic": "science"})
+    )
+    client = ModelClient(
+        ModelSettings("http://127.0.0.1:8080/v1", "fixture"), opener=endpoint
+    )
+
+    client.choose_topic(
+        ModelSource(1, "A new telescope.", "local"), {"science": "Science"}
+    )
+
+    ((request, _),) = endpoint.requests
+    body = json.loads(request.data)
+    schema = body["response_format"]["json_schema"]["schema"]
+    # Local models generate properties in schema order.
+    assert list(schema["properties"]) == ["reason", "topic"]
+    assert schema["required"] == ["reason", "topic"]
+    instructions = body["messages"][0]["content"]
+    assert instructions.index("reason") < instructions.index("topic (")
+
+
 def test_embeddings_use_the_configured_model_on_the_same_endpoint():
     from gleanerd.model import ModelClient, ModelSettings
 

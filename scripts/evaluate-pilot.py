@@ -492,7 +492,6 @@ def _load_fixture(sample: str = "all") -> dict:
     fixture["publications"].extend(releases)
     for term in ("Unreal Engine", "Astra"):
         fixture["topics"]["technology"]["keywords"].append(term)
-        fixture["interests"]["include"].append(term)
     for row in releases:
         if row["role"] == "original":
             fixture["stream_expectations"][row["id"]] = {
@@ -590,7 +589,6 @@ def main() -> None:
         settings,
         sources={case.source: {"processing": "local"} for case in (*history, *cases)},
         topics=fixture["topics"],
-        interests=fixture["interests"],
         destinations={
             topic: -1000000000000 - number
             for number, topic in enumerate(fixture["topics"], 1)

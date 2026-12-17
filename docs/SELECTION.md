@@ -8,7 +8,10 @@ records what the pilot showed, proposes topics defined as sets of named
 criteria (option A), describes a smaller alternative (option B) and defines
 the comparison that decides between them.
 
-## Current behavior
+## Behavior during the pilot
+
+L116 and S12 have since changed items 1 and 3: `[interests]` is removed, and
+ignore criteria reject a story at selection.
 
 1. **`[interests]`** is a literal filter that runs before topic choice.
    `include` must match, `exclude` rejects, and `exceptions` override an
@@ -260,4 +263,5 @@ topic of the folder plus an explicit "uncertain" answer. It should run on
 labels collected through the L117 questionnaire, after hard items are left
 out.
 
-The owner accepted this recommendation.
+The owner accepted this recommendation. L116 applied item 1 and S12 items 2
+and 4; L118 covers item 3.

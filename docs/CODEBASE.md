@@ -89,12 +89,11 @@ and owns its own polling and recovery rules.
    back to the lead. `processing.announcement_max_chars` caps the length.
 7. **Selection.** A story is routed among the topics of the input folder of
    its first post. A story whose every publication matched an ignore
-   criterion, and none a highlight, is rejected first. Literal exclusions,
-   inclusions and exceptions filter it next; the local model may confirm a paraphrased exception. A fixed folder
+   criterion, and none a highlight, is rejected first. A fixed folder
    sends it to its one topic, rejecting it without a `require` marker.
    Otherwise embeddings rank the folder's topics by description plus keyword
    weight; a clear lead decides, and the chat model picks a close call from
-   the three closest topics or none. None goes to the folder's `uncertain`
+   the three closest topics or none, stating its reason first. None goes to the folder's `uncertain`
    topic with `keep_uncertain`, else it is rejected. Each story gets one
    primary topic.
 8. **Export.** Each primary topic renders to Telegram HTML parts for its

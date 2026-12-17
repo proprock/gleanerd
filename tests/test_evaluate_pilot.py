@@ -464,7 +464,6 @@ def test_two_candidate_replay_retains_both_releases_and_all_sources(pilot, tmp_p
     cases = [pilot["Case"](**item) for item in fixture["publications"]]
     config = Config(
         sources={case.source: {"processing": "local"} for case in cases},
-        interests=fixture["interests"],
         topics=fixture["topics"],
         destinations={"technology": -1001234567890},
         comparison=ComparisonSettings(candidate_limit=2),

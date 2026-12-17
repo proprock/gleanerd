@@ -97,11 +97,6 @@ channel = "https://t.me/example_science"
 # channel_title = "Mirror digests"
 # require = ["Digest of the hour"]
 
-[interests]
-include = ["operating system", "astronomy research"]
-exclude = ["advertising"]
-exceptions = ["pricing change", "pricing changes"]
-
 [processing]
 # Set to "observe" for measurements or "apply" to enable source criteria.
 # criteria_mode = "off"

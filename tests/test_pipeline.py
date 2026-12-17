@@ -967,7 +967,6 @@ _CONFIG_criteria_application = Config(
         source: {"processing": "local"} for source in ("news", "filtered", "featured")
     },
     topics={"science": {"keywords": ["telescope"]}},
-    interests={"include": ["telescope"], "exclude": ["sponsored"]},
     destinations={"science": _DESTINATION},
     criteria={"promoted": "The reader follows this feature.", "filter": "A promotion."},
     source_criteria={
@@ -1206,10 +1205,10 @@ def test_highlighted_exact_copy_reselects_an_existing_excluded_story(tmp_path):
     client = ModelClient(
         ModelSettings("http://127.0.0.1:8080/v1", "fixture"), opener=endpoint
     )
-    original = _publication("news", 1, "Sponsored telescope launch footage.")
+    original = _publication("filtered", 1, "Sponsored telescope launch footage.")
     highlighted_copy = _publication("featured", 1, original.text)
     with closing(open_database(tmp_path / "gleanerd.sqlite3")) as db:
-        for source in ("news", "featured"):
+        for source in ("filtered", "featured"):
             save_source(db, Source(source, "rss", f"https://news.example.org/{source}"))
 
         save_publication(db, original)

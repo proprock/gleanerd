@@ -51,15 +51,12 @@ class TopicRule:
 
 
 @dataclass(frozen=True)
-class InterestProfile:
-    include: tuple[str, ...]
-    exclude: tuple[str, ...]
-    exceptions: tuple[str, ...]
+class FolderProfile:
     topics: tuple[TopicRule, ...]
 
 
-def load_profile(config: Config, folder: str | None = None) -> InterestProfile:
-    """The reader's interests with the chosen topics of one input folder.
+def load_profile(config: Config, folder: str | None = None) -> FolderProfile:
+    """The topics chosen among for the stories of one input folder.
 
     Uncertain and fixed-folder topics are not chosen, so they are left out.
     """
@@ -79,12 +76,7 @@ def load_profile(config: Config, folder: str | None = None) -> InterestProfile:
         text = title if description == title else f"{title}: {description}"
         keywords = _rules(raw.get("keywords", []), f"{key}.keywords")
         topics.append(TopicRule(key, text, keywords))
-    return InterestProfile(
-        _rules(config.interests.get("include", []), "interests.include"),
-        _rules(config.interests.get("exclude", []), "interests.exclude"),
-        _rules(config.interests.get("exceptions", []), "interests.exceptions"),
-        tuple(sorted(topics, key=lambda rule: rule.key)),
-    )
+    return FolderProfile(tuple(sorted(topics, key=lambda rule: rule.key)))
 
 
 def _rules(value: object, key: str) -> tuple[str, ...]:
@@ -99,7 +91,7 @@ def normalize_phrase(text: str) -> str:
     return " ".join(_WORD.findall(text.casefold()))
 
 
-def match_profile_rule(text: str, rules: tuple[str, ...]) -> str | None:
+def match_phrase(text: str, rules: tuple[str, ...]) -> str | None:
     for rule in rules:
         phrase = normalize_phrase(rule)
         if phrase and f" {phrase} " in text:
@@ -107,55 +99,9 @@ def match_profile_rule(text: str, rules: tuple[str, ...]) -> str | None:
     return None
 
 
-def _interest_gate(
-    db: Connection,
-    config: Config,
-    client: ModelClient | None,
-    story_id: str,
-    text: str,
-    profile: InterestProfile,
-    *,
-    highlighted: bool,
-) -> StorySelection | None:
-    """A rejection by the reader's interests, or None when the story may pass.
-
-    A literal exclusion stands unless a configured exception applies, literally
-    or, as judged by the local model, in other words.
-    """
-    if highlighted:
-        return None
-    body = f" {normalize_phrase(text)} "
-    if match_profile_rule(body, profile.exceptions):
-        return None
-    if exclusion := match_profile_rule(body, profile.exclude):
-        rejected = StorySelection(
-            story_id, None, (), 0.0, f"Excluded by '{exclusion}'."
-        )
-        update = latest_story_update(db, story_id)
-        if not (profile.exceptions and client and client.settings.local and update):
-            return rejected
-        permission = source_processing(config, update.source_id)
-        if not client.allows(permission):
-            return rejected
-        try:
-            with observe_model("model_selection"):
-                exception = client.select_exception(
-                    ModelSource(update.publication_id, text, permission),
-                    profile.exceptions,
-                )
-        except ModelError:
-            return rejected
-        return None if exception else rejected
-    if profile.include and not match_profile_rule(body, profile.include):
-        return StorySelection(story_id, None, (), 0.0, "No inclusion rule matched.")
-    return None
-
-
 def _keyword_topic(text: str, topics: tuple[TopicRule, ...]) -> TopicRule | None:
     body = f" {normalize_phrase(text)} "
-    return next(
-        (rule for rule in topics if match_profile_rule(body, rule.keywords)), None
-    )
+    return next((rule for rule in topics if match_phrase(body, rule.keywords)), None)
 
 
 def _cosine(first: list[float], second: list[float]) -> float:
@@ -203,9 +149,7 @@ class _TopicRanker:
         for rule in topics:
             described = _cosine(story, self.vectors[rule.description])
             boost = (
-                self.choice.keyword_weight
-                if match_profile_rule(body, rule.keywords)
-                else 0.0
+                self.choice.keyword_weight if match_phrase(body, rule.keywords) else 0.0
             )
             examples = self.examples.get(rule.key)
             closest = (
@@ -225,7 +169,7 @@ def _selection_key(
     embedding = client.settings.embedding if client and client.settings.local else None
     state = {
         "profile": profile_data,
-        "selection_revision": 6,
+        "selection_revision": 7,
         "inference": semantic_model,
         "embedding": embedding,
         "topic_choice": asdict(config.topic_choice),
@@ -253,12 +197,12 @@ def _selection_key(
     ).hexdigest()
 
 
-def _folder_profiles(config: Config) -> dict[str | None, InterestProfile]:
+def _folder_profiles(config: Config) -> dict[str | None, FolderProfile]:
     folders: set[str | None] = {None, *config.topic_folders.values()}
     return {folder: load_profile(config, folder) for folder in folders}
 
 
-def _profiles_data(profiles: dict[str | None, InterestProfile]) -> object:
+def _profiles_data(profiles: dict[str | None, FolderProfile]) -> object:
     return {str(folder): asdict(profile) for folder, profile in profiles.items()}
 
 
@@ -374,16 +318,13 @@ def select_stories(
             and client.settings.local
         )
         highlighted = criteria and story_has_highlight(db, config, client, story_id)
-        if (
-            criteria
+        selection = (
+            StorySelection(story_id, None, (), 0.0, IGNORE_REASON)
+            if criteria
             and not highlighted
             and story_is_ignored(db, config, client, story_id)
-        ):
-            selection = StorySelection(story_id, None, (), 0.0, IGNORE_REASON)
-        else:
-            selection = _interest_gate(
-                db, config, client, story_id, excerpt, profile, highlighted=highlighted
-            )
+            else None
+        )
         fixed, markers = (
             _fixed_route(config, first.source_id, folder) if first else (None, ())
         )
@@ -431,7 +372,7 @@ def _choose_topic(
     ranker: _TopicRanker | None,
     story_id: str,
     text: str,
-    profile: InterestProfile,
+    profile: FolderProfile,
     folder: str | None,
     signatures: Signatures | None = None,
 ) -> StorySelection | None:

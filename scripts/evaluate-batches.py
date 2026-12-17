@@ -346,7 +346,6 @@ def _cycle_probe(client, live):
         criteria_mode="apply",
         source_criteria=bindings,
         topics={"tech": {"description": _folder_profile(live).topics[0].description}},
-        interests=live.interests,
         destinations={"tech": -1001234567890},
     )
     keys = active_criteria_keys(cfg, client)
@@ -435,7 +434,6 @@ def promotion_report(client, live, cases):
             }
         },
         topics={topic.key: live.topics[topic.key]},
-        interests=live.interests,
         destinations={topic.key: -1001234567890},
     )
     now = datetime(2026, 12, 12, 12, tzinfo=UTC)

@@ -15,8 +15,17 @@ def test_example_configuration_loads():
     source = config.sources["example_rss"]
     assert isinstance(source, dict)
     assert source["kind"] == "rss"
-    assert config.interests["exceptions"]
     assert config.model["endpoint"] == "http://127.0.0.1:8080/v1"
+
+
+def test_the_removed_interests_table_is_rejected(tmp_path):
+    from gleanerd.config import ConfigError, load_config
+
+    path = tmp_path / "config.toml"
+    path.write_text('[interests]\nexclude = ["advertisement"]\n')
+
+    with pytest.raises(ConfigError, match="interests table was removed"):
+        load_config(path)
 
 
 @pytest.mark.parametrize(

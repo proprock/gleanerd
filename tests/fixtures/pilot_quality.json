@@ -19,19 +19,6 @@
       ]
     }
   },
-  "interests": {
-    "include": [
-      "transit service", "пригородный маршрут",
-      "software update", "обновление программы",
-      "sensor network", "сеть датчиков",
-      "engineering lab", "инженерная лаборатория",
-      "telescope observation", "наблюдения телескопа",
-      "river monitoring", "наблюдение за рекой",
-      "wind turbine", "ветровая турбина"
-    ],
-    "exclude": ["sponsored announcement", "рекламное объявление"],
-    "exceptions": ["price increase", "повышение цены"]
-  },
   "publications": [
     {
       "id": "orbit-release-en",
@@ -342,11 +329,13 @@
   ],
   "criteria": {
     "fair_only_route": "The transit service runs only for visitors to a decorative map fair.",
-    "airport_transit": "A transit route begins serving a passenger airport station."
+    "airport_transit": "A transit route begins serving a passenger airport station.",
+    "sponsored_promotion": "The publication invites readers to buy or attend something and reports no factual change such as a new price."
   },
   "source_criteria": {
     "710003": {"fair_only_route": "ignore"},
-    "710004": {"airport_transit": "highlight"}
+    "710004": {"airport_transit": "highlight", "sponsored_promotion": "ignore"},
+    "synthetic": {"sponsored_promotion": "ignore"}
   },
   "stream_expectations": {
     "l10-marchline-original": {
@@ -372,7 +361,7 @@
       "criteria_matches": [
         "highlight"
       ],
-      "baseline_topic": null,
+      "baseline_topic": "transport",
       "filtered_topic": "transport",
       "source_links": [
         "https://t.me/c/710004/29"

@@ -496,7 +496,6 @@ def test_new_destination_and_manual_export_do_not_redeliver(archived):
     changed = replace(
         _CONFIG,
         destinations={"science": -1001234567891},
-        interests={"exclude": ["stars"]},
     )
     for export in (export_digest, export_due_digest):
         with closing(open_database(path)) as db:
@@ -632,7 +631,11 @@ def test_unsent_versions_preserve_their_own_selection(
         text="Correction. Telescope XR-457 found 10 stars.",
         original_url="https://example.org/2",
     )
-    excluded = replace(_CONFIG, interests={"exclude": ["telescope"]})
+    # The fixture model matches "spotlight" in every post; here it ignores news.
+    excluded = replace(
+        _CONFIG,
+        source_criteria={**_CONFIG.source_criteria, "news": {"spotlight": "ignore"}},
+    )
     before = _CONFIG if accept_original else excluded
     after = _CONFIG if accept_correction else excluded
     for post, config in ((_ORIGINAL, before), (correction, after)):
@@ -681,7 +684,6 @@ _FIRST = Config(
 _CHANGED = replace(
     _FIRST,
     topics={"science": {"keywords": ["galaxy"]}},
-    interests={"exclude": ["telescope"]},
     criteria_mode="apply",
     criteria={"spotlight": "Discovery."},
     source_criteria={"news": {"spotlight": "highlight"}},
