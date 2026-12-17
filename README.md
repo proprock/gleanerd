@@ -129,7 +129,7 @@ A source with `rejected = "delete"` keeps its rejected posts out of the trash
 channel; their decisions stay stored. The default is `rejected = "trash"`.
 
 Topics belong to an input folder. A story is routed among the topics of the
-folder of its first post; `[interests]` applies to every folder. A topic is
+folder of its first post. A topic is
 known as `<folder>.<topic>` (here `tech.opensource`), so each folder may have
 its own `misc`, and `title` names the topic, for example after its channel.
 `description` (default: the title) says what belongs to the topic, and
@@ -147,17 +147,19 @@ highlight wins.
 
 `[processing].criteria_mode` is `off` (default), `observe` (record proposed
 decisions only) or `apply`. In `apply` mode a highlight raises delivery
-priority and a confirmed ignore suppresses a new item that has no candidate
-story. Inputs over 3,000 characters are not evaluated. Suppressed
-publications stay stored, and changing rules or models does not reopen them.
+priority. After comparison, a story whose every publication matched an ignore
+criterion is rejected at selection, unless one of them matched a highlight.
+A publication without a decision keeps its story. Inputs over 3,000
+characters are not evaluated. Changing rules or models does not reopen a
+decided selection.
 
 ### Model and selection
 
 Set `model.name` to enable grouping, comparison and model-based selection.
-Use a literal loopback address for local-only sources. `interests.include`,
-`interests.exclude` and `interests.exceptions` filter stories literally before
-a topic is chosen; the local model may recognize a paraphrased exception.
-Exceptions win over exclusions, and source highlights can override both.
+Use a literal loopback address for local-only sources. The chat model states
+its reason before it names a topic. To reject unwanted posts such as
+advertising, bind an `ignore` criterion; the `[interests]` filter was removed
+and is refused at load.
 
 Lines a source repeats in at least three of its last 200 posts, such as
 subscription footers, are left out of the text a topic is chosen by and of
@@ -254,7 +256,7 @@ rejections can be found: `enabled` (false by default), `title` of the channel
 the listener creates in the output folder (`SPAM` by default), or `channel`
 for an existing one. Each rejected publication of the comparison window is
 sent once per revision with its text, source link and reason: `#ignore` with
-the matched criteria, or `#rejected` with the selection reason. Repeats,
+the publication's matched criteria for a story rejected by them, or `#rejected` with the selection reason. Repeats,
 skipped posts and posts kept in an uncertain topic are not rejections.
 The owner's reaction on a trash post answers "rightly rejected?": 👎 marks a
 false rejection, 👍 a right one. `--sync-reactions` (or an export) reads them,
@@ -452,8 +454,8 @@ uv run --offline --locked gleanerd --config .local/config.toml --decisions 50 --
 uv run --offline --locked gleanerd --config .local/config.toml --decisions 100 --publication-id 42 --history
 ```
 
-Outcomes: `accepted` (selected for a topic), `rejected` (profile exclusion or
-applied ignore), `duplicate` (attached to another story), `skipped` (no
+Outcomes: `accepted` (selected for a topic), `rejected` (ignored story, no
+fitting topic or missing marker), `duplicate` (attached to another story), `skipped` (no
 text) and `pending`. The report also shows `comparison_failures` and
 `last_comparison_error`. After three invalid replies or timeouts on one
 revision, a publication becomes a separate story with contribution

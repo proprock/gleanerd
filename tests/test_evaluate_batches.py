@@ -210,7 +210,7 @@ def test_cycle_experiment_isolated_with_partial_fallback(capsys, tmp_path, monke
     assert not list(tmp_path.iterdir())
 
 
-def _promotion_probe(cases, predictions, *, exclude=()):
+def _promotion_probe(cases, predictions):
     from gleanerd.config import Config
     from gleanerd.model import ModelClient, ModelError, ModelSettings
 
@@ -231,7 +231,6 @@ def _promotion_probe(cases, predictions, *, exclude=()):
 
     config = Config(
         topics={"tech": {"keywords": ["technology"]}},
-        interests={"exclude": list(exclude)},
         criteria={
             "priority_open_weight_models": "Public weights.",
             "commercial_promotion": "Explicit promotion.",
@@ -267,14 +266,6 @@ def test_promotion_report_separates_news_ads_and_simultaneous_highlights():
         assert report[metric] == []
 
 
-def test_promotion_report_distinguishes_profile_exclusion_from_false_ignore():
-    text = "Browser technology update fixes a crash and improves advertising controls."
-    report = _promotion_probe([("normal", text)], {text: ()}, exclude=("advertising",))
-    assert report["false_ignores"] == []
-    assert report["missing_entries"] == [1]
-    assert report["pending"] == []
-
-
 def test_promotion_report_measures_action_errors_and_preview_separately():
     release = "Technology release with public model weights."
     ad = "Technology course. Buy our subscription now."
@@ -299,9 +290,7 @@ def test_promotion_report_counts_a_deferred_topic_as_pending():
 
 def test_ad_industry_news_is_not_an_expected_entry_or_a_sales_pitch():
     text = "Advertising industry spending rose in the last quarter."
-    report = _promotion_probe(
-        [("off_topic", text)], {text: ()}, exclude=("advertising",)
-    )
+    report = _promotion_probe([("off_topic", text)], {text: ()})
     assert not report["missing_entries"]
     assert not report["missed_ignores"]
     assert not report["unwanted_entries"]

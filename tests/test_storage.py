@@ -332,3 +332,17 @@ def test_database_from_another_schema_version_is_rejected(tmp_path):
         db.execute("PRAGMA user_version = 22")
     with pytest.raises(sqlite3.DatabaseError, match="Move .* aside"):
         open_database(path)
+
+
+def test_recent_story_lookup_uses_the_retrieval_time_index(database_path):
+    from gleanerd.storage import open_database, recent_story_roots
+
+    with closing(open_database(database_path)) as db:
+        statements = []
+        db.set_trace_callback(statements.append)
+        list(recent_story_roots(db, since=_FETCHED))
+        db.set_trace_callback(None)
+        (query,) = statements
+        plan = " ".join(row[3] for row in db.execute("EXPLAIN QUERY PLAN " + query))
+
+    assert "INDEX publications_retrieved" in plan

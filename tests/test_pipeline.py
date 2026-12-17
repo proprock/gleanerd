@@ -19,6 +19,7 @@ from telethon.tl.types import (
 
 from gleanerd import app
 from gleanerd.config import Config
+from gleanerd.decisions import IGNORE_REASON
 from gleanerd.digest import build_digest_entries
 from gleanerd.metrics import observe_cycle
 from gleanerd.model import ModelClient, ModelSettings
@@ -30,7 +31,6 @@ from gleanerd.storage import (
     Source,
     Story,
     eligible_story_updates,
-    get_publication,
     mark_story_update_shown,
     open_database,
     pending_publications,
@@ -287,6 +287,60 @@ def test_edited_story_restarts_comparison_limit_and_retains_prior_version(tmp_pa
         assert old.story_id == new.story_id
         assert new.number == 2 and new.contribution == "comparison_fallback"
         assert "3 stops" in new.excerpt
+
+
+@pytest.mark.parametrize(
+    ("label", "versions", "contribution"),
+    [("repeat", 1, "original"), ("correction", 2, "correction")],
+)
+def test_edit_of_a_storys_only_post_compares_with_its_first_version(
+    tmp_path, label, versions, contribution
+):
+    from gleanerd.processing.pipeline import process_batch
+    from gleanerd.storage import eligible_story_updates
+
+    class SelfEndpoint:
+        """Names the same post twice: the candidate is its own first version (L119)."""
+
+        def __init__(self):
+            self.comparisons = 0
+
+        def open(self, request, *, timeout):
+            data = json.loads(json.loads(request.data)["messages"][1]["content"])
+            if "first" in data:
+                return _same_event_reply()
+            self.comparisons += 1
+            (candidate,) = data["candidates"]
+            incoming = data["incoming"]["publication_id"]
+            assert candidate["publication_id"] == incoming
+            reply = {
+                "decision": label,
+                "story_id": candidate["story_id"],
+                "publication_ids": [incoming, incoming],
+            }
+            return io.BytesIO(
+                json.dumps(
+                    {"choices": [{"message": {"content": json.dumps(reply)}}]}
+                ).encode()
+            )
+
+    endpoint = SelfEndpoint()
+    client = ModelClient(
+        ModelSettings("http://127.0.0.1:8080/v1", "fixture"), opener=endpoint
+    )
+    config = Config(sources={"news": {"processing": "local"}})
+    with closing(open_database(tmp_path / "self.db")) as db:
+        save_source(db, Source("news", "rss", "https://example.org"))
+        for text in ("Line AX-221 has 3 stops.", "Line AX-221 has 4 stops."):
+            save_publication(db, Publication("news", "same", text, _NOW))
+            assert process_batch(db, config, client, now=_NOW, limit=1).processed == 1
+
+        assert endpoint.comparisons == 1
+        updates = list(eligible_story_updates(db))
+        assert len(updates) == versions
+        assert updates[-1].contribution == contribution
+        (row,) = db.execute("SELECT contribution FROM story_sources")
+        assert row[0] == contribution
 
 
 _NOW_blank_posts = datetime(2026, 12, 10, tzinfo=UTC)
@@ -967,7 +1021,6 @@ _CONFIG_criteria_application = Config(
         source: {"processing": "local"} for source in ("news", "filtered", "featured")
     },
     topics={"science": {"keywords": ["telescope"]}},
-    interests={"include": ["telescope"], "exclude": ["sponsored"]},
     destinations={"science": _DESTINATION},
     criteria={"promoted": "The reader follows this feature.", "filter": "A promotion."},
     source_criteria={
@@ -979,8 +1032,9 @@ _CONFIG_criteria_application = Config(
 
 
 class _Endpoint_criteria_application:
-    def __init__(self, expected_candidates=1):
+    def __init__(self, expected_candidates=1, label="correction"):
         self.expected_candidates = expected_candidates
+        self.label = label
         self.comparisons = []
 
     def open(self, request, *, timeout):
@@ -994,8 +1048,20 @@ class _Endpoint_criteria_application:
             candidate = data["candidates"][0]
             self.comparisons.append(incoming["text"])
             assert candidate["story_id"] == "S1"
+            if self.label == "unrelated":
+                reply = {
+                    "decision": "unrelated",
+                    "story_id": None,
+                    "publication_ids": [incoming["publication_id"]],
+                }
+                content = json.dumps(reply)
+                return io.BytesIO(
+                    json.dumps(
+                        {"choices": [{"message": {"content": content}}]}
+                    ).encode()
+                )
             reply = {
-                "decision": "correction",
+                "decision": self.label,
                 "story_id": "S1",
                 "publication_ids": [
                     incoming["publication_id"],
@@ -1028,9 +1094,7 @@ def _publication(source, number, text):
     )
 
 
-def test_confirmed_ignores_only_skip_standalone_items_and_highlights_route(
-    tmp_path, monkeypatch
-):
+def test_ignored_story_is_rejected_and_highlights_route(tmp_path, monkeypatch):
     endpoint = _Endpoint_criteria_application()
     client = ModelClient(
         ModelSettings("http://127.0.0.1:8080/v1", "fixture"), opener=endpoint
@@ -1093,8 +1157,7 @@ def test_confirmed_ignores_only_skip_standalone_items_and_highlights_route(
             limit=10,
         )
         assert endpoint.comparisons == [correction.text]
-        assert story_for_publication(db, ignored_item.id) is None
-        assert get_publication(db, ignored_item.id) == ignored_item
+        assert story_for_publication(db, ignored_item.id) is not None
 
         select_stories(db, _CONFIG_criteria_application, client=client, limit=10)
         entries = build_digest_entries(db, _CONFIG_criteria_application, client=client)
@@ -1132,7 +1195,42 @@ def test_confirmed_ignores_only_skip_standalone_items_and_highlights_route(
     assert html.index(highlighted.original_url) < html.index(ordinary.original_url)
 
 
-def test_removing_ignore_only_affects_new_revisions(tmp_path):
+def test_ignore_applies_to_a_story_after_comparison(tmp_path):
+    endpoint = _Endpoint_criteria_application(label="unrelated")
+    client = ModelClient(
+        ModelSettings("http://127.0.0.1:8080/v1", "fixture"), opener=endpoint
+    )
+    original = _publication("news", 1, "The telescope ACME-314 counted 25 objects.")
+    ignored = _publication(
+        "filtered", 1, "The telescope ACME-314 accessories promotion: 25 objects off."
+    )
+    config = _CONFIG_criteria_application
+    with closing(open_database(tmp_path / "gleanerd.sqlite3")) as db:
+        for source in ("news", "filtered"):
+            save_source(db, Source(source, "rss", f"https://news.example.org/{source}"))
+        save_publication(db, original)
+        process_batch(db, config, client, now=_NOW_criteria_application, limit=10)
+        select_stories(db, config, client=client, limit=10)
+        (announced,) = build_digest_entries(db, config, client=client)
+        mark_story_update_shown(
+            db, announced.story_id, announced.number, shown_at=_NOW_criteria_application
+        )
+
+        save_publication(db, ignored)
+        process_batch(db, config, client, now=_NOW_criteria_application, limit=10)
+        assert endpoint.comparisons == [ignored.text]
+        assert select_stories(db, config, client=client, limit=10) == 1
+        assert build_digest_entries(db, config, client=client) == []
+        assert tuple(
+            db.execute(
+                "SELECT outcome, reason, matched FROM current_decisions"
+                " WHERE original_url = ?",
+                (ignored.original_url,),
+            ).fetchone()
+        ) == ("rejected", IGNORE_REASON, '["filter"]')
+
+
+def test_removing_ignore_does_not_reselect_a_rejected_story(tmp_path):
     endpoint = _Endpoint_criteria_application()
     client = ModelClient(
         ModelSettings("http://127.0.0.1:8080/v1", "fixture"), opener=endpoint
@@ -1142,35 +1240,18 @@ def test_removing_ignore_only_affects_new_revisions(tmp_path):
         sources={"filtered": _CONFIG_criteria_application.sources["filtered"]},
         source_criteria={"filtered": {"filter": "ignore"}},
     )
-    path = tmp_path / "gleanerd.sqlite3"
     incoming = _publication("filtered", 1, "Holiday telescope accessories promotion.")
-    with closing(open_database(path)) as db:
+    with closing(open_database(tmp_path / "gleanerd.sqlite3")) as db:
         save_source(db, Source("filtered", "rss", "https://news.example.org/filtered"))
         save_publication(db, incoming)
-        (item,) = pending_publications(db, limit=10)
         process_batch(db, config, client, now=_NOW_criteria_application, limit=10)
-        assert story_for_publication(db, item.id) is None
+        assert select_stories(db, config, client=client, limit=10) == 1
+        assert not build_digest_entries(db, config, client=client)
 
-    with closing(open_database(path)) as db:
+        # A decided selection is not revisited when the criteria change.
         updated = replace(config, source_criteria={})
-        process_batch(db, updated, client, now=_NOW_criteria_application, limit=10)
-        assert get_publication(db, item.id) == item
-        assert story_for_publication(db, item.id) is None
         assert select_stories(db, updated, client=client, limit=10) == 0
         assert not build_digest_entries(db, updated, client=client)
-        assert not pending_publications(db, limit=10)
-        save_publication(db, replace(incoming, text="New telescope launch."))
-        assert (
-            process_batch(
-                db, updated, client, now=_NOW_criteria_application, limit=10
-            ).processed
-            == 1
-        )
-        select_stories(db, updated, client=client, limit=10)
-        (entry,) = build_digest_entries(db, updated, client=client)
-        assert entry.source_links[0].publication_id == item.id
-        assert entry.source_links[0].url == incoming.original_url
-        assert entry.topic == "science"
 
 
 def test_highlighted_exact_copy_reselects_an_existing_excluded_story(tmp_path):
@@ -1178,10 +1259,10 @@ def test_highlighted_exact_copy_reselects_an_existing_excluded_story(tmp_path):
     client = ModelClient(
         ModelSettings("http://127.0.0.1:8080/v1", "fixture"), opener=endpoint
     )
-    original = _publication("news", 1, "Sponsored telescope launch footage.")
+    original = _publication("filtered", 1, "Sponsored telescope launch footage.")
     highlighted_copy = _publication("featured", 1, original.text)
     with closing(open_database(tmp_path / "gleanerd.sqlite3")) as db:
-        for source in ("news", "featured"):
+        for source in ("filtered", "featured"):
             save_source(db, Source(source, "rss", f"https://news.example.org/{source}"))
 
         save_publication(db, original)

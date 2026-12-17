@@ -236,7 +236,7 @@ The record holds operational totals only:
 | `cycle` | `received`, `processed`, `deferred` |
 | `source_ingestion` | `received`, `unavailable_feeds` |
 | `grouping` | `completed`, `deferred`, `pending_after`, `oldest_after_s` |
-| `early_criteria` | `groups`, `highlighted_groups`, `suppressed` |
+| `early_criteria` | `groups`, `highlighted_groups` |
 | `profile_selection` | `saved`, `deferred`, `pending_after`, `oldest_after_s` |
 | `digest_preparation` | `entries`, `parts` |
 | `telegram_reactions` | `checked`, `changed`, `failed_channels` |

@@ -171,7 +171,6 @@ class Config:
     # Send rejected publications to the destination of TRASH_TOPIC.
     trash: bool = False
     topic_choice: TopicChoice = field(default_factory=TopicChoice)
-    interests: dict[str, object] = field(default_factory=dict)
     model: dict[str, object] = field(default_factory=dict)
     destinations: dict[str, Destination] = field(default_factory=dict)
     export_channels: frozenset[Destination] = frozenset()
@@ -231,6 +230,11 @@ def load_config(path: Path) -> Config:
         raise ConfigError(
             "The topics table was removed: define each topic under its input "
             "folder as telegram.folders.<folder>.topics.<key>."
+        )
+    if "interests" in data:
+        raise ConfigError(
+            "The interests table was removed: bind an ignore criterion to the "
+            "sources instead (see [criteria])."
         )
     export = _table(data, "export")
     telegram = _table(export, "telegram")
@@ -364,7 +368,6 @@ def load_config(path: Path) -> Config:
         managed_topics=managed,
         output_folder=_output_folder(data),
         trash=trash,
-        interests=_table(data, "interests"),
         model=_table(data, "model"),
         destinations=destinations,
         export_channels=frozenset(export_channels),

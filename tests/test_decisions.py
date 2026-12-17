@@ -6,6 +6,7 @@ from datetime import UTC, datetime
 import pytest
 
 from gleanerd import app
+from gleanerd.decisions import IGNORE_REASON
 from gleanerd.publications import Publication
 from gleanerd.storage import (
     CriterionEvaluation,
@@ -20,7 +21,6 @@ from gleanerd.storage import (
     save_publication,
     save_source,
     save_story_selection,
-    suppress_ignored_publications,
 )
 
 _NOW = datetime(2026, 12, 12, 8, tzinfo=UTC)
@@ -46,16 +46,23 @@ def _events(db):
     return [dict(row) for row in db.execute("SELECT * FROM decision_log ORDER BY id")]
 
 
-def test_applied_ignore_is_durable_and_an_observation_is_not_rejection(db):
+def test_an_ignore_is_rejected_by_selection_not_by_its_observation(db):
     item = _pending(db)
     save_criterion_evaluation(db, item, "rules", CriterionEvaluation("ignore", ("ad",)))
+    save_processing_result(
+        db, item, Story("story", "Preview", "", 0, 1), contribution="original"
+    )
     assert not _events(db)
-    assert suppress_ignored_publications(db, [item])
-    assert not suppress_ignored_publications(db, [item])
+    save_story_selection(
+        db,
+        StorySelection("story", "", (), 0.0, IGNORE_REASON),
+        number=1,
+        profile_key="v1",
+    )
     (row,) = _events(db)
     assert (row["outcome"], row["reason"], row["matched"], row["rules_key"]) == (
         "rejected",
-        "criteria_ignore",
+        IGNORE_REASON,
         '["ad"]',
         "rules",
     )

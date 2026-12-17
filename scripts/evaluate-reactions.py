@@ -19,6 +19,8 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass
 from pathlib import Path
 
+from gleanerd.decisions import IGNORE_REASON
+
 REACTIONS = ("👍", "👎", "🤔", "✍")
 
 # Selection reasons the product stores, by the rule that produced them.
@@ -123,7 +125,7 @@ def _rejected(db: sqlite3.Connection, publication_id: int) -> tuple[str, str, st
         """,
         (publication_id,),
     ).fetchone()
-    if row["reason"] == "criteria_ignore":
+    if row["reason"] == IGNORE_REASON:
         rule = "ignore " + ",".join(json.loads(row["matched"]))
     else:
         rule = rule_of(row["reason"])

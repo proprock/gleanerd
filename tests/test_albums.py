@@ -196,7 +196,8 @@ def test_album_suppression_prevents_copy_and_delivery(tmp_path):
         save_publication(db, member(1))
         save_publication(db, member(2, "Sponsored telescope buy now."))
         assert process(db) == 1
-        config = replace(CONFIG, interests={"exclude": ["sponsored"]})
+        # Without a model only a keyword routes; none matches here.
+        config = replace(CONFIG, topics={"space": {"keywords": ["galaxy"]}})
         assert select_stories(db, config, client=None, limit=1) == 1
     sender = Sender()
     assert (

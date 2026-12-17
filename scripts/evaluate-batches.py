@@ -10,6 +10,7 @@ from tempfile import TemporaryDirectory
 from time import monotonic
 
 from gleanerd.config import Config, CriterionAction, load_config
+from gleanerd.decisions import IGNORE_REASON
 from gleanerd.digest import build_digest_entries
 from gleanerd.export.telegram import render_topic_parts
 from gleanerd.metrics import observe_cycle
@@ -345,7 +346,6 @@ def _cycle_probe(client, live):
         criteria_mode="apply",
         source_criteria=bindings,
         topics={"tech": {"description": _folder_profile(live).topics[0].description}},
-        interests=live.interests,
         destinations={"tech": -1001234567890},
     )
     keys = active_criteria_keys(cfg, client)
@@ -397,10 +397,11 @@ def _cycle_probe(client, live):
                         "SELECT publication_id FROM current_decisions WHERE outcome='accepted' ORDER BY publication_id"
                     )
                 ],
-                suppressed_ids=[
+                ignored_ids=[
                     row[0]
                     for row in db.execute(
-                        "SELECT publication_id FROM publication_criteria WHERE suppressed=1 ORDER BY publication_id"
+                        "SELECT publication_id FROM current_decisions WHERE reason=? ORDER BY publication_id",
+                        (IGNORE_REASON,),
                     )
                 ],
                 entries=len(entries),
@@ -433,7 +434,6 @@ def promotion_report(client, live, cases):
             }
         },
         topics={topic.key: live.topics[topic.key]},
-        interests=live.interests,
         destinations={topic.key: -1001234567890},
     )
     now = datetime(2026, 12, 12, 12, tzinfo=UTC)

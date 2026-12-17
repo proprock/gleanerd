@@ -6,6 +6,7 @@ from html import escape
 from sqlite3 import Connection
 
 from gleanerd.config import TRASH_TOPIC, Config
+from gleanerd.decisions import IGNORE_REASON
 from gleanerd.export.telegram import DigestPart, _anchor, _shorten, _units
 
 # Visible text of one trash post; Telegram allows 4096 characters.
@@ -65,7 +66,7 @@ def _render(row) -> str:
         if row["original_url"]
         else escape(row["source"], quote=False)
     )
-    if row["reason"] == "criteria_ignore":
+    if row["reason"] == IGNORE_REASON:
         names = ", ".join(json.loads(row["matched"]))
         reason = f"#ignore {escape(names, quote=False)}"
     else:

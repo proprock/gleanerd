@@ -102,6 +102,23 @@ def story_has_highlight(
     return False
 
 
+def story_is_ignored(
+    db: Connection, config: Config, client: ModelClient, story_id: str
+) -> bool:
+    """Whether every publication of the story matched an ignore criterion.
+
+    Applied after comparison, so an ignored post that joins or starts a story
+    is judged with the rest of it (L116). A publication without a decision,
+    such as one from a source without criteria, keeps the story.
+    """
+    publications = list(story_publications(db, story_id, processed_only=True))
+    return bool(publications) and all(
+        (evaluation := evaluate_criteria(db, config, client, item)) is not None
+        and evaluation.decision == "ignore"
+        for item, _ in publications
+    )
+
+
 def _criteria_request(
     config: Config, client: ModelClient, source_id: str
 ) -> tuple[ProcessingPermission, dict[str, str], str] | None:

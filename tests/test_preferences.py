@@ -1,6 +1,5 @@
 from contextlib import closing
 from datetime import UTC, datetime
-from pathlib import Path
 
 import pytest
 
@@ -13,7 +12,7 @@ from gleanerd.storage import Source, open_database, save_publication, save_sourc
 _NOW = datetime(2026, 12, 10, 10, tzinfo=UTC)
 
 
-def test_without_a_permitted_model_a_keyword_routes_and_exceptions_apply(tmp_path):
+def test_without_a_permitted_model_only_a_keyword_routes(tmp_path):
     from gleanerd.preferences import select_stories
     from gleanerd.storage import story_selections
 
@@ -30,10 +29,6 @@ def test_without_a_permitted_model_a_keyword_routes_and_exceptions_apply(tmp_pat
         keywords = ["operating system", "pricing change"]
         [telegram.folders.news.topics.business]
         keywords = ["quarterly results"]
-        [interests]
-        include = ["operating system"]
-        exclude = ["advertising"]
-        exceptions = ["pricing change"]
         [telegram.folders.news.topics.tech.telegram]
         channel = -1001234567890
         [telegram.folders.news.topics.business.telegram]
@@ -57,29 +52,24 @@ def test_without_a_permitted_model_a_keyword_routes_and_exceptions_apply(tmp_pat
         assert process_batch(db, config, client, now=_NOW, limit=10).processed == 3
 
         assert select_stories(db, config, client=None, limit=10) == 3
-        first, ad, exception = story_selections(db)
+        first, unmatched, priced = story_selections(db)
         assert first.primary_topic == "news.tech"
-        assert ad.primary_topic is None and ad.relevance == 0
-        assert exception.primary_topic == "news.tech"
+        assert unmatched.primary_topic is None and unmatched.relevance == 0
+        assert priced.primary_topic == "news.tech"
 
-        profile_path.write_text(
-            rules.replace('exceptions = ["pricing change"]', "exceptions = []")
-        )
+        profile_path.write_text(rules.replace(', "pricing change"', ""))
         changed = load_config(profile_path)
         assert select_stories(db, changed, client=None, limit=10) == 0
-        assert story_selections(db) == [first, ad, exception]
+        assert story_selections(db) == [first, unmatched, priced]
         save_publication(
             db,
-            Publication(
-                "news", "4", "Contoso advertising reports a pricing change.", _NOW
-            ),
+            Publication("news", "4", "Contoso reports a pricing change.", _NOW),
         )
         assert process_batch(db, changed, client, now=_NOW, limit=10).processed == 1
         assert select_stories(db, changed, client=None, limit=10) == 1
         *saved, latest = story_selections(db)
-        assert saved == [first, ad, exception]
+        assert saved == [first, unmatched, priced]
         assert latest.primary_topic is None and latest.relevance == 0
-        assert "advertising" in latest.reason
 
 
 def test_a_failed_topic_choice_defers_until_a_later_cycle(tmp_path):
@@ -127,113 +117,6 @@ def test_a_failed_topic_choice_defers_until_a_later_cycle(tmp_path):
         assert [s.primary_topic for s in story_selections(db)] == [None, "science"]
 
 
-def test_literal_exclusion_records_reason_even_with_configured_exceptions(tmp_path):
-    from gleanerd.config import Config
-    from gleanerd.preferences import select_stories
-    from gleanerd.storage import (
-        Story,
-        pending_publications,
-        save_processing_result,
-        story_selections,
-    )
-
-    class OfflineEndpoint:
-        def open(self, request, *, timeout):
-            raise TimeoutError
-
-    model = ModelClient(
-        ModelSettings("http://127.0.0.1:8080/v1", "fixture"), opener=OfflineEndpoint()
-    )
-    config = Config(
-        sources={"news": {"processing": "local"}},
-        topics={"science": {"keywords": ["telescope"]}},
-        interests={
-            "exclude": ["sponsored announcement", "рекламное объявление"],
-            "exceptions": ["price increase", "повышение цены"],
-        },
-    )
-    bodies = [
-        "Sponsored announcement: buy a telescope.",
-        "Рекламное объявление: купите телескоп.",
-    ]
-    with closing(open_database(tmp_path / "test.sqlite3")) as db:
-        save_source(db, Source("news", "rss", "https://news.example.org/feed.xml"))
-        for index, body in enumerate(bodies):
-            key = str(index)
-            save_publication(db, Publication("news", key, body, _NOW))
-            (item,) = pending_publications(db, limit=1)
-            assert save_processing_result(
-                db,
-                item,
-                Story(key, body, "", 0, 1),
-                contribution="original",
-                record_update=True,
-            )
-
-        assert select_stories(db, config, client=model, limit=10) == 2
-        selections = story_selections(db)
-        assert [row.reason for row in selections] == [
-            "Excluded by 'sponsored announcement'.",
-            "Excluded by 'рекламное объявление'.",
-        ]
-        assert all(row.primary_topic is None for row in selections)
-
-
-def test_model_can_resolve_a_paraphrased_exception_to_a_literal_exclusion(tmp_path):
-    import io
-    import json
-
-    from gleanerd.config import Config
-    from gleanerd.preferences import select_stories
-    from gleanerd.storage import (
-        Story,
-        pending_publications,
-        save_processing_result,
-        story_selections,
-    )
-
-    class ModelEndpoint:
-        def open(self, request, *, timeout):
-            data = json.loads(json.loads(request.data)["messages"][1]["content"])
-            if "topics" in data:
-                result = {"topic": "science", "reason": "Astronomy."}
-            else:
-                assert data["profile"] == {"exceptions": ["price increase"]}
-                result = {
-                    "exception": "price increase",
-                    "reason": "The price increase exception applies.",
-                }
-            return io.BytesIO(
-                json.dumps(
-                    {"choices": [{"message": {"content": json.dumps(result)}}]}
-                ).encode()
-            )
-
-    model = ModelClient(
-        ModelSettings("http://127.0.0.1:8080/v1", "fixture"), opener=ModelEndpoint()
-    )
-    config = Config(
-        sources={"news": {"processing": "local"}},
-        topics={"science": {"keywords": ["telescope"]}},
-        interests={"exclude": ["advertising"], "exceptions": ["price increase"]},
-    )
-    body = "Advertising: the telescope will cost more next month."
-    with closing(open_database(tmp_path / "test.sqlite3")) as db:
-        save_source(db, Source("news", "rss", "https://news.example.org/feed.xml"))
-        save_publication(db, Publication("news", "1", body, _NOW))
-        (item,) = pending_publications(db, limit=1)
-        assert save_processing_result(
-            db,
-            item,
-            Story("1", body, "", 0, 1),
-            contribution="original",
-            record_update=True,
-        )
-        assert select_stories(db, config, client=model, limit=10) == 1
-        (selection,) = story_selections(db)
-        assert selection.primary_topic == "science"
-
-
 def test_legacy_selections_are_preserved_when_enabling_highlights(tmp_path):
     from dataclasses import replace
 
@@ -273,7 +156,7 @@ def test_legacy_selections_are_preserved_when_enabling_highlights(tmp_path):
         )
         applied = replace(config, criteria_mode="apply")
         assert select_stories(db, applied, client=client, limit=2) == 0
-        changed = replace(applied, interests={"exclude": ["new rule"]})
+        changed = replace(applied, topics={"science": {"keywords": ["galaxy"]}})
         assert select_stories(db, changed, client=client, limit=2) == 0
         assert client.evaluations == 0
         assert client.calls == 2
@@ -326,50 +209,6 @@ def test_one_source_rule_change_applies_only_to_new_inputs(tmp_path):
         assert select_stories(db, changed, client=client, limit=2) == 0
 
 
-def test_sponsored_route_requires_a_named_exception_even_for_a_valid_topic(tmp_path):
-    import io
-    import json
-
-    from gleanerd.config import Config
-    from gleanerd.preferences import select_stories
-    from gleanerd.storage import story_selections
-
-    fixture = json.loads(
-        (Path(__file__).parent / "fixtures/pilot_quality.json").read_text()
-    )
-    text = next(
-        item["text"]
-        for item in fixture["publications"]
-        if item["id"] == "l10-seaway-highlight"
-    )
-
-    class Endpoint:
-        def open(self, request, *, timeout):
-            result = {"topic": "transport", "reason": "Matches the route topic."}
-            return io.BytesIO(
-                json.dumps(
-                    {"choices": [{"message": {"content": json.dumps(result)}}]}
-                ).encode()
-            )
-
-    client = ModelClient(
-        ModelSettings("http://127.0.0.1:8080/v1", "fixture"), opener=Endpoint()
-    )
-    config = Config(
-        sources={"news": {"processing": "local"}},
-        topics=fixture["topics"],
-        interests=fixture["interests"],
-    )
-    with closing(open_database(tmp_path / "sponsored.db")) as db:
-        save_source(db, Source("news", "rss", "https://example.org"))
-        save_publication(db, Publication("news", "1", text, _NOW))
-        process_batch(db, config, client, now=_NOW, limit=1)
-        assert select_stories(db, config, client=client, limit=1) == 1
-        (selection,) = story_selections(db)
-        assert selection.primary_topic is None
-        assert selection.reason == "Excluded by 'рекламное объявление'."
-
-
 def test_keep_uncertain_requires_boolean(tmp_path):
     from gleanerd.config import ConfigError
 
@@ -379,21 +218,26 @@ def test_keep_uncertain_requires_boolean(tmp_path):
         load_config(path)
 
 
-def test_folder_uncertainty_never_overrides_an_explicit_exclusion(tmp_path):
+def test_folder_uncertainty_never_keeps_an_ignored_story(tmp_path):
     from gleanerd.config import Config
     from gleanerd.preferences import select_stories
     from gleanerd.storage import story_selections
 
     class Client(ModelClient):
+        def match_criteria(self, source, criteria):
+            return ("advertisement",), False
+
         def _complete(self, stage, instructions, data, **kwargs):
-            raise AssertionError("A local exclusion needs no model")
+            raise AssertionError("An ignored story needs no topic choice")
 
     client = Client(ModelSettings("http://127.0.0.1:8080/v1", "fixture"))
     config = Config(
         sources={"news": {"processing": "local"}},
         keep_uncertain_sources=frozenset({"news"}),
         topics={"tech": {"keywords": ["software"]}},
-        interests={"exclude": ["advertisement"]},
+        criteria_mode="apply",
+        criteria={"advertisement": "A sales pitch."},
+        source_criteria={"news": {"advertisement": "ignore"}},
     )
     with closing(open_database(tmp_path / "folder.db")) as db:
         save_source(db, Source("news", "telegram", "fixture"))

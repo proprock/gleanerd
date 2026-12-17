@@ -2,7 +2,6 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from sqlite3 import Connection
 from time import monotonic
-from typing import Literal
 from uuid import uuid4
 
 from gleanerd.config import (
@@ -54,11 +53,11 @@ from gleanerd.storage import (
     pending_publications,
     queue_snapshot,
     recent_story_roots,
+    record_candidate_age,
     record_comparison_failure,
     record_processing_time,
     save_processing_result,
     story_for_publication,
-    suppress_ignored_publications,
     telegram_channel_ids,
 )
 
@@ -102,9 +101,6 @@ def process_batch(
             record_processing_time(
                 db, primary.id, primary.revision, round((monotonic() - started) * 1000)
             )
-        if story == "suppressed":
-            processed += 1 + len(copies)
-            continue
         if story is None:
             for item in (primary, *copies):
                 defer_publication(db, item)
@@ -148,7 +144,7 @@ def _try_process(
     *,
     copies: list[PendingPublication] | None = None,
     shared: dict[tuple[str, str], CriterionEvaluation] | None = None,
-) -> Story | Literal["suppressed"] | None:
+) -> Story | None:
     try:
         return _process_publication(db, config, client, item, now, copies or [], shared)
     except ModelError:
@@ -163,7 +159,7 @@ def _process_publication(
     now: datetime,
     copies: list[PendingPublication],
     shared: dict[tuple[str, str], CriterionEvaluation] | None,
-) -> Story | Literal["suppressed"] | None:
+) -> Story | None:
     prior_story = story_for_publication(db, item.id)
     if prior_story and not prior_story.description.strip():
         # A story assigned before the first usable caption cannot be compared.
@@ -203,12 +199,10 @@ def _process_publication(
         ],
     )
     comparing = bool(permitted) and client.allows(model_source(config, item).permission)
-    criterion_decision = _observe_criteria(db, config, client, group, shared)
-    if criterion_decision == "ignore" and _suppress_ignored(
-        db, config, group, prior_story, candidates
-    ):
-        return "suppressed"
+    highlighted = _observe_criteria(db, config, client, group, shared)
     if comparing:
+        for candidate in permitted:
+            record_candidate_age(db, item, candidate.story.id, "submitted")
         existing_story, contribution = _compare(
             db, config, client, item, now, prior_story, permitted
         )
@@ -216,13 +210,28 @@ def _process_publication(
         existing_story = None
         contribution = "uncertain" if candidates else "original"
 
-    story = _assign(db, config, client, item, existing_story, contribution)
+    saved_as = None
+    if (
+        contribution == "repeat"
+        and prior_story is not None
+        and existing_story is not None
+        and existing_story.id == prior_story.id
+        and (first := first_story_update(db, prior_story.id)) is not None
+        and first.publication_id == item.id
+    ):
+        # An unchanged edit of a story's first post stays its first report (L119).
+        saved_as = first.contribution
+    story = _assign(
+        db, config, client, item, existing_story, contribution, saved_as=saved_as
+    )
     if story is None:
         return None
     record_grouping(
         "assigned", publication_id=item.id, story_id=story.id, contribution=contribution
     )
-    _apply_late_highlight(db, config, criterion_decision, story.id)
+    if existing_story is not None and story.id == existing_story.id:
+        record_candidate_age(db, item, story.id, "joined")
+    _apply_late_highlight(db, config, highlighted, story.id)
     return story
 
 
@@ -323,6 +332,7 @@ def _join_exact_story(
         expected_story_update=story.update_number,
     ):
         return None
+    record_candidate_age(db, item, story.id, "joined")
     _apply_late_highlight(db, config, decision, story.id)
     return story
 
@@ -396,29 +406,6 @@ def _with_prior_story(
     ]
 
 
-def _suppress_ignored(
-    db: Connection,
-    config: Config,
-    group: list[PendingPublication],
-    prior_story: Story | None,
-    candidates: list[StoryCandidate],
-) -> bool:
-    """Suppress an ignored group only when no story could be affected."""
-    safe = not prior_story and all(
-        member.revision == 1 and not member.publication.forward_reference
-        for member in group
-    )
-    if (
-        config.criteria_mode == "apply"
-        and safe
-        and not candidates
-        and suppress_ignored_publications(db, group)
-    ):
-        count("early_criteria", suppressed=len(group))
-        return True
-    return False
-
-
 def _compare(
     db: Connection,
     config: Config,
@@ -472,8 +459,13 @@ def _assign(
     item: PendingPublication,
     existing_story: Story | None,
     contribution: str,
+    *,
+    saved_as: str | None = None,
 ) -> Story | None:
-    """Save the publication as a repeat or a new story version with its announcement."""
+    """Save the publication as a repeat or a new story version with its announcement.
+
+    ``saved_as`` stores another contribution for a repeat that adds no version.
+    """
     excerpt = item.publication.text.strip()[:STORY_EXCERPT_LIMIT]
     if existing_story is None:
         story = Story(uuid4().hex, excerpt, "", 0.0, 1)
@@ -503,7 +495,7 @@ def _assign(
         db,
         item,
         story,
-        contribution=contribution,
+        contribution=saved_as or contribution,
         record_update=contribution != "repeat",
         announcement=announcement,
         expected_story_update=existing_story.update_number if existing_story else None,
@@ -513,9 +505,9 @@ def _assign(
 
 
 def _apply_late_highlight(
-    db: Connection, config: Config, decision: str, story_id: str
+    db: Connection, config: Config, highlighted: bool, story_id: str
 ) -> None:
-    if config.criteria_mode == "apply" and decision == "highlight":
+    if config.criteria_mode == "apply" and highlighted:
         invalidate_for_highlight(db, story_id)
 
 
@@ -564,11 +556,15 @@ def _observe_criteria(
     client: ModelClient,
     group: list[PendingPublication],
     shared: dict[tuple[str, str], CriterionEvaluation] | None,
-) -> Literal["highlight", "ignore", "normal"]:
+) -> bool:
+    """Evaluate the group's criteria; whether any copy matched a highlight.
+
+    An ignore decision is applied to the whole story at selection (L116).
+    """
     if shared is None or not any(
         item.publication.source_id in config.source_criteria for item in group
     ):
-        return "normal"
+        return False
     with measure("early_criteria"):
         decisions = [
             result.decision
@@ -576,9 +572,6 @@ def _observe_criteria(
             else "normal"
             for item in group
         ]
-    proposed_skip = all(decision == "ignore" for decision in decisions)
     highlighted = "highlight" in decisions
     count("early_criteria", groups=1, highlighted_groups=int(highlighted))
-    if highlighted:
-        return "highlight"
-    return "ignore" if proposed_skip else "normal"
+    return highlighted

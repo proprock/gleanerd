@@ -69,8 +69,8 @@ and owns its own polling and recovery rules.
    story is always offered first.
 4. **Criteria.** Named criteria bound to a source are evaluated in one model
    request and cached per revision and rules version. A highlight wins over
-   ignore. In `apply` mode a confirmed ignore suppresses a new group only when
-   no candidate story exists. Inputs over 3,000 characters pass through.
+   ignore. The decisions are applied to the story at selection. Inputs over
+   3,000 characters pass through.
 5. **Comparison.** A new report that shares an identifier or link with one
    candidate and has identical labeled facts joins it without the model
    (`evidenced_repeat`). Otherwise the model labels the publication as repeat,
@@ -78,7 +78,9 @@ and owns its own polling and recovery rules.
    publication to a story with several versions, a second check compares
    the publication with the story's first version. A repeat attaches its
    source. An update or correction adds a story version. Anything else starts
-   a new story. Invalid replies and timeouts are counted per revision; after
+   a new story. An edit is compared with its current story first; when that
+   story's first report is the same post, the reply may name the post twice,
+   and a repeat leaves it the story's first report. Invalid replies and timeouts are counted per revision; after
    three, the publication starts a separate story (`comparison_fallback`).
    Other model errors leave the publication pending.
 6. **Announcement.** Each new version stores an announcement chosen by
@@ -88,12 +90,12 @@ and owns its own polling and recovery rules.
    model-selected sentence range). A disallowed call or unusable reply falls
    back to the lead. `processing.announcement_max_chars` caps the length.
 7. **Selection.** A story is routed among the topics of the input folder of
-   its first post. Literal exclusions, inclusions and exceptions filter it
-   first; the local model may confirm a paraphrased exception. A fixed folder
+   its first post. A story whose every publication matched an ignore
+   criterion, and none a highlight, is rejected first. A fixed folder
    sends it to its one topic, rejecting it without a `require` marker.
    Otherwise embeddings rank the folder's topics by description plus keyword
    weight; a clear lead decides, and the chat model picks a close call from
-   the three closest topics or none. None goes to the folder's `uncertain`
+   the three closest topics or none, stating its reason first. None goes to the folder's `uncertain`
    topic with `keep_uncertain`, else it is rejected. Each story gets one
    primary topic.
 8. **Export.** Each primary topic renders to Telegram HTML parts for its
@@ -172,6 +174,7 @@ and the Telethon session are managed by their libraries.
 | `publications` | Source + native ID, link, times, text, revision, forward reference, media flag, processing state, skip reason |
 | `telegram_album_members` | Album members by source and group ID |
 | `stories`, `story_sources`, `story_updates` | Stories, contributing publications, and versions with their announcements |
+| `candidate_ages` | Age of each story a first revision was submitted with or joined, from the story's first publication |
 | `story_selections` | Topic, relevance and reason per version |
 | `publication_criteria` | Cached criteria evaluation per revision |
 | `comparison_failures` | Counted comparison failures per revision |
@@ -190,13 +193,13 @@ evidence.
 
 ## Decision journal
 
-SQLite triggers record skips, suppressions, repeats and story selections in
+SQLite triggers record skips, repeats and story selections in
 the same transaction as the outcome. Each row has a UTC time, original link,
 revision and text hash, story and rules identifiers, matched criteria, topic
 and reason, but no article text, prompt or model reply. `current_decisions`
 shows one row per publication: its current revision and the first selection
 that covered its story version. A criteria match differs from an applied
-ignore; only a suppression or a negative selection counts as a rejection.
+ignore; only a negative selection counts as a rejection.
 See [local review](../README.md#review-processing-decisions).
 
 ## Metrics and diagnostics
