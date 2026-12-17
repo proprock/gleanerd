@@ -146,8 +146,8 @@ def test_cycle_reports_stage_counts_without_private_text(cycle, monkeypatch):
         "pending_after": 0,
         "oldest_after_s": 0,
     }
-    # One comparison and its same-event check.
-    assert stages["model_comparison"]["counts"] == {"requests": 2}
+    # One comparison and its same-event checks in both report orders.
+    assert stages["model_comparison"]["counts"] == {"requests": 3}
     assert stages["profile_selection"]["counts"]["saved"] == 2
     for stage in [event, *stages.values()]:
         assert datetime.fromisoformat(stage["started_at"]).utcoffset() == timedelta(0)

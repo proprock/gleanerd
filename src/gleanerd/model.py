@@ -390,18 +390,23 @@ class ModelClient:
         )
         if decision.story_id is not None:
             key = decision.story_id
-            # The local model's answer depends on report order. Asking in
-            # both orders refused owner-labeled retellings and caught no false
-            # match the first order missed.
-            if (
-                (first := first_reports.get(key))
-                and first.id != incoming_id
-                and not self._same_event(
+            # The local model's answer depends on report order. When the first
+            # report is not shorter than the incoming one, the first order is
+            # enough: the reverse refused owner-labeled retellings. A short
+            # first report must agree both ways, or a short opinion could
+            # anchor the story of a full announcement.
+            if (first := first_reports.get(key)) and first.id != incoming_id:
+                pair = (
                     first.text[:STORY_EXCERPT_LIMIT],
                     incoming.text[:STORY_EXCERPT_LIMIT],
                 )
-            ):
-                decision = ModelDecision("uncertain", None, (incoming_id,))
+                orders = (
+                    (pair,)
+                    if len(first.text) >= len(incoming.text)
+                    else (pair, pair[::-1])
+                )
+                if not all(self._same_event(*order) for order in orders):
+                    decision = ModelDecision("uncertain", None, (incoming_id,))
         record_grouping(
             "model_decision",
             publication_id=incoming_id,

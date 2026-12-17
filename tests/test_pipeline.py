@@ -608,8 +608,9 @@ def test_unavailable_endpoint_leaves_work_pending_until_valid_reply(queued):
     endpoint.mode = "valid"
     assert _cycle(queued, endpoint) == ProcessingResult(processed=1)
     assert _cycle(queued, endpoint) == ProcessingResult()
-    # Four failed attempts, then the comparison and its same-event check.
-    assert endpoint.calls == 6
+    # Four failed attempts, then the comparison and its same-event checks
+    # in both report orders (the first report is the shorter one).
+    assert endpoint.calls == 7
     with closing(open_database(queued)) as db:
         (original,) = eligible_story_updates(db)
         (link,) = db.execute(
@@ -818,9 +819,10 @@ def test_first_version_match_starts_a_new_story_when_events_differ(tmp_path):
     assert endpoint.identity_checks == [(original, other)]
 
 
-def test_match_is_audited_once_with_the_first_report_first(tmp_path):
+def test_match_is_audited_once_when_the_first_report_is_not_shorter(tmp_path):
     original = _report(*_FIELDS)
     other = "AR-117 telescope team publishes an essay on observatory funding."
+    assert len(original) >= len(other)
     endpoint = _ComparisonEndpoint(
         "repeat", same_event=lambda first, second: first == original
     )
@@ -835,6 +837,26 @@ def test_match_is_audited_once_with_the_first_report_first(tmp_path):
         assert story[0] == 1
 
     assert endpoint.identity_checks == [(original, other)]
+
+
+def test_match_with_a_shorter_first_report_must_agree_in_both_orders(tmp_path):
+    opinion = "New milestone: AR-117 is better than before."
+    release = _report(*_FIELDS)
+    assert len(opinion) < len(release)
+    endpoint = _ComparisonEndpoint(
+        "repeat", same_event=lambda first, second: first == opinion
+    )
+    client = ModelClient(
+        ModelSettings("http://127.0.0.1:8080/v1", "fixture"), opener=endpoint
+    )
+    with closing(open_database(tmp_path / "test.sqlite3")) as db:
+        save_source(db, Source("news", "rss", "https://news.example.org/feed.xml"))
+        _ingest(db, 1, opinion, client)
+        _ingest(db, 2, release, client)
+        first, second = eligible_story_updates(db)
+        assert first.story_id != second.story_id
+
+    assert endpoint.identity_checks == [(opinion, release), (release, opinion)]
 
 
 def test_reordered_old_fields_are_compared_after_a_story_correction(tmp_path):
