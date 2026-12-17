@@ -390,16 +390,18 @@ class ModelClient:
         )
         if decision.story_id is not None:
             key = decision.story_id
-            if (first := first_reports.get(key)) and first.id != incoming_id:
-                # The local model's answer depends on report order, so the
-                # event must match both ways; the second call runs only when
-                # the first one agrees.
-                pair = (
+            # The local model's answer depends on report order. Asking in
+            # both orders refused owner-labeled retellings and caught no false
+            # match the first order missed.
+            if (
+                (first := first_reports.get(key))
+                and first.id != incoming_id
+                and not self._same_event(
                     first.text[:STORY_EXCERPT_LIMIT],
                     incoming.text[:STORY_EXCERPT_LIMIT],
                 )
-                if not all(self._same_event(*order) for order in (pair, pair[::-1])):
-                    decision = ModelDecision("uncertain", None, (incoming_id,))
+            ):
+                decision = ModelDecision("uncertain", None, (incoming_id,))
         record_grouping(
             "model_decision",
             publication_id=incoming_id,

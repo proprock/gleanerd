@@ -608,9 +608,8 @@ def test_unavailable_endpoint_leaves_work_pending_until_valid_reply(queued):
     endpoint.mode = "valid"
     assert _cycle(queued, endpoint) == ProcessingResult(processed=1)
     assert _cycle(queued, endpoint) == ProcessingResult()
-    # Four failed attempts, then the comparison and its same-event checks
-    # in both report orders.
-    assert endpoint.calls == 7
+    # Four failed attempts, then the comparison and its same-event check.
+    assert endpoint.calls == 6
     with closing(open_database(queued)) as db:
         (original,) = eligible_story_updates(db)
         (link,) = db.execute(
@@ -819,7 +818,7 @@ def test_first_version_match_starts_a_new_story_when_events_differ(tmp_path):
     assert endpoint.identity_checks == [(original, other)]
 
 
-def test_match_starts_a_new_story_when_only_one_report_order_agrees(tmp_path):
+def test_match_is_audited_once_with_the_first_report_first(tmp_path):
     original = _report(*_FIELDS)
     other = "AR-117 telescope team publishes an essay on observatory funding."
     endpoint = _ComparisonEndpoint(
@@ -832,10 +831,10 @@ def test_match_starts_a_new_story_when_only_one_report_order_agrees(tmp_path):
         save_source(db, Source("news", "rss", "https://news.example.org/feed.xml"))
         _ingest(db, 1, original, client)
         _ingest(db, 2, other, client)
-        first, second = eligible_story_updates(db)
-        assert first.story_id != second.story_id
+        (story,) = db.execute("SELECT count(DISTINCT story_id) FROM story_sources")
+        assert story[0] == 1
 
-    assert endpoint.identity_checks == [(original, other), (other, original)]
+    assert endpoint.identity_checks == [(original, other)]
 
 
 def test_reordered_old_fields_are_compared_after_a_story_correction(tmp_path):
@@ -860,9 +859,7 @@ def test_reordered_old_fields_are_compared_after_a_story_correction(tmp_path):
     assert endpoint.candidates[-1]["current"]["text"] == corrected
     assert endpoint.identity_checks == [
         (original, corrected),
-        (corrected, original),
         (original, retelling),
-        (retelling, original),
     ]
 
 
