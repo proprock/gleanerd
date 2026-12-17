@@ -11,12 +11,13 @@ messages, its summary and the buttons, after saving the owner's reactions.
 import asyncio
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable, Sequence
 from datetime import UTC, datetime
 from sqlite3 import Connection
 
 from telethon import TelegramClient, utils
 from telethon.errors import FloodWaitError, RPCError
+from telethon.hints import EntityLike
 from telethon.tl.custom import Message
 from telethon.tl.functions.channels import ReadHistoryRequest
 from telethon.tl.types import PeerChannel
@@ -49,7 +50,11 @@ from gleanerd.export.telegram import (
     TelegramAuthenticationError,
     UncertainDelivery,
 )
-from gleanerd.reactions import active_reaction_targets, record_reactions
+from gleanerd.reactions import (
+    MAX_REACTION_WAIT,
+    active_reaction_targets,
+    record_reactions,
+)
 from gleanerd.storage import (
     export_message_ids,
     mark_export_deleted,
@@ -71,8 +76,36 @@ CONFIRM_SECONDS = 30
 _DELETE_CHUNK = 100
 
 
+Sleep = Callable[[float], Awaitable[None]]
+
+
+async def _patiently[T](what: str, call: Callable[[], Awaitable[T]], sleep: Sleep) -> T:
+    """Run a Telegram call, waiting out each pause of up to MAX_REACTION_WAIT s.
+
+    Telegram's limits are account-wide, so a press that gives up at a short
+    pause would fail again on the next press (L115). A longer pause raises.
+    """
+    while True:
+        try:
+            return await call()
+        except FloodWaitError as error:
+            if error.seconds > MAX_REACTION_WAIT:
+                raise
+            print(
+                f"Telegram asked to wait {error.seconds} s while {what}; waiting.",
+                file=sys.stderr,
+                flush=True,
+            )
+            await sleep(error.seconds)
+
+
 async def mark_sources_read(
-    client: TelegramClient, db: Connection, destination: int, export_key: str
+    client: TelegramClient,
+    db: Connection,
+    destination: int,
+    export_key: str,
+    *,
+    sleep: Sleep = asyncio.sleep,
 ) -> tuple[int, int]:
     """Mark the sources of one export read up to their originals.
 
@@ -84,7 +117,12 @@ async def mark_sources_read(
     for source_id, (channel, message_id) in targets.items():
         try:
             peer = await client.get_input_entity(PeerChannel(channel))
-            await client(ReadHistoryRequest(utils.get_input_channel(peer), message_id))
+            request = ReadHistoryRequest(utils.get_input_channel(peer), message_id)
+            await _patiently(
+                f"marking source '{source_id}' read for export '{export_key}'",
+                lambda request=request: client(request),
+                sleep,
+            )
         except FloodWaitError as error:
             print(
                 f"Telegram asked to wait {error.seconds} s while marking export "
@@ -112,6 +150,8 @@ async def delete_export(
     destination: int,
     export_key: str,
     summary_message_id: int,
+    *,
+    sleep: Sleep = asyncio.sleep,
 ) -> bool:
     """Save the owner's reactions on an export, then delete it and its summary.
 
@@ -123,7 +163,11 @@ async def delete_export(
     try:
         channel = await client.get_input_entity(destination)
         if followed := active_reaction_targets(db, destination, ids):
-            fetched = await client.get_messages(channel, ids=list(followed))
+            fetched = await _patiently(
+                f"saving reactions of export '{export_key}'",
+                lambda: client.get_messages(channel, ids=list(followed)),
+                sleep,
+            )
             if not isinstance(fetched, list):
                 # Deleting now would lose the owner's reactions for good.
                 print(
@@ -142,11 +186,7 @@ async def delete_export(
                 if readable
             }
             record_reactions(db, destination, followed, readings, now)
-        for start in range(0, len(ids), _DELETE_CHUNK):
-            await client.delete_messages(
-                channel, list(ids[start : start + _DELETE_CHUNK])
-            )
-        await client.delete_messages(channel, [summary_message_id])
+        await _delete_all(client, channel, ids, summary_message_id, sleep)
     except (FloodWaitError, RPCError, ValueError) as error:
         print(
             f"Export '{export_key}' ({len(ids)} messages and summary "
@@ -167,6 +207,7 @@ async def serve_read_button(
     *,
     delete: bool = False,
     clock: Callable[[], float] = time.time,
+    sleep: Sleep = asyncio.sleep,
 ) -> None:
     """Answer the summary buttons until cancelled; only the reader may press them.
 
@@ -189,9 +230,11 @@ async def serve_read_button(
         for press in presses:
             offset = press.update_id + 1
             if press.callback_id and _is_summary_button(press.data):
-                await _answer_press(client, db, bot, owner_id, press, delete, clock)
+                await _answer_press(
+                    client, db, bot, owner_id, press, delete, clock, sleep
+                )
             elif press.callback_id and _is_submit_button(press.data):
-                await _answer_submit(client, db, bot, owner_id, press, clock)
+                await _answer_submit(client, db, bot, owner_id, press, clock, sleep)
 
 
 def _is_summary_button(data: str) -> bool:
@@ -206,6 +249,7 @@ async def _answer_press(
     press: ButtonPress,
     delete: bool,
     clock: Callable[[], float],
+    sleep: Sleep,
 ) -> None:
     if press.user_id != owner_id:
         await _quietly(bot.answer, press.callback_id, "Only the owner can.")
@@ -241,7 +285,7 @@ async def _answer_press(
             await _quietly(bot.set_keyboard, chat, message, buttons)
             await _quietly(bot.answer, press.callback_id, "Expired: press again.")
             return
-    marked, left = await mark_sources_read(client, db, chat, export_key)
+    marked, left = await mark_sources_read(client, db, chat, export_key, sleep=sleep)
     note = f"Sources marked read: {marked}."
     if left:
         note += f" {left} left: press again later."
@@ -258,7 +302,7 @@ async def _answer_press(
             message,
             summary_keyboard(first_news, read_label=label),
         )
-    elif await delete_export(client, db, chat, export_key, message):
+    elif await delete_export(client, db, chat, export_key, message, sleep=sleep):
         note += " Export deleted."
     else:
         note += " Not deleted: press again later."
@@ -279,6 +323,7 @@ async def _answer_submit(
     owner_id: int,
     press: ButtonPress,
     clock: Callable[[], float],
+    sleep: Sleep,
 ) -> None:
     """«Submit» asks for confirmation, then stores the answers and deletes."""
     if press.user_id != owner_id:
@@ -307,7 +352,7 @@ async def _answer_submit(
         await _quietly(bot.set_keyboard, chat, message, submit_keyboard())
         await _quietly(bot.answer, press.callback_id, "Expired: press again.")
         return
-    note = await submit_questionnaire(client, db, chat, batch, message)
+    note = await submit_questionnaire(client, db, chat, batch, message, sleep=sleep)
     if not note.endswith("deleted."):
         await _quietly(bot.set_keyboard, chat, message, submit_keyboard())
     await _quietly(bot.answer, press.callback_id, note)
@@ -319,6 +364,8 @@ async def submit_questionnaire(
     destination: int,
     batch: str,
     summary_message_id: int,
+    *,
+    sleep: Sleep = asyncio.sleep,
 ) -> str:
     """Store the owner's answers once, then delete the questionnaire.
 
@@ -336,7 +383,11 @@ async def submit_questionnaire(
     targets |= {news: item for item in items for news in item.news_ids}
     try:
         channel = await client.get_input_entity(destination)
-        fetched = await client.get_messages(channel, min_id=min(known) - 1, limit=None)
+        fetched = await _patiently(
+            f"reading questionnaire {batch}",
+            lambda: client.get_messages(channel, min_id=min(known) - 1, limit=None),
+            sleep,
+        )
         if not isinstance(fetched, list):
             return (
                 "Not submitted: Telegram did not return the questionnaire. "
@@ -382,11 +433,7 @@ async def submit_questionnaire(
             )
             note = f"Labels saved: {labeled}. "
         ids = sorted((known - {summary_message_id}) | set(reply_ids))
-        for start in range(0, len(ids), _DELETE_CHUNK):
-            await client.delete_messages(
-                channel, list(ids[start : start + _DELETE_CHUNK])
-            )
-        await client.delete_messages(channel, [summary_message_id])
+        await _delete_all(client, channel, ids, summary_message_id, sleep)
     except (FloodWaitError, RPCError, ValueError) as error:
         print(
             f"Questionnaire {batch} in channel {destination} was not finished; "
@@ -399,6 +446,28 @@ async def submit_questionnaire(
         (datetime.now(UTC).isoformat(), batch),
     )
     return note + "Questionnaire deleted."
+
+
+async def _delete_all(
+    client: TelegramClient,
+    channel: EntityLike,
+    ids: Sequence[int],
+    summary_message_id: int,
+    sleep: Sleep,
+) -> None:
+    """Delete messages in chunks, then the summary with its button last."""
+    for start in range(0, len(ids), _DELETE_CHUNK):
+        chunk = list(ids[start : start + _DELETE_CHUNK])
+        await _patiently(
+            f"deleting {len(chunk)} messages",
+            lambda chunk=chunk: client.delete_messages(channel, chunk),
+            sleep,
+        )
+    await _patiently(
+        f"deleting summary {summary_message_id}",
+        lambda: client.delete_messages(channel, [summary_message_id]),
+        sleep,
+    )
 
 
 async def _quietly(call, *args) -> None:

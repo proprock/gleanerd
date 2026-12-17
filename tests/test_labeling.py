@@ -299,7 +299,7 @@ class _Channel:
 
         if self.flood_deletes:
             self.flood_deletes -= 1
-            raise FloodWaitError(request=None, capture=30)
+            raise FloodWaitError(request=None, capture=120)
         self.deleted.append(tuple(ids))
 
 

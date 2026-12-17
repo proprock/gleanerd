@@ -137,12 +137,28 @@ def _reacted(message_id, emoji):
 class _Reader:
     """A fake reader client: marks sources read, reads reactions, deletes."""
 
-    def __init__(self, flood_after=None, flood_deletes=0, reactions=None):
+    def __init__(
+        self,
+        flood_after=None,
+        flood_deletes=0,
+        reactions=None,
+        *,
+        flood_reads=0,
+        wait=120,
+    ):
         self.read = []
         self.deleted = []
         self.flood_after = flood_after
         self.flood_deletes = flood_deletes
+        self.flood_reads = flood_reads
         self.reactions = reactions or {}
+        # Seconds Telegram asks to wait; more than a minute is not waited out.
+        self.wait = wait
+        self.slept = []
+
+    async def sleep(self, seconds):
+        self.slept.append(seconds)
+        self.flood_after = None
 
     async def get_input_entity(self, peer):
         if isinstance(peer, int):
@@ -152,11 +168,14 @@ class _Reader:
     async def __call__(self, request):
         assert isinstance(request, ReadHistoryRequest)
         if self.flood_after is not None and len(self.read) >= self.flood_after:
-            raise FloodWaitError(request=None, capture=30)
+            raise FloodWaitError(request=None, capture=self.wait)
         self.read.append((request.channel.channel_id, request.max_id))
         return True
 
     async def get_messages(self, channel, ids):
+        if self.flood_reads:
+            self.flood_reads -= 1
+            raise FloodWaitError(request=None, capture=self.wait)
         return [
             _reacted(mid, self.reactions[mid]) for mid in ids if mid in self.reactions
         ]
@@ -164,7 +183,7 @@ class _Reader:
     async def delete_messages(self, channel, ids):
         if self.flood_deletes:
             self.flood_deletes -= 1
-            raise FloodWaitError(request=None, capture=30)
+            raise FloodWaitError(request=None, capture=self.wait)
         self.deleted.append((channel, tuple(ids)))
 
 
@@ -178,6 +197,19 @@ def test_marking_reads_each_source_once_and_remembers_it(db):
     assert asyncio.run(mark_sources_read(reader, db, _CHANNEL, "e1")) == (0, 0)
     _post(db, "news", 11, sent_to=_CHANNEL)
     assert read_mark_targets(db, str(_CHANNEL), "e1") == {"news": (1001, 11)}
+
+
+def test_a_short_wait_while_marking_read_is_waited_out(db):
+    _post(db, "news", 10, sent_to=_CHANNEL)
+    _post(db, "blog", 4, sent_to=_CHANNEL)
+    reader = _Reader(flood_after=1, wait=20)
+
+    assert asyncio.run(
+        mark_sources_read(
+            cast(TelegramClient, reader), db, _CHANNEL, "e1", sleep=reader.sleep
+        )
+    ) == (2, 0)
+    assert reader.slept == [20]
 
 
 def test_a_flood_wait_leaves_the_rest_for_a_later_press(db):
@@ -241,6 +273,7 @@ def _serve(db, reader, presses, *, delete, clock=_CLOCK):
                 42,
                 delete=delete,
                 clock=lambda: clock,
+                sleep=reader.sleep,
             )
         )
     return bot
@@ -363,6 +396,27 @@ def test_a_wait_while_deleting_keeps_the_button_for_another_press(db):
     ]
     assert reader.deleted == [(_CHANNEL, (12, 13, 14)), (_CHANNEL, (21,))]
     assert summary_export(db, _CHANNEL, 21) is None
+
+
+def test_a_short_wait_while_deleting_is_waited_out(db):
+    _three_exports(db)
+    reader = _Reader(flood_deletes=1, wait=20)
+
+    bot = _serve(db, reader, [21], delete=True)
+
+    assert _results(bot) == ["Sources marked read: 1. Export deleted."]
+    assert reader.slept == [20]
+    assert summary_export(db, _CHANNEL, 21) is None
+
+
+def test_a_short_wait_while_saving_reactions_is_waited_out(db):
+    _three_exports(db)
+    reader = _Reader(reactions={12: "👍"}, flood_reads=1, wait=15)
+
+    bot = _serve(db, reader, [21], delete=True)
+
+    assert _results(bot) == ["Sources marked read: 1. Export deleted."]
+    assert reader.slept == [15]
 
 
 def test_an_export_whose_reactions_were_not_read_is_not_deleted(db):
