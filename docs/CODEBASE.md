@@ -113,9 +113,10 @@ Requests go to the configured Chat Completions endpoint, one at a time, with
 up to five candidates and 3,000 characters per publication. Loopback
 endpoints are local. Other endpoints require HTTPS and `processing =
 "external"` permission for every publication sent. No proxy or redirect is
-used. The model sees short request-local labels. The application maps them
-back to story and publication IDs and checks the cited IDs. Article text is
-treated as data.
+used. Classification requests (comparison, criteria, topic) send temperature 0;
+summaries and excerpts use the endpoint's default. The model sees short
+request-local labels. The application maps them back to story and publication
+IDs and checks the cited IDs. Article text is treated as data.
 
 ## Languages and links
 

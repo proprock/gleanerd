@@ -183,6 +183,11 @@ def observe_model(stage: str) -> Generator[None]:
             raise
 
 
+_CLASSIFICATION_STAGES = frozenset(
+    {"model_comparison", "model_criteria", "model_selection"}
+)
+
+
 class _Response(Protocol):
     def read(self, size: int, /) -> bytes: ...
 
@@ -591,6 +596,10 @@ class ModelClient:
         }
         if response_format is not None:
             payload["response_format"] = response_format
+        if stage in _CLASSIFICATION_STAGES:
+            # Endpoint defaults sample (Ollama's Qwen: 0.7), so decisions could
+            # change between runs. Text generation keeps the default.
+            payload["temperature"] = 0
         try:
             return self._completion(stage, payload)
         except ModelError as error:

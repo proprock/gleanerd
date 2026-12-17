@@ -1,5 +1,14 @@
 # Completed tasks
 
+- [x] **L123 Sol | Fix sampling for criteria and topic requests**
+
+  Model requests set no temperature, and the pilot's Qwen 4B in Ollama
+  defaults to 0.7. On one synthetic borderline post, 4 of 12 criteria answers
+  were uncertain and 8 were not; at temperature 0 all 12 matched. Criteria,
+  topic, comparison and same-event requests now send `temperature: 0`;
+  summaries and excerpts keep the endpoint default. Stored decisions are not
+  reevaluated. Accuracy of 0 against nonzero values was not measured.
+
 - [x] **L126 Terra | Count unmarked trash posts as confirmed rejections**
 
   Owner request (2026-12-17): the owner reads the trash channel, reacts only

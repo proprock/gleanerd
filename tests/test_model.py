@@ -173,6 +173,49 @@ def test_topic_choice_asks_for_the_reason_before_the_topic():
     assert instructions.index("reason") < instructions.index("topic (")
 
 
+@pytest.mark.parametrize(
+    ("call", "reply", "temperature"),
+    [
+        (
+            lambda client, source: client.compare(source, {"story1": source}),
+            {"decision": "unrelated", "story_id": None, "publication_ids": [1]},
+            0,
+        ),
+        (
+            lambda client, source: client._same_event("First", "Second"),
+            {"same_event": True},
+            0,
+        ),
+        (
+            lambda client, source: client.match_criteria(source, {"promo": "Ads"}),
+            {"matched": [], "uncertain": False},
+            0,
+        ),
+        (
+            lambda client, source: client.choose_topic(source, {"rail": "Rail"}),
+            {"reason": "About rail.", "topic": "rail"},
+            0,
+        ),
+        (
+            lambda client, source: client.summarize_announcement(source, max_chars=99),
+            {"publication_ids": [1], "text": "Summary."},
+            None,
+        ),
+    ],
+    ids=["compare", "same-event", "criteria", "topic", "summary"],
+)
+def test_only_classification_requests_disable_sampling(call, reply, temperature):
+    endpoint = _Endpoint(json.dumps(reply))
+    client = ModelClient(
+        ModelSettings("http://127.0.0.1:8080/v1", "fixture"), opener=endpoint
+    )
+
+    call(client, ModelSource(1, "Report", "local"))
+
+    ((request, _),) = endpoint.requests
+    assert json.loads(request.data).get("temperature") == temperature
+
+
 def test_embeddings_use_the_configured_model_on_the_same_endpoint():
     from gleanerd.model import ModelClient, ModelSettings
 

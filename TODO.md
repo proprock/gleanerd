@@ -40,13 +40,6 @@ is not required.
 
 The primary output is a continuing stream of distinct, relevant news entries with original links, each routed to its configured topic channel. Keep every eligible entry. For example, a labeled batch of 100 publications might yield 60 entries across three channels. The labels determine the count.
 
-- [ ] **L123 Sol | Fix sampling for criteria and topic requests**
-
-  Model requests set no temperature, so the endpoint's default sampling
-  applies. In the L118 check answers repeated across runs, but that is not
-  guaranteed by the request. Check the endpoint's defaults and, if decisions
-  can change between runs, set temperature 0 for classification requests.
-
 - [ ] **L65 Terra | Verify numeric unread badges from a separate publishing identity**
 
   Telegram exposes manual unread marks separately from the numeric counter.
