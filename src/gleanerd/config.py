@@ -1,0 +1,246 @@
+import re
+import tomllib
+from collections.abc import Iterator
+from dataclasses import dataclass, field
+from datetime import datetime, time
+from pathlib import Path
+from typing import Literal
+from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+type Destination = int | str
+type ProcessingPermission = Literal["local", "external", "disabled"]
+
+_CONFIG_KEY = re.compile(r"[A-Za-z0-9_-]+")
+_CHANNEL_ID_OFFSET = 1_000_000_000_000
+_MAX_CHANNEL_ID = 997_852_516_352
+_PRIVATE_POST = re.compile(
+    r"https://t\.me/c/([1-9][0-9]{0,11})(?:/[1-9][0-9]*){1,2}/?(?:\?[^\s#]*)?"
+)
+_USERNAME = re.compile(r"[A-Za-z][A-Za-z0-9_]{3,31}")
+_PUBLIC_CHANNEL = re.compile(rf"https://t\.me/({_USERNAME.pattern})/?")
+
+
+class ConfigError(ValueError):
+    """A configuration error safe to display to the operator."""
+
+
+@dataclass(frozen=True)
+class ComparisonSettings:
+    lookback_hours: int = 168
+    candidate_limit: int = 5
+
+    def __post_init__(self) -> None:
+        if type(self.lookback_hours) is not int or not 1 <= self.lookback_hours <= 8760:
+            raise ConfigError(
+                "processing.lookback_hours must be an integer from 1 to 8760."
+            )
+        if type(self.candidate_limit) is not int or not 1 <= self.candidate_limit <= 20:
+            raise ConfigError(
+                "processing.candidate_limit must be an integer from 1 to 20."
+            )
+
+
+@dataclass(frozen=True)
+class ExportSchedule:
+    time: time
+    zone: ZoneInfo
+
+    def edition_key(self, now: datetime) -> str | None:
+        if now.utcoffset() is None:
+            raise ValueError("An export clock must provide a time zone.")
+        local = now.astimezone(self.zone)
+        if local.time() < self.time:
+            return None
+        return f"daily/{local.date().isoformat()}"
+
+
+def _export_schedule(export: dict[str, object]) -> ExportSchedule | None:
+    raw = _table(export, "schedule")
+    if not raw:
+        return None
+    wall_time, zone = raw.get("time"), raw.get("timezone")
+    if not isinstance(wall_time, str) or not re.fullmatch(
+        r"[0-9]{2}:[0-9]{2}", wall_time
+    ):
+        raise ConfigError("export.schedule.time must be a quoted HH:MM value.")
+    if not isinstance(zone, str):
+        raise ConfigError("export.schedule.timezone must be an IANA zone name.")
+    try:
+        return ExportSchedule(time.fromisoformat(wall_time), ZoneInfo(zone))
+    except ValueError, ZoneInfoNotFoundError:
+        raise ConfigError(
+            "export.schedule requires a valid time and IANA zone name."
+        ) from None
+
+
+@dataclass(frozen=True)
+class Config:
+    sources: dict[str, object] = field(default_factory=dict)
+    topics: dict[str, object] = field(default_factory=dict)
+    interests: dict[str, object] = field(default_factory=dict)
+    model: dict[str, object] = field(default_factory=dict)
+    destinations: dict[str, Destination] = field(default_factory=dict)
+    export_channels: frozenset[Destination] = frozenset()
+    comparison: ComparisonSettings = field(default_factory=ComparisonSettings)
+    export_schedule: ExportSchedule | None = None
+
+
+def load_config(path: Path) -> Config:
+    try:
+        with path.open("rb") as file:
+            data = tomllib.load(file)
+    except OSError as error:
+        raise ConfigError(f"Cannot read configuration: {error.strerror}") from None
+    except UnicodeError, tomllib.TOMLDecodeError:
+        raise ConfigError("Configuration must be a valid UTF-8 TOML file.") from None
+
+    topics = _table(data, "topics")
+    export = _table(data, "export")
+    telegram = _table(export, "telegram")
+    channels = _table(telegram, "channels")
+    destinations = {}
+    export_channels = set()
+
+    for topic in topics:
+        if not _CONFIG_KEY.fullmatch(topic):
+            raise ConfigError(
+                "Topic keys must use letters, digits, underscores or hyphens."
+            )
+        settings = _table(topics, topic)
+        enabled = settings.get("enabled", True)
+        if not isinstance(enabled, bool):
+            raise ConfigError(f"Topic '{topic}' requires a boolean enabled setting.")
+        if enabled and topic not in channels:
+            raise ConfigError(f"Topic '{topic}' is missing a Telegram destination.")
+        if topic in channels:
+            destination = _normalize_destination(topic, channels[topic])
+            export_channels.add(destination)
+            if enabled:
+                destinations[topic] = destination
+
+    if channels.keys() - topics.keys():
+        raise ConfigError("Telegram destinations must refer to configured topic keys.")
+
+    processing = _table(data, "processing")
+    defaults = ComparisonSettings()
+    lookback = processing.get("lookback_hours", defaults.lookback_hours)
+    limit = processing.get("candidate_limit", defaults.candidate_limit)
+    if type(lookback) is not int or type(limit) is not int:
+        raise ConfigError("Processing lookback and candidate limit must be integers.")
+
+    return Config(
+        sources=_table(data, "sources"),
+        topics=topics,
+        interests=_table(data, "interests"),
+        model=_table(data, "model"),
+        destinations=destinations,
+        export_channels=frozenset(export_channels),
+        comparison=ComparisonSettings(lookback, limit),
+        export_schedule=_export_schedule(export),
+    )
+
+
+def source_processing(config: Config, source_id: str) -> ProcessingPermission:
+    if source_id not in config.sources:
+        return "disabled"
+    policy = _table(config.sources, source_id).get("processing", "local")
+    match policy:
+        case "local":
+            return "local"
+        case "external":
+            return "external"
+        case "disabled":
+            return "disabled"
+        case _:
+            raise ConfigError(
+                f"Source '{source_id}' requires processing = local, external, or disabled."
+            )
+
+
+def rss_sources(config: Config) -> dict[str, str]:
+    feeds = {}
+    for source_id, settings in _enabled_sources(config, "rss"):
+        url = settings.get("url")
+        if not isinstance(url, str) or not _is_http_url(url):
+            raise ConfigError(
+                f"Source '{source_id}' requires an HTTP or HTTPS feed URL."
+            )
+        feeds[source_id] = url
+    return feeds
+
+
+def telegram_sources(config: Config) -> dict[str, Destination]:
+    channels = {}
+    for source_id, settings in _enabled_sources(config, "telegram"):
+        reference = settings.get("channel")
+        if isinstance(reference, str) and _USERNAME.fullmatch(
+            reference.removeprefix("@")
+        ):
+            reference = f"https://t.me/{reference.removeprefix('@')}"
+        try:
+            channels[source_id] = _channel_destination(reference)
+        except ValueError:
+            raise ConfigError(
+                f"Source '{source_id}' requires a Telegram channel username, "
+                "numeric channel ID, or channel post link."
+            ) from None
+    return channels
+
+
+def _enabled_sources(
+    config: Config, kind: str
+) -> Iterator[tuple[str, dict[str, object]]]:
+    for source_id in config.sources:
+        if not _CONFIG_KEY.fullmatch(source_id):
+            raise ConfigError(
+                "Source keys must use letters, digits, underscores or hyphens."
+            )
+        settings = _table(config.sources, source_id)
+        if settings.get("kind") != kind:
+            continue
+        enabled = settings.get("enabled", True)
+        if not isinstance(enabled, bool):
+            raise ConfigError(
+                f"Source '{source_id}' requires a boolean enabled setting."
+            )
+        if enabled:
+            yield source_id, settings
+
+
+def _is_http_url(value: str) -> bool:
+    try:
+        url = urlsplit(value)
+        return url.scheme in {"http", "https"} and bool(url.hostname)
+    except ValueError:
+        return False
+
+
+def _table(data: dict[str, object], key: str) -> dict[str, object]:
+    value = data.get(key, {})
+    if not isinstance(value, dict):
+        raise ConfigError(f"Configuration entry '{key}' must be a table.")
+    return value
+
+
+def _normalize_destination(topic: str, value: object) -> Destination:
+    try:
+        return _channel_destination(value)
+    except ValueError:
+        raise ConfigError(
+            f"Topic '{topic}' has an invalid Telegram destination. "
+            "Use a numeric channel ID, a private post link, or a public channel link."
+        ) from None
+
+
+def _channel_destination(value: object) -> Destination:
+    if type(value) is int and 1 <= -value - _CHANNEL_ID_OFFSET <= _MAX_CHANNEL_ID:
+        return value
+    if isinstance(value, str):
+        if private_post := _PRIVATE_POST.fullmatch(value):
+            channel_id = int(private_post[1])
+            if channel_id <= _MAX_CHANNEL_ID:
+                return -(_CHANNEL_ID_OFFSET + channel_id)
+        if public_channel := _PUBLIC_CHANNEL.fullmatch(value):
+            return f"@{public_channel[1].lower()}"
+    raise ValueError("Invalid Telegram channel reference.")

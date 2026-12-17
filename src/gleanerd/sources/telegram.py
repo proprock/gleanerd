@@ -1,0 +1,343 @@
+import logging
+import os
+from asyncio import sleep
+from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping, Sequence
+from collections.abc import Set as AbstractSet
+from contextlib import asynccontextmanager
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from sqlite3 import Connection, IntegrityError
+from sqlite3 import Error as DatabaseError
+from typing import Protocol
+
+from telethon import TelegramClient, events, utils
+from telethon.errors import FloodWaitError, RPCError
+from telethon.tl.types import (
+    Channel,
+    Message,
+    MessageEmpty,
+    MessageService,
+    PeerChannel,
+)
+
+from gleanerd.config import Destination
+from gleanerd.publications import Publication
+from gleanerd.storage import (
+    Source,
+    clear_fetch_failure,
+    read_history_cursor,
+    record_fetch_failure,
+    record_fetch_success,
+    save_publication,
+    save_source,
+    source_retry_at,
+    store_history_page,
+)
+
+_logger = logging.getLogger(__name__)
+
+
+class TelegramSourceError(RuntimeError):
+    """An operator-facing error without credentials or message content."""
+
+
+class EntityClient(Protocol):
+    async def get_entity(self, reference: Destination, /) -> object: ...
+
+
+class HistoryClient(Protocol):
+    async def get_messages(
+        self, channel: Channel, /, *, limit: int, min_id: int, reverse: bool
+    ) -> object: ...
+
+
+class ChannelClient(EntityClient, HistoryClient, Protocol):
+    def add_event_handler(
+        self,
+        callback: Callable[[events.NewMessage.Event], Awaitable[None]],
+        event: events.NewMessage | events.MessageEdited,
+        /,
+    ) -> None: ...
+
+
+@asynccontextmanager
+async def open_user_client(session: Path) -> AsyncGenerator[TelegramClient]:
+    try:
+        api_id = int(os.environ.get("TELEGRAM_API_ID", ""))
+    except ValueError:
+        api_id = 0
+    api_hash = os.environ.get("TELEGRAM_API_HASH")
+    if api_id <= 0 or not api_hash:
+        raise TelegramSourceError("Set TELEGRAM_API_ID and TELEGRAM_API_HASH.")
+
+    if not session.is_file() or session.stat().st_mode & 0o077:
+        raise TelegramSourceError(
+            "Provide an existing Telethon user session with owner-only permissions."
+        )
+
+    logging.getLogger("telethon").propagate = False
+    client = TelegramClient(
+        str(session), api_id, api_hash, sequential_updates=True, flood_sleep_threshold=0
+    )
+    try:
+        await client.connect()
+        if not await client.is_user_authorized() or await client.is_bot():
+            raise TelegramSourceError(
+                "Sign in to the Telethon session as a Telegram user."
+            )
+        yield client
+    except OSError, RPCError:
+        raise TelegramSourceError(
+            "Telegram is unavailable or the session cannot access it."
+        ) from None
+    finally:
+        await client.disconnect()
+
+
+async def wait_for_disconnect(client: TelegramClient) -> bool:
+    try:
+        await client.run_until_disconnected()
+    except OSError, RPCError:
+        return False
+    return True
+
+
+async def resolve_channels(
+    client: EntityClient,
+    inputs: Mapping[str, Destination],
+    outputs: AbstractSet[Destination],
+) -> dict[str, Channel]:
+    selected = {}
+    seen = set()
+    for source_id, reference in inputs.items():
+        if reference in outputs:
+            continue
+        try:
+            channel = await client.get_entity(reference)
+        except ValueError:
+            raise TelegramSourceError(
+                f"Cannot resolve Telegram source '{source_id}' in the user session."
+            ) from None
+        if not isinstance(channel, Channel) or not channel.broadcast or channel.left:
+            raise TelegramSourceError(
+                f"Source '{source_id}' must be a broadcast channel joined by the user."
+            )
+        aliases = {
+            f"@{alias.username.lower()}"
+            for alias in channel.usernames or ()
+            if alias.active
+        }
+        if channel.username:
+            aliases.add(f"@{channel.username.lower()}")
+        peer_id = utils.get_peer_id(channel)
+        if peer_id in outputs or not aliases.isdisjoint(outputs):
+            continue
+        if channel.id in seen:
+            raise TelegramSourceError(
+                f"Source '{source_id}' duplicates another Telegram input channel."
+            )
+        seen.add(channel.id)
+        selected[source_id] = channel
+    return selected
+
+
+def publication_from_message(
+    source_id: str, channel: Channel, message: Message, retrieved_at: datetime
+) -> Publication | None:
+    peer = message.peer_id
+    if (
+        not isinstance(peer, PeerChannel)
+        or peer.channel_id != channel.id
+        or getattr(message, "action", None)
+    ):
+        return None
+
+    text = message.message or ""
+    forward = message.fwd_from
+    if not text and not forward and not message.edit_date:
+        return None
+
+    original = channel.username or f"c/{channel.id}"
+    forward_reference = None
+    if forward and isinstance(forward.from_id, PeerChannel) and forward.channel_post:
+        forward_reference = (
+            f"https://t.me/c/{forward.from_id.channel_id}/{forward.channel_post}"
+        )
+
+    return Publication(
+        source_id=source_id,
+        native_id=str(message.id),
+        text=text,
+        retrieved_at=retrieved_at,
+        published_at=message.date,
+        original_url=f"https://t.me/{original}/{message.id}",
+        forward_reference=forward_reference,
+        source_updated_at=message.edit_date or message.date,
+    )
+
+
+def register_updates(
+    client: ChannelClient,
+    channels: Mapping[str, Channel],
+    persist: Callable[[Publication], object],
+) -> None:
+    by_id = {
+        channel.id: (source_id, channel) for source_id, channel in channels.items()
+    }
+
+    async def receive(event: events.NewMessage.Event) -> None:
+        message = event.message
+        if not isinstance(message, Message) or not isinstance(
+            message.peer_id, PeerChannel
+        ):
+            return
+        selected = by_id.get(message.peer_id.channel_id)
+        if selected is None:
+            return
+        source_id, channel = selected
+        publication = publication_from_message(
+            source_id, channel, message, datetime.now(UTC)
+        )
+        if publication is not None:
+            try:
+                persist(publication)
+            except DatabaseError:
+                _logger.error(
+                    "Could not store a Telegram post from source '%s'. Check the application database.",
+                    source_id,
+                )
+
+    peers = [utils.get_peer_id(channel) for channel in channels.values()]
+    client.add_event_handler(receive, events.NewMessage(chats=peers))
+    client.add_event_handler(receive, events.MessageEdited(chats=peers))
+
+
+async def reconcile_history(
+    client: HistoryClient,
+    db: Connection,
+    source_id: str,
+    channel: Channel,
+    *,
+    page_size: int = 50,
+) -> int:
+    if not 1 <= page_size <= 100:
+        raise ValueError("Telegram history page size must be between 1 and 100.")
+
+    cursor = read_history_cursor(db, source_id)
+    received = 0
+    while True:
+        try:
+            page = await client.get_messages(
+                channel, limit=page_size, min_id=cursor or 0, reverse=cursor is not None
+            )
+        except FloodWaitError as error:
+            await sleep(error.seconds)
+            continue
+
+        if not isinstance(page, Sequence):
+            raise TelegramSourceError(
+                f"Telegram did not return a history page for '{source_id}'."
+            )
+        highest_id = max(
+            (
+                message.id
+                for message in page
+                if isinstance(message, (Message, MessageService, MessageEmpty))
+            ),
+            default=cursor or 0,
+        )
+        if cursor is not None and highest_id <= cursor:
+            return received
+        retrieved_at = datetime.now(UTC)
+        publications = (
+            publication
+            for message in page
+            if isinstance(message, Message)
+            and (cursor is None or message.id > cursor)
+            and (
+                publication := publication_from_message(
+                    source_id, channel, message, retrieved_at
+                )
+            )
+            is not None
+        )
+        received += store_history_page(
+            db,
+            source_id,
+            previous=cursor,
+            covered_through=highest_id,
+            publications=publications,
+        )
+        if cursor is None or len(page) < page_size:
+            return received
+        cursor = highest_id
+
+
+async def watch_channel(
+    client: ChannelClient,
+    db: Connection,
+    source_id: str,
+    reference: Destination,
+    outputs: AbstractSet[Destination],
+    claimed_channels: set[int],
+    retry_delay: timedelta,
+) -> None:
+    channel = None
+    while True:
+        retry_at = source_retry_at(db, source_id)
+        now = datetime.now(UTC)
+        if retry_at is not None and retry_at > now:
+            await sleep((retry_at - now).total_seconds())
+
+        try:
+            if channel is None:
+                selected = await resolve_channels(
+                    client, {source_id: reference}, outputs
+                )
+                resolved = selected.get(source_id)
+                if resolved is None:
+                    clear_fetch_failure(db, source_id)
+                    return
+                if resolved.id in claimed_channels:
+                    raise TelegramSourceError(
+                        "Telegram channel is already configured under another source key."
+                    )
+                try:
+                    save_source(db, Source(source_id, "telegram", str(resolved.id)))
+                except ValueError as error:
+                    raise TelegramSourceError(str(error)) from None
+                except IntegrityError:
+                    raise TelegramSourceError(
+                        "Telegram channel is already registered. Keep its original source key."
+                    ) from None
+                claimed_channels.add(resolved.id)
+                register_updates(
+                    client, selected, lambda item: save_publication(db, item)
+                )
+                channel = resolved
+            await reconcile_history(client, db, source_id, channel)
+        except FloodWaitError as error:
+            record_fetch_failure(
+                db,
+                source_id,
+                kind="telegram",
+                error="Telegram requested a delay.",
+                retry_at=datetime.now(UTC)
+                + max(retry_delay, timedelta(seconds=error.seconds)),
+            )
+        except (OSError, RPCError, TelegramSourceError) as error:
+            message = (
+                str(error)
+                if isinstance(error, TelegramSourceError)
+                else "Telegram fetch failed."
+            )
+            record_fetch_failure(
+                db,
+                source_id,
+                kind="telegram",
+                error=message,
+                retry_at=datetime.now(UTC) + retry_delay,
+            )
+        else:
+            record_fetch_success(db, source_id, datetime.now(UTC))
+            return

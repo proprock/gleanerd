@@ -1,0 +1,45 @@
+[sources.example_rss]
+kind = "rss"
+url = "https://news.example.org/feed.xml"
+enabled = false
+processing = "local"
+
+[sources.example_telegram]
+kind = "telegram"
+channel = "example_input"
+enabled = false
+processing = "local"
+
+[topics.technology]
+enabled = true
+priority = 2
+terms = ["operating system", "pricing change", "software"]
+
+[topics.science]
+enabled = true
+priority = 1
+terms = ["astronomy", "telescope"]
+
+[interests]
+include = ["operating system", "astronomy research"]
+exclude = ["advertising"]
+exceptions = ["pricing change", "pricing changes"]
+
+[processing]
+lookback_hours = 168
+candidate_limit = 5
+
+[model]
+endpoint = "http://127.0.0.1:8080/v1"
+# Set name to the identifier reported by your local server to enable inference.
+# name = "example-local-model"
+timeout_seconds = 20
+
+[export.telegram.channels]
+technology = "https://t.me/c/1234567890/42"
+science = "https://t.me/example_science"
+
+# Enable this section and set a local daily publication time to schedule export.
+# [export.schedule]
+# time = "08:30"
+# timezone = "Europe/Warsaw"

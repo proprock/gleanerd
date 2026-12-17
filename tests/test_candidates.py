@@ -1,0 +1,136 @@
+from contextlib import closing
+from datetime import UTC, datetime, timedelta
+
+from gleanerd.config import load_config
+from gleanerd.publications import Publication
+from gleanerd.storage import (
+    Source,
+    Story,
+    open_database,
+    pending_publications,
+    save_processing_result,
+    save_publication,
+    save_source,
+)
+
+_NOW = datetime(2026, 12, 10, 10, tzinfo=UTC)
+
+
+def _stored_story(db, key, text, *, fetched_at=None, url=None):
+    save_publication(
+        db, Publication("source", key, text, fetched_at or _NOW, original_url=url)
+    )
+    (pending,) = pending_publications(db, limit=1)
+    story = Story(key, text, "technology", 1.0, 1)
+    assert save_processing_result(db, pending, story, contribution="original")
+
+
+def test_release_id_shortlists_related_story_while_company_only_stays_separate(
+    tmp_path,
+):
+    from gleanerd.processing.candidates import find_candidates
+
+    config_file = tmp_path / "config.toml"
+    config_file.write_text("[processing]\nlookback_hours = 48\ncandidate_limit = 3\n")
+    config = load_config(config_file)
+
+    with closing(open_database(tmp_path / "stories.sqlite3")) as db:
+        save_source(db, Source("source", "rss", "https://news.example.org/feed.xml"))
+        _stored_story(db, "release", "Acme выпустила обновление ACME-314 для сервера.")
+        _stored_story(db, "unrelated", "Acme opened a new office in Warsaw.")
+        _stored_story(
+            db,
+            "outside-window",
+            "Acme previously postponed ACME-314.",
+            fetched_at=_NOW - timedelta(days=3),
+        )
+        incoming = Publication(
+            "source", "new", "Acme calls ACME-314 a stability release.", _NOW
+        )
+
+        matches = find_candidates(db, incoming, now=_NOW, settings=config.comparison)
+
+    assert [match.story.id for match in matches] == ["release"]
+    evidence = matches[0].evidence
+    assert evidence.identifiers == ("acme-314",)
+    assert "acme" in evidence.names
+
+
+def test_candidate_limit_and_link_evidence_are_reported_without_attaching_item(
+    tmp_path,
+):
+    from gleanerd.processing.candidates import find_candidates
+
+    config_file = tmp_path / "config.toml"
+    config_file.write_text("[processing]\ncandidate_limit = 1\n")
+    config = load_config(config_file)
+    url = "https://news.example.org/launch?episode=1"
+
+    with closing(open_database(tmp_path / "stories.sqlite3")) as db:
+        save_source(db, Source("source", "rss", "https://news.example.org/feed.xml"))
+        _stored_story(
+            db, "figures-one", "The Observatory reported 25 launches.", url=url
+        )
+        _stored_story(
+            db, "figures-two", "The Observatory reported 52 launches.", url=url
+        )
+        incoming = Publication(
+            "source",
+            "new",
+            "The Observatory reported 57 launches.",
+            _NOW,
+            original_url=url,
+        )
+        save_publication(db, incoming)
+
+        matches = find_candidates(db, incoming, now=_NOW, settings=config.comparison)
+
+        assert len(matches) == 1
+        assert matches[0].evidence.links == (url,)
+        assert [item.publication for item in pending_publications(db, limit=10)] == [
+            incoming
+        ]
+
+
+def test_normalized_dates_and_names_are_visible_in_match_evidence(tmp_path):
+    from gleanerd.config import ComparisonSettings
+    from gleanerd.processing.candidates import find_candidates
+
+    with closing(open_database(tmp_path / "stories.sqlite3")) as db:
+        save_source(db, Source("source", "rss", "https://news.example.org/feed.xml"))
+        _stored_story(db, "sky", "Acme reported on 10.12.2026.")
+        incoming = Publication("source", "new", "Acme выступила 2026-12-10.", _NOW)
+
+        (match,) = find_candidates(
+            db, incoming, now=_NOW, settings=ComparisonSettings()
+        )
+
+    assert match.evidence.names == ("acme",)
+    assert match.evidence.dates == ("2026-12-10",)
+
+
+def test_forward_commentary_matches_public_origin_by_native_channel_id(tmp_path):
+    from gleanerd.config import ComparisonSettings
+    from gleanerd.processing.candidates import find_candidates
+
+    with closing(open_database(tmp_path / "stories.sqlite3")) as db:
+        save_source(db, Source("source", "telegram", "1234"))
+        _stored_story(
+            db,
+            "5",
+            "The telescope found a new galaxy.",
+            url="https://t.me/observatory/5",
+        )
+        incoming = Publication(
+            "other", "1", "I disagree.", _NOW, forward_reference="https://t.me/c/1234/5"
+        )
+        (match,) = find_candidates(
+            db, incoming, now=_NOW, settings=ComparisonSettings()
+        )
+
+    assert match.story.id == "5"
+    assert match.evidence.links == ("https://t.me/c/1234/5",)
+    assert (
+        match.supporting_publication.publication.original_url
+        == "https://t.me/observatory/5"
+    )

@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0">
+  <channel>
+    <title>Synthetic RSS</title>
+    <link>https://rss.example.org/</link>
+    <description>Offline fixture</description>
+    <item>
+      <guid isPermaLink="false">rss-42</guid>
+      <title>New telescope</title>
+      <link>https://rss.example.org/posts/42?from=feed</link>
+      <pubDate>Sat, 14 Mar 2020 10:00:00 GMT</pubDate>
+      <description><![CDATA[<p>A new telescope opened.</p>]]></description>
+    </item>
+  </channel>
+</rss>
