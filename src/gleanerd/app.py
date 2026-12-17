@@ -124,6 +124,7 @@ from gleanerd.reactions import (
     rejection_reactions,
     retire_test_reaction_targets,
     sync_reactions,
+    trash_agreements,
 )
 from gleanerd.sources.rss import cached_publications, open_feed_cache, refresh_feed
 from gleanerd.sources.telegram import (
@@ -1109,12 +1110,18 @@ def _print_status() -> None:
         with closing(open_database(database)) as db:
             counts, issues = delivery_status(db)
             labels = Counter(rejection_reactions(db).values())
-        if labels:
+            agreed = len(trash_agreements(db))
+        if labels or agreed:
             print(
                 "Trash reactions: "
                 + ", ".join(
-                    f"{REACTION_MEANINGS.get(symbol, symbol)} {labels[symbol]}"
-                    for symbol in sorted(labels)
+                    [
+                        *(
+                            f"{REACTION_MEANINGS.get(symbol, symbol)} {labels[symbol]}"
+                            for symbol in sorted(labels)
+                        ),
+                        *([f"yes (deleted unmarked) {agreed}"] if agreed else []),
+                    ]
                 )
                 + " (no = false rejection)"
             )

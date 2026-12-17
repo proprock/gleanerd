@@ -16,7 +16,7 @@ from gleanerd.publications import Publication
 
 # Bump when the schema changes. During development an older database is
 # recreated rather than migrated (see AGENTS.md).
-SCHEMA_VERSION = 41
+SCHEMA_VERSION = 42
 
 _TABLES = """
 CREATE TABLE IF NOT EXISTS sources (
@@ -332,6 +332,16 @@ CREATE TABLE IF NOT EXISTS telegram_reaction_observations (
 
 CREATE INDEX IF NOT EXISTS telegram_reaction_latest
     ON telegram_reaction_observations (destination, message_id, id DESC);
+
+-- A trash post the owner's button deleted without a reaction: the owner
+-- agrees with its rejection. A reaction observed later still wins.
+CREATE TABLE IF NOT EXISTS trash_agreements (
+    destination TEXT NOT NULL,
+    message_id INTEGER NOT NULL,
+    agreed_at TEXT NOT NULL,
+    PRIMARY KEY (destination, message_id),
+    FOREIGN KEY (destination, message_id) REFERENCES telegram_reaction_targets
+);
 """
 
 

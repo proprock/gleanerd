@@ -56,6 +56,7 @@ from gleanerd.reactions import (
     MAX_REACTION_WAIT,
     active_reaction_targets,
     record_reactions,
+    record_trash_agreements,
 )
 from gleanerd.storage import (
     export_message_ids,
@@ -163,6 +164,7 @@ async def delete_export(
     """
     ids = export_message_ids(db, destination, export_key)
     now = datetime.now(UTC).isoformat()
+    readings: dict[int, str | None] = {}
     try:
         channel = await client.get_input_entity(destination)
         if followed := active_reaction_targets(db, destination, ids):
@@ -198,6 +200,8 @@ async def delete_export(
             file=sys.stderr,
         )
         return False
+    # The owner deleted it after reading: unmarked trash posts are agreed.
+    record_trash_agreements(db, destination, ids, readings, now)
     mark_export_deleted(db, destination, export_key, ids, now)
     return True
 

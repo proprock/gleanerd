@@ -203,6 +203,28 @@ def test_an_owner_reaction_on_a_trash_post_marks_its_rejection(db, capsys):
     assert '"owner_reaction": "👎"' in line and '"owner_meaning": "no"' in line
 
 
+def test_a_trash_post_deleted_unmarked_shows_the_owners_agreement(db, capsys):
+    from gleanerd.decisions import print_decisions
+    from gleanerd.export.delivery import dispatch_pending
+    from gleanerd.reactions import record_trash_agreements, trash_agreements
+
+    class Sender:
+        def send(self, destination, html, /):
+            return 77
+
+    _advert(db)
+    parts = trash_parts(db, _CONFIG, now=_NOW, limit=10)
+    assert stage_edition(db, "manual/1", parts, now=_NOW)
+    assert dispatch_pending(db, Sender(), clock=lambda: _NOW).sent == 1
+    record_trash_agreements(db, _TRASH, (77,), {77: None}, _NOW.isoformat())
+
+    assert trash_agreements(db) == {(1, 1)}
+    print_decisions(db, limit=5, outcome="rejected", publication_id=None, history=False)
+    (line,) = capsys.readouterr().out.splitlines()
+    assert '"owner_meaning": "yes (deleted unmarked)"' in line
+    assert "owner_reaction" not in line
+
+
 def test_rejections_of_a_delete_source_stay_out_of_trash(db):
     save_source(db, Source("noisy", "telegram", "5678"))
     save_publication(db, Publication("noisy", "9", "Buy more", _NOW, None))

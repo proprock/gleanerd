@@ -635,3 +635,119 @@ def test_a_late_confirmation_of_all_deletes_nothing(db):
 
     assert reader.read == [] and reader.deleted == []
     assert _results(bot) == ["Expired: press again."]
+
+
+_TRASH = -100999
+
+
+def _trash_export(db):
+    """Export t1 to the trash channel: posts 41 (news 50), 42 and 43, summary 44."""
+    from gleanerd.reactions import register_rejected_target
+
+    _export(db, "t1", 44, channel=_TRASH)
+    for message, number in ((41, 50), (42, 51), (43, 52)):
+        save_publication(db, Publication("news", str(number), f"Ad {number}", _NOW))
+        (publication,) = db.execute(
+            "SELECT id FROM publications WHERE native_id = ?", (str(number),)
+        ).fetchone()
+        key = f"trash-{number}"
+        db.execute(
+            """INSERT INTO deliveries (destination, delivery_key, payload, status,
+                message_id, message_ids, edition_key)
+            VALUES (?, ?, '{}', 'sent', ?, ?, 't1')""",
+            (str(_TRASH), key, message, json.dumps([message])),
+        )
+        db.execute(
+            """INSERT INTO delivery_trash
+                (publication_id, revision, destination, delivery_key)
+            VALUES (?, 1, ?, ?)""",
+            (publication, str(_TRASH), key),
+        )
+        register_rejected_target(db, _TRASH, (message,), ((publication, 1),))
+
+
+class _TrashReader(_Reader):
+    """Returns every asked message: 42 has 👎, 43 has unreadable reactions."""
+
+    async def get_messages(self, channel, ids):
+        messages = []
+        for mid in ids:
+            if mid == 42:
+                messages.append(_reacted(mid, "👎"))
+            elif mid == 43:
+                hidden = MessageReactions(results=[], min=True)
+                messages.append(
+                    Message(
+                        id=mid,
+                        peer_id=PeerChannel(100),
+                        date=_NOW,
+                        message="",
+                        reactions=hidden,
+                    )
+                )
+            else:
+                messages.append(
+                    Message(id=mid, peer_id=PeerChannel(100), date=_NOW, message="")
+                )
+        return messages
+
+
+def _serve_trash(db, reader, presses, *, delete=True):
+    bot = _Bot(
+        [
+            ButtonPress(n, f"q{n}", 42, data, _TRASH, 44)
+            for n, data in enumerate(presses, 1)
+        ]
+    )
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(
+            serve_read_button(
+                cast(TelegramClient, reader),
+                db,
+                bot,
+                42,
+                delete=delete,
+                clock=lambda: _CLOCK,
+                sleep=reader.sleep,
+            )
+        )
+
+
+def _native(db, verdicts):
+    return {
+        db.execute("SELECT native_id FROM publications WHERE id = ?", (p,)).fetchone()[
+            0
+        ]
+        for p, _ in verdicts
+    }
+
+
+def test_unmarked_trash_posts_agree_with_their_rejection_on_delete(db):
+    from gleanerd.reactions import rejection_reactions, trash_agreements
+
+    _trash_export(db)
+
+    _serve_trash(db, _TrashReader(), ["read", f"confirm:{_CLOCK}"])
+
+    assert _native(db, trash_agreements(db)) == {"50"}
+    assert _native(db, rejection_reactions(db)) == {"51"}
+
+
+def test_marking_trash_read_without_delete_agrees_to_nothing(db):
+    from gleanerd.reactions import trash_agreements
+
+    _trash_export(db)
+
+    _serve_trash(db, _TrashReader(), ["read"], delete=False)
+
+    assert trash_agreements(db) == set()
+
+
+def test_a_trash_export_that_was_not_deleted_agrees_to_nothing(db):
+    from gleanerd.reactions import trash_agreements
+
+    _trash_export(db)
+
+    _serve_trash(db, _TrashReader(flood_deletes=1), ["read", f"confirm:{_CLOCK}"])
+
+    assert trash_agreements(db) == set()

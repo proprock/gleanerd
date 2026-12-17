@@ -276,7 +276,10 @@ sent once per revision with its text, source link and reason: `#ignore` with
 the publication's matched criteria for a story rejected by them, or `#rejected` with the selection reason. Repeats,
 skipped posts and posts kept in an uncertain topic are not rejections.
 The owner's reaction on a trash post answers "rightly rejected?": 👎 marks a
-false rejection, 👍 a right one. `--sync-reactions` (or an export) reads them,
+false rejection, 👍 a right one. A trash post deleted by «🗑 Read & delete»
+or «🗑 all» without a reaction counts as a right one (`yes (deleted
+unmarked)`): the owner reacts only on wrong rejections and deletes after
+reading. A post whose reactions could not be read gets no verdict. `--sync-reactions` (or an export) reads them,
 `--decisions --outcome rejected` shows them as `owner_reaction` and
 `owner_meaning`, and `--status` counts them, to tune the rules. Reactions
 are read channel by channel: a Telegram wait of up to a minute is waited out,
