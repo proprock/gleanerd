@@ -350,16 +350,21 @@ def resolve_answer(
     options: Sequence[str],
     reaction: str | None,
     reply: int | None,
+    *,
+    seen: bool = True,
 ) -> Outcome:
     """Turn the owner's reaction or numbered reply into an outcome and a label.
 
     A reply names the answer and overrides a reaction. On a question 👍 keeps
     the shown decision, 👎 takes the alternative, 🤔 skips and no answer
     returns it for a later questionnaire. On an assistant decision no answer
-    confirms it and 👎 returns it as a question.
+    confirms it and 👎 returns it as a question. An item whose message could
+    not be read (``seen`` false) is returned, never confirmed.
     """
     if reply is not None:
         return Outcome("replied", options[reply - 1], "owner")
+    if not seen:
+        return Outcome("returned", None, None)
     if kind == "question":
         if reaction == "👍":
             return Outcome("shown", shown, "owner")
@@ -434,7 +439,8 @@ def record_answers(
 ) -> dict[str, int]:
     """Store outcomes and labels once; return counts by outcome.
 
-    ``reactions`` and ``replies`` are keyed by questionnaire item id.
+    ``reactions`` and ``replies`` are keyed by questionnaire item id; an item
+    missing from ``reactions`` was not read and is returned unless replied.
     """
     counts: dict[str, int] = {}
     stamp = now.isoformat()
@@ -447,6 +453,7 @@ def record_answers(
                 item.options,
                 reactions.get(item.id),
                 replies.get(item.id),
+                seen=item.id in reactions,
             )
             counts[result.outcome] = counts.get(result.outcome, 0) + 1
             db.execute(

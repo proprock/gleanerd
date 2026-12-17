@@ -174,8 +174,10 @@ def test_a_new_questionnaire_waits_until_the_open_one_is_submitted(
     db, tmp_path, monkeypatch
 ):
     from gleanerd.app import export_questionnaire
+    from gleanerd.export.bot import submit_keyboard
+    from gleanerd.export.labeling import send_summary
 
-    publish_questionnaire(
+    batch = publish_questionnaire(
         db,
         _CONFIG,
         _Sender(),
@@ -183,6 +185,7 @@ def test_a_new_questionnaire_waits_until_the_open_one_is_submitted(
         [QuestionnaireItem("assistant", "b", 1, "news.games", "r")],
         now=_NOW,
     )
+    send_summary(db, _Sender(), _CHANNEL, batch, keyboard=submit_keyboard())
     monkeypatch.setattr("gleanerd.app.labeling_channel", lambda data_dir: _CHANNEL)
     path = tmp_path / "q.json"
     path.write_text(
@@ -466,3 +469,72 @@ def test_the_submit_button_asks_for_confirmation_first(db):
         "Labels saved: 2. Questionnaire deleted.",
     ]
     assert channel.deleted == [(1, 2, 3), (4,)]
+
+
+def test_an_assistant_decision_whose_message_was_not_read_is_returned(db):
+    channel = _Channel([_message(1), _message(2, reaction="👍", reply_to=1)])
+
+    _submit(db, channel)
+
+    assert _labels(db) == [("a", "news.games", "owner")]
+    outcome = db.execute(
+        "SELECT outcome FROM label_questions WHERE story_id = 'b'"
+    ).fetchone()[0]
+    assert outcome == "returned"
+
+
+def test_a_reaction_on_the_news_post_answers_its_question(db):
+    channel = _Channel(
+        [_message(1, reaction="👎"), _message(2, reply_to=1), _message(3)]
+        + [_message(4)]
+    )
+
+    _submit(db, channel)
+
+    assert _labels(db)[0] == ("a", "news.science", "owner")
+
+
+class _FailingSender(_Sender):
+    def reply(self, destination, reply_to, html, /):
+        raise ConnectionError("interrupted")
+
+
+def test_an_interrupted_questionnaire_gets_its_submit_on_the_next_export(
+    db, tmp_path, monkeypatch
+):
+    from gleanerd.app import export_questionnaire
+
+    with pytest.raises(ConnectionError):
+        publish_questionnaire(
+            db,
+            _CONFIG,
+            _FailingSender(),
+            _CHANNEL,
+            [QuestionnaireItem("question", "a", 1, "news.science", "r")],
+            now=_NOW,
+        )
+    monkeypatch.setattr("gleanerd.app.labeling_channel", lambda data_dir: _CHANNEL)
+    path = tmp_path / "q.json"
+    path.write_text(
+        json.dumps(
+            [
+                {
+                    "kind": "assistant",
+                    "story_id": "b",
+                    "number": 1,
+                    "answer": "news.games",
+                    "reason": "r",
+                }
+            ]
+        )
+    )
+    bot = _Sender()
+
+    with pytest.raises(ConfigError, match="was interrupted"):
+        export_questionnaire(
+            _CONFIG, path, data_dir=tmp_path, sender=_Sender(), bot=bot
+        )
+
+    (summary,) = bot.sent
+    assert "1 questions" in summary[2]
+    assert db.execute("SELECT summary_message_id FROM label_batches").fetchone()[0] == 1

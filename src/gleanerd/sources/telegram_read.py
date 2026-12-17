@@ -362,12 +362,20 @@ async def submit_questionnaire(
         note = ""
         if submitted is None:
             by_id = {m.id: m for m in fetched if isinstance(m, Message)}
-            reactions = {}
+            reactions: dict[int, str | None] = {}
             for item in items:
-                posted = by_id.get(item.message_id) if item.message_id else None
-                if posted is not None:
-                    readable, reaction = own_reaction(posted)
-                    reactions[item.id] = reaction if readable else None
+                # The question first; a question's news post is a fallback,
+                # since the owner reacts on news in the topic channels.
+                readings = [
+                    own_reaction(by_id[message_id])
+                    for message_id in (item.message_id, *item.news_ids[:1])
+                    if message_id is not None and message_id in by_id
+                ]
+                readable = [reaction for ok, reaction in readings if ok]
+                if readable:
+                    reactions[item.id] = next(
+                        (reaction for reaction in readable if reaction), None
+                    )
             counts = record_answers(db, batch, reactions, replies, datetime.now(UTC))
             labeled = sum(
                 counts.get(key, 0) for key in ("shown", "alternative", "replied")

@@ -632,9 +632,25 @@ def export_questionnaire(
         closing(open_database(data_dir / "gleanerd.sqlite3")) as db,
         ExitStack() as stack,
     ):
-        if db.execute(
-            "SELECT 1 FROM label_batches WHERE deleted_at IS NULL LIMIT 1"
-        ).fetchone():
+        open_batch = db.execute(
+            """SELECT batch, summary_message_id FROM label_batches
+            WHERE deleted_at IS NULL LIMIT 1"""
+        ).fetchone()
+        if open_batch is not None:
+            if open_batch["summary_message_id"] is None:
+                # An interrupted publication: its «Submit» closes it.
+                send_summary(
+                    db,
+                    bot,
+                    destination,
+                    open_batch["batch"],
+                    keyboard=submit_keyboard(),
+                )
+                raise ConfigError(
+                    "The previous questionnaire was interrupted; its «Submit» "
+                    "summary is now in the labeling channel. Press it, then "
+                    "publish again."
+                )
             raise ConfigError(
                 "A questionnaire is still open; press «Submit» in the labeling "
                 "channel first."
