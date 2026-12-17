@@ -4,12 +4,15 @@ from datetime import UTC, datetime
 from html import escape
 from typing import Protocol
 
-from gleanerd.config import ConfigError, Destination
+from gleanerd.config import Config, ConfigError, Destination
 from gleanerd.digest import DigestEntry, SourceLink, is_source_url
+from gleanerd.hashtags import make_tag
 
 TELEGRAM_TEXT_LIMIT = 4096
 TELEGRAM_CAPTION_LIMIT = 1024
 _TELEGRAM_HTML_LIMIT = 32_768
+# Wide enough between hashtags to tap the intended one.
+_EM_SPACE = "\u2003"
 type StoryVersion = tuple[str, int]
 
 
@@ -37,8 +40,12 @@ def render_topic_parts(
     album_versions: frozenset[StoryVersion] = frozenset(),
     code_blocks: Mapping[StoryVersion, str] | None = None,
     debug: bool = False,
+    topic_tags: Mapping[str, str] | None = None,
 ) -> list[DigestPart]:
-    """Build Telegram messages in topic order, preserving entry boundaries."""
+    """Build Telegram messages in topic order, preserving entry boundaries.
+
+    A topic in topic_tags carries its hashtag in each message's source line.
+    """
     if not 1 <= max_units <= TELEGRAM_TEXT_LIMIT:
         raise ValueError(
             f"Telegram text limit must be from 1 to {TELEGRAM_TEXT_LIMIT}."
@@ -56,6 +63,7 @@ def render_topic_parts(
 
     parts = []
     code_blocks = code_blocks or {}
+    topic_tags = topic_tags or {}
     for topic, batch in by_topic.items():
         parts.extend(
             _render_parts(
@@ -65,6 +73,7 @@ def render_topic_parts(
                 max_units,
                 album_versions,
                 code_blocks,
+                topic_tags.get(topic),
             )
         )
     if not debug:
@@ -74,6 +83,24 @@ def render_topic_parts(
         [entry for batch in by_topic.values() for entry in batch],
         max_units=max_units,
     )
+
+
+def shared_topic_tags(config: Config) -> dict[str, str]:
+    """Hashtags for topics that share a channel, from their title or key."""
+    topics_by_channel: dict[Destination, list[str]] = {}
+    for topic, destination in config.destinations.items():
+        topics_by_channel.setdefault(destination, []).append(topic)
+    tags = {}
+    for topics in topics_by_channel.values():
+        if len(topics) < 2:
+            continue
+        for topic in topics:
+            values = config.topics.get(topic)
+            title = values.get("title") if isinstance(values, dict) else None
+            name = title if isinstance(title, str) else topic.rpartition(".")[2]
+            if tag := make_tag(name) or make_tag(topic):
+                tags[topic] = tag
+    return tags
 
 
 def add_debug_parts(
@@ -113,6 +140,7 @@ def _render_parts(
     max_units: int,
     album_versions: frozenset[StoryVersion],
     code_blocks: Mapping[StoryVersion, str],
+    topic_tag: str | None = None,
 ) -> Iterable[DigestPart]:
     html: list[str] = []
     updates: list[StoryVersion] = []
@@ -131,7 +159,7 @@ def _render_parts(
     for entry in entries:
         version = (entry.story_id, entry.number)
         key = _source_key(entry)
-        header = _source_header(entry)
+        header = _source_header(entry, topic_tag)
         header_units = _units(header[0]) + 1 if header else 0
         header_bytes = len(header[1].encode()) + 1 if header else 0
         entry_limit = (
@@ -278,14 +306,21 @@ def _source_key(entry: DigestEntry) -> str | None:
     return lead.source_id if lead else None
 
 
-def _source_header(entry: DigestEntry) -> tuple[str, str] | None:
-    """The plain and HTML line naming the entry's source, linked when public."""
+def _source_header(
+    entry: DigestEntry, topic_tag: str | None = None
+) -> tuple[str, str] | None:
+    """The plain and HTML line naming the entry's source, linked when public.
+
+    The source's hashtag and, in a shared channel, the topic's follow it.
+    """
     lead = _lead_link(entry)
+    tags = [f"#{tag}" for tag in (lead and lead.tag, topic_tag) if tag]
     if lead is None:
-        return None
+        return (tags[0], tags[0]) if tags else None
     name = lead.channel_name
     url = lead.channel_url
-    return name, _anchor(name, url) if url else escape(name, quote=False)
+    html = _anchor(name, url) if url else escape(name, quote=False)
+    return _EM_SPACE.join((name, *tags)), _EM_SPACE.join((html, *tags))
 
 
 def _link_labels(link: SourceLink, header_source: str | None) -> tuple[str, ...]:

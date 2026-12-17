@@ -11,11 +11,12 @@ from typing import Literal
 
 from gleanerd import albums, decisions
 from gleanerd.decisions import prior_selection
+from gleanerd.hashtags import make_tag
 from gleanerd.publications import Publication
 
 # Bump when the schema changes. During development an older database is
 # recreated rather than migrated (see AGENTS.md).
-SCHEMA_VERSION = 34
+SCHEMA_VERSION = 36
 
 _TABLES = """
 CREATE TABLE IF NOT EXISTS sources (
@@ -26,6 +27,8 @@ CREATE TABLE IF NOT EXISTS sources (
     cursor TEXT,
     last_successful_fetch TEXT,
     title TEXT,
+    -- Hashtag naming the source in exported posts; the owner may rename it.
+    tag TEXT,
     UNIQUE (kind, native_identity)
 );
 
@@ -47,6 +50,7 @@ CREATE TABLE IF NOT EXISTS publications (
     processing_state TEXT NOT NULL DEFAULT 'pending'
         CHECK (processing_state IN ('pending', 'processed')),
     has_media INTEGER CHECK (has_media IN (0, 1)),
+    forward_title TEXT,
     UNIQUE (source_id, native_id)
 );
 
@@ -294,6 +298,11 @@ class Source:
     title: str | None = None
 
 
+def default_source_tag(source_id: str, title: str | None) -> str | None:
+    """The tag a new source receives: from its title, else from its key."""
+    return make_tag(title or "") or make_tag(source_id)
+
+
 @dataclass(frozen=True)
 class SourceHealth:
     id: str
@@ -302,6 +311,7 @@ class SourceHealth:
     error: str | None
     retry_at: datetime | None
     pending: int
+    tag: str | None = None
 
 
 @dataclass(frozen=True)
@@ -677,13 +687,15 @@ def open_database(path: Path) -> sqlite3.Connection:
 def save_source(db: sqlite3.Connection, source: Source) -> None:
     written = db.execute(
         """
-        INSERT INTO sources (id, kind, native_identity, enabled, cursor, last_successful_fetch, title)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO sources (id, kind, native_identity, enabled, cursor, last_successful_fetch, title, tag)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT (id) DO UPDATE SET
             enabled = excluded.enabled,
             cursor = COALESCE(excluded.cursor, sources.cursor),
             last_successful_fetch = COALESCE(excluded.last_successful_fetch, sources.last_successful_fetch),
-            title = COALESCE(excluded.title, sources.title)
+            title = COALESCE(excluded.title, sources.title),
+            -- A saved tag stays, so a renamed channel keeps the owner's tag.
+            tag = COALESCE(sources.tag, excluded.tag)
         WHERE sources.kind = excluded.kind AND sources.native_identity = excluded.native_identity
         """,
         (
@@ -694,6 +706,7 @@ def save_source(db: sqlite3.Connection, source: Source) -> None:
             source.cursor,
             _as_utc(source.last_successful_fetch),
             (source.title or "").strip() or None,
+            default_source_tag(source.id, source.title),
         ),
     ).rowcount
     if not written:
@@ -745,7 +758,7 @@ def source_health(db: sqlite3.Connection) -> list[SourceHealth]:
             SELECT id FROM sources UNION SELECT source_id FROM fetch_failures
         )
         SELECT keys.id, COALESCE(sources.kind, fetch_failures.kind) AS kind,
-               sources.last_successful_fetch, fetch_failures.error, fetch_failures.retry_at,
+               sources.last_successful_fetch, sources.tag, fetch_failures.error, fetch_failures.retry_at,
                COUNT(publications.id) AS pending
         FROM keys
         LEFT JOIN sources ON sources.id = keys.id
@@ -764,6 +777,7 @@ def source_health(db: sqlite3.Connection) -> list[SourceHealth]:
             error=row["error"],
             retry_at=_parse_time(row["retry_at"]),
             pending=row["pending"],
+            tag=row["tag"],
         )
         for row in rows
     ]
@@ -796,8 +810,9 @@ def save_publication(db: sqlite3.Connection, publication: Publication) -> bool:
         f"""
         INSERT INTO publications (
             source_id, native_id, original_url, published_at, retrieved_at,
-            text, text_hash, language, forward_reference, source_updated_at, has_media
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            text, text_hash, language, forward_reference, source_updated_at, has_media,
+            forward_title
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT (source_id, native_id) DO UPDATE SET
             original_url = excluded.original_url,
             published_at = excluded.published_at,
@@ -806,6 +821,7 @@ def save_publication(db: sqlite3.Connection, publication: Publication) -> bool:
             text_hash = excluded.text_hash,
             language = excluded.language,
             forward_reference = excluded.forward_reference,
+            forward_title = excluded.forward_title,
             source_updated_at = excluded.source_updated_at,
             has_media = excluded.has_media,
             revision = publications.revision + 1,
@@ -828,6 +844,7 @@ def save_publication(db: sqlite3.Connection, publication: Publication) -> bool:
             publication.forward_reference,
             updated_at,
             publication.has_media,
+            publication.forward_title,
         ),
     ).rowcount
     if not written and updated_at is not None:
@@ -951,6 +968,7 @@ def _publication(row: sqlite3.Row) -> Publication:
         retrieved_at=datetime.fromisoformat(row["retrieved_at"]),
         language=row["language"],
         forward_reference=row["forward_reference"],
+        forward_title=row["forward_title"],
         source_updated_at=_parse_time(row["source_updated_at"]),
         has_media=None if row["has_media"] is None else bool(row["has_media"]),
     )
@@ -1252,6 +1270,21 @@ def telegram_channel_ids(db: sqlite3.Connection) -> dict[str, str]:
     )
 
 
+def source_tags(db: sqlite3.Connection) -> dict[str, str]:
+    return dict(db.execute("SELECT id, tag FROM sources WHERE tag IS NOT NULL"))
+
+
+def set_source_tag(db: sqlite3.Connection, source_id: str, tag: str) -> None:
+    """Rename a source's hashtag; the tag must already be normalized."""
+    with write_transaction(db):
+        if not db.execute(
+            "UPDATE sources SET tag = ? WHERE id = ?", (tag, source_id)
+        ).rowcount:
+            raise ValueError(
+                f"Unknown source '{source_id}'. Run --status to list source keys."
+            )
+
+
 def telegram_channel_titles(db: sqlite3.Connection) -> dict[str, str]:
     return dict(
         db.execute(
@@ -1481,7 +1514,8 @@ def record_problem(
     destination: int | None = None,
 ) -> None:
     """Journal a problem for the owner; it is also printed to the log."""
-    print(f"Problem ({kind}): {message}", file=sys.stderr)
+    where = f" in channel {destination}" if destination is not None else ""
+    print(f"Problem ({kind}){where}: {message}", file=sys.stderr)
     db.execute(
         """INSERT INTO problems (occurred_at, destination, kind, message)
         VALUES (?, ?, ?, ?)""",

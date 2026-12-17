@@ -89,12 +89,16 @@ def summary_html(
           AND julianday(finished_at) <= julianday(?)""",
         window,
     ).fetchone()
-    lines = [
-        "<b>Export summary</b>",
-        f"Input: {counts.get('input', 0)}",
-        f"Duplicates: {counts.get('duplicate', 0)}",
-        f"Rejected: {counts.get('rejected', 0)}",
-        f"Exported: {exported}",
+    # A zero count says nothing; only lines with content are printed.
+    lines = ["<b>Export summary</b>"] + [
+        f"{label}: {value}"
+        for label, value in (
+            ("Input", counts.get("input", 0)),
+            ("Duplicates", counts.get("duplicate", 0)),
+            ("Rejected", counts.get("rejected", 0)),
+            ("Exported", exported),
+        )
+        if value
     ]
     if processed:
         lines.append(
@@ -259,8 +263,8 @@ def close_exports(
     for destination, export_key, html, first_id in pending:
         if bot is None:
             print(
-                "Export summary is waiting: set GLEANERD_TELEGRAM_BOT_TOKEN "
-                "or disable export.telegram.summary.",
+                f"{len(pending)} export summaries are waiting: set "
+                "GLEANERD_TELEGRAM_BOT_TOKEN or disable export.telegram.summary.",
                 file=sys.stderr,
             )
             break
@@ -278,11 +282,19 @@ def close_exports(
                 else bot.send(int(destination), html)
             )
         except (RetryDelivery, TelegramAuthenticationError) as error:
-            print(f"Export summary will be retried. {error}", file=sys.stderr)
+            print(
+                f"Export summary '{export_key}' for channel {destination} will be "
+                f"retried. {error}",
+                file=sys.stderr,
+            )
             break
         except (RejectDelivery, UncertainDelivery) as error:
             status = "rejected" if isinstance(error, RejectDelivery) else "uncertain"
-            print(f"Export summary {status}. {error}", file=sys.stderr)
+            print(
+                f"Export summary '{export_key}' for channel {destination} "
+                f"{status}. {error}",
+                file=sys.stderr,
+            )
             _set(db, destination, export_key, summary_status=status)
             continue
         _set(
@@ -303,7 +315,10 @@ def close_exports(
         try:
             reader.mark_unread(int(destination))
         except (RetryDelivery, RejectDelivery, UncertainDelivery) as error:
-            print(f"Unread mark will be retried. {error}", file=sys.stderr)
+            print(
+                f"Unread mark for channel {destination} will be retried. {error}",
+                file=sys.stderr,
+            )
             continue
         with write_transaction(db):
             db.execute(

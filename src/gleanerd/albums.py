@@ -21,6 +21,7 @@ CREATE TABLE IF NOT EXISTS telegram_album_members (
     updated_at TEXT NOT NULL,
     retrieved_at TEXT NOT NULL,
     forward_reference TEXT,
+    forward_title TEXT,
     blocked_reason TEXT,
     anchor TEXT,
     dirty INTEGER NOT NULL DEFAULT 1,
@@ -52,8 +53,8 @@ def store_member(db: Connection, item: Publication, unarchived: str) -> bool:
         f"""
         INSERT INTO telegram_album_members
             (source_id,group_id,message_id,peer_id,caption,original_url,published_at,
-             updated_at,retrieved_at,forward_reference,blocked_reason)
-        SELECT ?,?,?,?,?,?,?,?,?,?,?
+             updated_at,retrieved_at,forward_reference,forward_title,blocked_reason)
+        SELECT ?,?,?,?,?,?,?,?,?,?,?,?
         WHERE NOT EXISTS (
             SELECT 1 FROM telegram_album_members old
             JOIN publications ON publications.source_id=old.source_id
@@ -79,6 +80,7 @@ def store_member(db: Connection, item: Publication, unarchived: str) -> bool:
             (item.source_updated_at or item.published_at).astimezone(UTC).isoformat(),
             item.retrieved_at.astimezone(UTC).isoformat(),
             item.forward_reference,
+            item.forward_title,
             meta.blocked_reason,
             item.source_id,
             meta.group_id,
@@ -135,6 +137,7 @@ def ready_publications(db: Connection, now: datetime) -> Iterator[Publication]:
                 max(r["updated_at"] for r in rows)
             ),
             forward_reference=lead["forward_reference"],
+            forward_title=lead["forward_title"],
             has_media=True,
         )
 

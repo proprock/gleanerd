@@ -234,7 +234,13 @@ def test_digest_leads_with_the_telegram_original_even_when_copy_is_ingested_firs
         assert "(copy)" not in part.html
 
 
-def test_digest_keeps_telegram_reference_when_original_is_not_ingested(tmp_path):
+@pytest.mark.parametrize(
+    ("forward_title", "label"),
+    [(None, "Telegram original"), ("Иван Петров", "Иван Петров")],
+)
+def test_digest_keeps_telegram_reference_when_original_is_not_ingested(
+    tmp_path, forward_title, label
+):
     from gleanerd.digest import build_digest_entries
     from gleanerd.export.telegram import render_topic_parts
 
@@ -250,6 +256,7 @@ def test_digest_keeps_telegram_reference_when_original_is_not_ingested(tmp_path)
                 _NOW,
                 original_url="https://t.me/news_channel/9",
                 forward_reference="https://t.me/c/100/3",
+                forward_title=forward_title,
                 published_at=_NOW,
             ),
         )
@@ -274,7 +281,8 @@ def test_digest_keeps_telegram_reference_when_original_is_not_ingested(tmp_path)
         assert part.html.index("https://t.me/c/100/3") < part.html.index(
             "https://t.me/news_channel/9"
         )
-        assert part.html.startswith("Telegram original\n")
+        # The origin is named by the title its forward carried, if any.
+        assert part.html.startswith(f"{label}\n")
         assert ">@news_channel (forward): " in part.html
 
 
@@ -389,6 +397,29 @@ def test_default_announcement_stops_at_first_paragraph(tmp_path):
 
 
 @pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        (
+            "ТЕЛЕСКОП 2\n\nТелескоп снял комету.\n\nПодробности.",
+            "Телескоп снял комету.",
+        ),
+        ("ТЕЛЕСКОП 2", "ТЕЛЕСКОП 2"),
+        ("Телескоп снял. Смотрите.\n\nПодробности.", "Телескоп снял. Смотрите."),
+    ],
+)
+def test_title_line_already_shown_as_link_label_is_not_the_announcement(
+    tmp_path, body, expected
+):
+    from gleanerd.digest import build_digest_entries
+
+    with closing(open_database(tmp_path / "db")) as db:
+        _store(db, [("ru", body, "ru", "original")], config=_CONFIG)
+        select_stories(db, _CONFIG, client=None, limit=1)
+        (entry,) = build_digest_entries(db, _CONFIG, client=None)
+    assert entry.description == expected
+
+
+@pytest.mark.parametrize(
     ("mode", "reply", "expected"),
     [
         ("lead", None, "A telescope found a…"),
@@ -397,7 +428,7 @@ def test_default_announcement_stops_at_first_paragraph(tmp_path):
             {"publication_ids": [1], "text": "Observatory discovery."},
             "Observatory discove…",
         ),
-        ("excerpt", {"publication_id": 1, "start": 2, "end": 2}, "Data followed."),
+        ("excerpt", {"publication_id": 1, "start": 3, "end": 3}, "Data followed."),
         (
             "summary",
             {"publication_ids": [2], "text": "Unattributed."},
@@ -432,7 +463,14 @@ def test_announcement_modes_respect_limit_and_fall_back(
     with closing(open_database(tmp_path / "db")) as db:
         _store(
             db,
-            [("en", "A telescope found a planet.\n\nData followed.", "en", "original")],
+            [
+                (
+                    "en",
+                    "A telescope found a planet. It is large.\n\nData followed.",
+                    "en",
+                    "original",
+                )
+            ],
             config=config,
             client=client,
         )
@@ -463,14 +501,16 @@ def test_rejects_invalid_announcement_settings(tmp_path, setting):
 
 
 @pytest.mark.parametrize(
-    ("title", "url", "label"),
+    ("title", "url", "label", "tag"),
     [
-        ("Новости <Linux>", "https://t.me/c/123/1", "Новости <Linux>"),
-        (None, "https://t.me/example_linux/1", "@example_linux"),
-        (None, "https://t.me/c/123/1", "Telegram"),
+        ("Новости <Linux>", "https://t.me/c/123/1", "Новости <Linux>", "НовостиLinux"),
+        (None, "https://t.me/example_linux/1", "@example_linux", "Telegram123"),
+        (None, "https://t.me/c/123/1", "Telegram", "Telegram123"),
     ],
 )
-def test_telegram_links_use_channel_title_or_public_name(tmp_path, title, url, label):
+def test_telegram_links_use_channel_title_or_public_name(
+    tmp_path, title, url, label, tag
+):
     from html import escape
 
     from gleanerd.digest import build_digest_entries
@@ -501,7 +541,8 @@ def test_telegram_links_use_channel_title_or_public_name(tmp_path, title, url, l
         if public
         else escape(label)
     )
-    assert part.html.startswith(header + "\n")
+    # Its hashtag follows: from the title, else from the source key.
+    assert part.html.startswith(f"{header}\u2003#{tag}\n")
     shown = _RUSSIAN.splitlines()[0].strip()
     assert f'<a href="{url}">{escape(shown)}</a>' in part.html
 
@@ -531,17 +572,20 @@ def test_preview_preserves_saved_announcement_when_config_changes(tmp_path):
         )
         select_stories(db, config, client=None, limit=1)
     (first,) = preview_telegram(config, data_dir=tmp_path)
-    assert first.html.startswith("Old channel title\n" + _RUSSIAN[:17].rstrip() + "…")
+    header = "Old channel title\u2003#OldChannelTitle\n"
+    assert first.html.startswith(header + _RUSSIAN[:17].rstrip() + "…")
 
     longer = replace(config, announcement_max_chars=256)
     (second,) = preview_telegram(longer, data_dir=tmp_path)
-    assert second.html.startswith("Old channel title\n" + _RUSSIAN[:17].rstrip() + "…")
+    assert second.html.startswith(header + _RUSSIAN[:17].rstrip() + "…")
 
     with closing(open_database(database)) as db:
         save_source(db, Source("news", "telegram", "123", title="New channel title"))
     (third,) = preview_telegram(longer, data_dir=tmp_path)
     assert "New channel title" in third.html
     assert "Old channel title" not in third.html
+    # A renamed channel keeps its saved hashtag.
+    assert "New channel title\u2003#OldChannelTitle\n" in third.html
 
 
 def test_announcement_is_saved_with_original_excerpt(tmp_path):

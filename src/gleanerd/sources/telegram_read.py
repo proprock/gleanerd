@@ -21,6 +21,7 @@ from telethon.tl.custom import Message
 from telethon.tl.functions.channels import ReadHistoryRequest
 from telethon.tl.types import PeerChannel
 
+from gleanerd.diagnostics import describe
 from gleanerd.export.bot import (
     CANCEL_CALLBACK,
     CONFIRM_PREFIX,
@@ -73,10 +74,21 @@ async def mark_sources_read(
         try:
             peer = await client.get_input_entity(PeerChannel(channel))
             await client(ReadHistoryRequest(utils.get_input_channel(peer), message_id))
-        except FloodWaitError:
+        except FloodWaitError as error:
+            print(
+                f"Telegram asked to wait {error.seconds} s while marking export "
+                f"'{export_key}' read; {len(targets) - marked} sources wait for "
+                "another press.",
+                file=sys.stderr,
+            )
             break
         except (RPCError, ValueError) as error:
-            print(f"Source '{source_id}' was not marked read: {error}", file=sys.stderr)
+            print(
+                f"Source '{source_id}' (channel {channel}, up to message "
+                f"{message_id}) was not marked read for export '{export_key}': "
+                f"{describe(error)}",
+                file=sys.stderr,
+            )
             continue
         save_read_mark(db, source_id, message_id, datetime.now(UTC).isoformat())
         marked += 1
@@ -101,9 +113,19 @@ async def delete_export(
         channel = await client.get_input_entity(destination)
         if followed := active_reaction_targets(db, destination, ids):
             fetched = await client.get_messages(channel, ids=list(followed))
+            if not isinstance(fetched, list):
+                # Deleting now would lose the owner's reactions for good.
+                print(
+                    f"Export '{export_key}' in channel {destination} was not "
+                    f"deleted: Telegram returned {type(fetched).__name__} instead "
+                    f"of its {len(followed)} messages, so the owner's reactions "
+                    "could not be saved. The button stays for another press.",
+                    file=sys.stderr,
+                )
+                return False
             readings = {
                 message.id: reaction
-                for message in (fetched if isinstance(fetched, list) else ())
+                for message in fetched
                 if isinstance(message, Message)
                 for readable, reaction in (own_reaction(message),)
                 if readable
@@ -115,7 +137,12 @@ async def delete_export(
             )
         await client.delete_messages(channel, [summary_message_id])
     except (FloodWaitError, RPCError, ValueError) as error:
-        print(f"Export '{export_key}' was not deleted: {error}", file=sys.stderr)
+        print(
+            f"Export '{export_key}' ({len(ids)} messages and summary "
+            f"{summary_message_id} in channel {destination}) was not deleted; "
+            f"the button stays for another press. {describe(error)}",
+            file=sys.stderr,
+        )
         return False
     mark_export_deleted(db, destination, export_key, ids, now)
     return True
@@ -142,7 +169,10 @@ async def serve_read_button(
         try:
             presses = await asyncio.to_thread(bot.button_presses, offset)
         except _BOT_ERRORS as error:
-            print(f"Read button polling paused: {error}", file=sys.stderr)
+            print(
+                f"Read button polling paused for 60 s: {describe(error)}",
+                file=sys.stderr,
+            )
             await asyncio.sleep(60)
             continue
         for press in presses:
@@ -227,4 +257,9 @@ async def _quietly(call, *args) -> None:
     try:
         await asyncio.to_thread(call, *args)
     except _BOT_ERRORS as error:
-        print(f"Read button reply failed: {error}", file=sys.stderr)
+        print(
+            f"Read button reply {getattr(call, '__name__', call)}"
+            f"{tuple(arg for arg in args if isinstance(arg, int))} failed: "
+            f"{describe(error)}",
+            file=sys.stderr,
+        )

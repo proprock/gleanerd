@@ -125,6 +125,39 @@ def test_known_forward_retains_both_references():
     assert publication.text == "A comment"
 
 
+def test_forward_keeps_the_title_of_an_unsubscribed_origin_channel():
+    from telethon import utils
+
+    from gleanerd.sources.telegram import publication_from_message
+
+    channel = _channel(1234, "example_public")
+    origin = Channel(
+        id=5678,
+        title="Иван Петров",
+        date=_PUBLISHED,
+        photo=ChatPhotoEmpty(),
+        broadcast=True,
+    )
+    post = Message(
+        13,
+        PeerChannel(channel.id),
+        _PUBLISHED,
+        "A comment",
+        fwd_from=MessageFwdHeader(
+            _PUBLISHED, from_id=PeerChannel(origin.id), channel_post=99
+        ),
+    )
+    # Telethon attaches the entities Telegram sent with the message.
+    post._finish_init(
+        SimpleNamespace(_self_id=0, _mb_entity_cache={}),
+        {utils.get_peer_id(origin): origin},
+        None,
+    )
+    publication = publication_from_message("public", channel, post, _RECEIVED)
+    assert publication is not None
+    assert publication.forward_title == "Иван Петров"
+
+
 def test_output_channel_is_excluded_after_resolving_input_alias():
     from gleanerd.sources.telegram import resolve_channels
 

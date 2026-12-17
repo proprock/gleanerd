@@ -98,7 +98,8 @@ def _send_text(sender: TestRunSender, destination: int, html: str) -> int:
             if error.retry_after <= 0:
                 raise
             print(
-                f"Telegram asked to pause for {error.retry_after} s; waiting.",
+                f"Telegram asked to pause for {error.retry_after} s sending to "
+                f"channel {destination}; waiting.",
                 file=sys.stderr,
                 flush=True,
             )

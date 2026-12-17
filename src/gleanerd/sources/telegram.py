@@ -26,6 +26,7 @@ from telethon.tl.types import (
 )
 
 from gleanerd.config import Destination, TelegramHistory
+from gleanerd.diagnostics import describe
 from gleanerd.publications import AlbumMember, Publication
 from gleanerd.storage import (
     Source,
@@ -105,9 +106,10 @@ async def open_user_client(
                 "Sign in to the Telethon session as a Telegram user."
             )
         yield client
-    except OSError, RPCError:
+    except (OSError, RPCError) as error:
         raise TelegramSourceError(
-            "Telegram is unavailable or the session cannot access it."
+            "Telegram is unavailable or the session cannot access it: "
+            f"{describe(error)}"
         ) from None
     finally:
         await client.disconnect()
@@ -116,7 +118,8 @@ async def open_user_client(
 async def wait_for_disconnect(client: TelegramClient) -> bool:
     try:
         await client.run_until_disconnected()
-    except OSError, RPCError:
+    except (OSError, RPCError) as error:
+        print(f"Telegram listener disconnected: {describe(error)}", file=sys.stderr)
         return False
     return True
 
@@ -191,11 +194,14 @@ def publication_from_message(
         return None
 
     original = channel.username or f"c/{channel.id}"
-    forward_reference = None
+    forward_reference = forward_title = None
     if forward and isinstance(forward.from_id, PeerChannel) and forward.channel_post:
         forward_reference = (
             f"https://t.me/c/{forward.from_id.channel_id}/{forward.channel_post}"
         )
+        # Telegram sends the origin channel with the message, even unsubscribed.
+        origin = getattr(getattr(message, "forward", None), "chat", None)
+        forward_title = (getattr(origin, "title", None) or "").strip() or None
 
     return Publication(
         source_id=source_id,
@@ -205,6 +211,7 @@ def publication_from_message(
         published_at=message.date,
         original_url=f"https://t.me/{original}/{message.id}",
         forward_reference=forward_reference,
+        forward_title=forward_title,
         source_updated_at=message.edit_date or message.date,
         album=album,
         has_media=album is not None
@@ -268,6 +275,11 @@ async def _history_page(
                 offset_id=offset_id,
             )
         except FloodWaitError as error:
+            print(
+                f"Telegram asked to wait {error.seconds} s reading the history of "
+                f"'{source_id}'; reading goes on after it.",
+                file=sys.stderr,
+            )
             await sleep(error.seconds)
             continue
         if not isinstance(page, Sequence):
@@ -442,8 +454,9 @@ async def unread_after(
         reply = await client(GetPeerDialogsRequest([peer]))
     except (RPCError, TypeError) as error:
         print(
-            f"Telegram source '{source_id}': read position unknown, "
-            f"importing by time and count only. {error}",
+            f"Telegram source '{source_id}' ({channel.id} "
+            f"'{getattr(channel, 'title', '')}'): read position unknown, "
+            f"importing by time and count only. {describe(error)}",
             file=sys.stderr,
         )
         return None
@@ -521,18 +534,28 @@ async def watch_channel(
                 read_through=read_mark,
             )
         except FloodWaitError as error:
+            print(
+                f"Telegram source '{source_id}' waits {error.seconds} s after a "
+                "Telegram flood limit.",
+                file=sys.stderr,
+            )
             record_fetch_failure(
                 db,
                 source_id,
                 kind="telegram",
-                error="Telegram requested a delay.",
+                error=f"Telegram requested a delay of {error.seconds} s.",
                 retry_at=datetime.now(UTC) + timedelta(seconds=error.seconds),
             )
         except (OSError, RPCError, TelegramSourceError) as error:
             message = (
                 str(error)
                 if isinstance(error, TelegramSourceError)
-                else "Telegram fetch failed."
+                else f"Telegram fetch failed: {describe(error)}"
+            )
+            print(
+                f"Telegram source '{source_id}' was not read; retried in "
+                f"{retry_delay}. {message}",
+                file=sys.stderr,
             )
             record_fetch_failure(
                 db,

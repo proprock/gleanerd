@@ -13,6 +13,7 @@ from gleanerd.storage import (
     StoryUpdate,
     get_publication,
     selected_story_updates,
+    source_tags,
     story_publications,
     telegram_channel_ids,
     telegram_channel_titles,
@@ -34,6 +35,8 @@ class SourceLink:
     title: str | None = None
     published_at: datetime | None = None
     headline: str | None = None
+    # The source's hashtag; a Telegram original outside the sources has none.
+    tag: str | None = None
 
     @property
     def label(self) -> str:
@@ -111,6 +114,7 @@ def describe_digest_entries(
 ) -> list[DigestEntry]:
     entries = []
     titles = telegram_channel_titles(db)
+    tags = source_tags(db)
     for topic, update in updates:
         representative = get_publication(db, update.publication_id)
         if representative is None:
@@ -132,7 +136,7 @@ def describe_digest_entries(
                 representative.publication.language,
                 update.contribution,
                 update.source_id,
-                _links(db, config, update, representative, titles),
+                _links(db, config, update, representative, titles, tags),
             )
         )
     return entries
@@ -155,7 +159,13 @@ def prepare_announcement(
 ) -> str:
     """Prepare an announcement once, before the story update is stored."""
     limit = config.announcement_max_chars
-    lead = _PARAGRAPH_BREAK.split(update.excerpt.strip(), maxsplit=1)[0]
+    paragraphs = _PARAGRAPH_BREAK.split(update.excerpt.strip())
+    lead = paragraphs[0]
+    # A title line is already the link's label; the next paragraph says more.
+    if len(paragraphs) > 1 and " ".join(lead.split()) == headline(
+        update.excerpt, config.link_title_length
+    ):
+        lead = paragraphs[1]
     lead = _limit_announcement(comparison_key(_RAW_URL.sub("", lead)), limit)
     if config.announcement_mode == "lead" or client is None:
         return lead
@@ -201,13 +211,16 @@ def _links(
     update: StoryUpdate,
     representative: PendingPublication,
     titles: dict[str, str],
+    tags: dict[str, str],
 ) -> tuple[SourceLink, ...]:
     sources = [(representative, update.contribution)]
     sources.extend(
         story_publications(db, update.story_id, through_update=update.number)
     )
     original = (
-        _telegram_original(db, config, sources, titles) if update.number == 1 else None
+        _telegram_original(db, config, sources, titles, tags)
+        if update.number == 1
+        else None
     )
     sources.extend(
         (item, "forward") for item in uncaptioned_forwards(db, representative)
@@ -242,6 +255,7 @@ def _links(
                 titles.get(publication.source_id),
                 publication.published_at,
                 headline(publication.text, config.link_title_length),
+                tags.get(publication.source_id),
             )
         )
     return tuple(links)
@@ -252,6 +266,7 @@ def _telegram_original(
     config: Config,
     sources: list[tuple[PendingPublication, str]],
     titles: dict[str, str],
+    tags: dict[str, str],
 ) -> SourceLink | None:
     representative = sources[0][0]
     key = comparison_key(representative.publication.text)
@@ -286,6 +301,7 @@ def _telegram_original(
                 titles.get(publication.source_id),
                 publication.published_at,
                 headline(publication.text, config.link_title_length),
+                tags.get(publication.source_id),
             )
     # The original predates every forward of it, so it is listed first by time.
     forwarded_at = [
@@ -294,11 +310,23 @@ def _telegram_original(
         if item.publication.forward_reference == reference
         and item.publication.published_at is not None
     ]
+    # A forward knows its origin channel's title, even when that channel is
+    # not a source.
+    origin_title = next(
+        (
+            item.publication.forward_title
+            for item, _ in sources
+            if item.publication.forward_reference == reference
+            and item.publication.forward_title
+        ),
+        None,
+    )
     return SourceLink(
         forwarded.id,
         "Telegram original",
         reference,
         "original",
+        origin_title,
         published_at=min(forwarded_at, default=None),
         headline=headline(forwarded.publication.text, config.link_title_length),
     )

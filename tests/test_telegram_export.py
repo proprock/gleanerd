@@ -117,6 +117,30 @@ def test_escapes_text_and_href_without_changing_original_url():
     assert 'href="https://news.example.org/item?x=1&amp;name=two"' in part.html
 
 
+def test_topics_sharing_a_channel_add_their_hashtag_to_the_source_line():
+    from gleanerd.export.telegram import shared_topic_tags
+
+    config = Config(
+        destinations={"news.ai": -100, "news.robots": -100, "news.space": -200},
+        topics={"news.ai": {"title": "AI models"}, "news.robots": {}},
+    )
+    link = SourceLink(1, "blog", "https://blog.example/1", "original", "Блог", tag="Блог")
+    entries = [
+        replace(_entry(topic, topic, "News."), source_links=(link,))
+        for topic in config.destinations
+    ]
+
+    tags = shared_topic_tags(config)
+    parts = render_topic_parts(entries, config.destinations, topic_tags=tags)
+
+    source = '<a href="https://blog.example/">Блог</a>\u2003#Блог'
+    assert [part.html.split("\n")[0] for part in parts] == [
+        f"{source}\u2003#AIModels",
+        f"{source}\u2003#Robots",
+        source,
+    ]
+
+
 def test_splits_at_entry_boundaries_and_shortens_single_oversized_entry():
     from gleanerd.export.telegram import render_topic_parts
 

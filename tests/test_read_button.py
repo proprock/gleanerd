@@ -365,6 +365,21 @@ def test_a_wait_while_deleting_keeps_the_button_for_another_press(db):
     assert summary_export(db, _CHANNEL, 21) is None
 
 
+def test_an_export_whose_reactions_were_not_read_is_not_deleted(db):
+    _three_exports(db)
+
+    class Unconfirmed(_Reader):
+        async def get_messages(self, channel, ids):
+            return None
+
+    reader = Unconfirmed(reactions={12: "👍"})
+    bot = _serve(db, reader, [21], delete=True)
+
+    assert _results(bot) == ["Sources marked read: 1. Not deleted: press again later."]
+    assert reader.deleted == []
+    assert summary_export(db, _CHANNEL, 21) is not None
+
+
 def test_without_delete_on_read_nothing_is_deleted(db):
     _three_exports(db)
     reader = _Reader()

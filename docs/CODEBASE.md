@@ -82,7 +82,8 @@ and owns its own polling and recovery rules.
    three, the publication starts a separate story (`comparison_fallback`).
    Other model errors leave the publication pending.
 6. **Announcement.** Each new version stores an announcement chosen by
-   `processing.announcement_mode`: `lead` (first paragraph, default),
+   `processing.announcement_mode`: `lead` (first paragraph, or the second when the first only repeats the
+   link label, such as a title line; default),
    `summary` (model-written in the original language) or `excerpt` (a
    model-selected sentence range). A disallowed call or unusable reply falls
    back to the lead. `processing.announcement_max_chars` caps the length.
@@ -117,10 +118,15 @@ treated as data.
 
 Russian and English publications are processed in their original language.
 A digest entry keeps the language of its supporting publication. For the
-first version, an unambiguous upstream Telegram post is linked first; copies
+first version, an unambiguous upstream Telegram post is linked first, named by
+the origin channel title its forward carried (`forward_title`) when that
+channel is not a source; copies
 and forwards remain as attribution. Updates and corrections lead with their
 own source. Links are built from stored sources and labeled with the stored
-channel title, the public username, or a generic Telegram label.
+channel title, the public username, or a generic Telegram label. Each
+source has a stored hashtag (`sources.tag`, see `gleanerd.hashtags`) shown
+after its name in the message's source line; topics sharing a channel add
+their own hashtag there.
 
 ## Telegram export
 
@@ -196,8 +202,13 @@ See [local review](../README.md#review-processing-decisions).
 ## Metrics and diagnostics
 
 Each cycle logs aggregate counters and timings by stage, described in
-[PILOT.md](PILOT.md#inspect-processing-milestones). Logs contain no message
-bodies. The opt-in grouping trace and the evaluation scripts are development
+[PILOT.md](PILOT.md#inspect-processing-milestones). Every failure line
+(`diagnostics.py`) says where it happened, the channel, source, export, part
+or publication IDs involved (with channel titles and feed URLs without their
+query), the error class, message and cause, and whether it is retried. A model
+failure names its stage, model and publications; a bot error names the Bot
+API method and Telegram's description with the token masked. Logs contain no
+tokens, session data, publication text or model replies. The opt-in grouping trace and the evaluation scripts are development
 tooling, described in [EVALUATE.md](EVALUATE.md).
 
 ## Operational scope

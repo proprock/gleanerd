@@ -125,6 +125,9 @@ topic = "technology"
 require = ["Digest of the hour"]
 ```
 
+A source with `rejected = "delete"` keeps its rejected posts out of the trash
+channel; their decisions stay stored. The default is `rejected = "trash"`.
+
 Topics belong to an input folder. A story is routed among the topics of the
 folder of its first post; `[interests]` applies to every folder. A topic is
 known as `<folder>.<topic>` (here `tech.opensource`), so each folder may have
@@ -218,8 +221,14 @@ does not publish news.
 
 A message holds the news of one source. Its first line names that source and
 links to it: `https://t.me/<username>` for a public channel, the site root for
-a web source, plain text for a private channel. Within one export of a topic,
-each source's news is kept together, in the order of its first news.
+a web source, plain text for a private channel. An em space and the source's
+hashtag follow, so the reader can tap it to see that source's news. A new
+source gets its tag from the first three words of its name, each
+capitalized: «Код Орлова | Новости IT» becomes `#КодОрловаНовости`. The tag is
+kept when the channel is renamed; `--set-source-tag SOURCE TAG` changes it.
+When several topics share a channel, the topic's hashtag (from its title or
+key) follows after another em space. Within one export of a topic, each
+source's news is kept together, in the order of its first news.
 
 Source links follow each news item, one per line. Each is labeled with the
 first sentence of the post in its original wording; a line break ends the
@@ -250,7 +259,9 @@ skipped posts and posts kept in an uncertain topic are not rejections.
 The owner's reaction on a trash post answers "rightly rejected?": 👎 marks a
 false rejection, 👍 a right one. `--sync-reactions` (or an export) reads them,
 `--decisions --outcome rejected` shows them as `owner_reaction` and
-`owner_meaning`, and `--status` counts them, to tune the rules.
+`owner_meaning`, and `--status` counts them, to tune the rules. Reactions
+are read channel by channel: a Telegram wait of up to a minute is waited out,
+a longer one leaves the remaining channels for the next export.
 
 One export run composes at most `batch_size` stories (100 by default) and
 sends at most that many messages; the rest waits for the next run. When
@@ -267,7 +278,8 @@ summary of any channel.
 `summary` (true by default) makes the bot post a short summary below each
 nonempty export in every channel: publications decided, duplicates and
 rejections in the channel's topics since the previous export to that channel
-(a test export counts every topic), news exported to it, grouping time for
+(a test export counts every topic) and news exported to it, each line only
+when nonzero; grouping time for
 publications processed in the same window (all topics: total, average and
 longest, model calls included) and, after a blank line, how much of the channel
 is unread: `Unread: 6 of 450 (2 batches)` counts the news messages of exports
@@ -297,7 +309,8 @@ With `delete_on_read = true` (false by default) the action reads
 «🗑 Read & delete» and is drawn red. A press only asks for confirmation:
 «⚠️ Confirm delete» within 30 seconds goes on, «Cancel» or a later
 confirmation restores the buttons. After marking the sources read, the
-confirmed press saves the owner's reactions on the export, then deletes its messages, albums
+confirmed press saves the owner's reactions on the export, then deletes its messages (if
+Telegram does not return them, nothing is deleted and the reactions are kept), albums
 included, and last the summary with the button, so exports can be read and
 cleared in any order. The saved reactions still count as topic examples and in
 the rule review. After a Telegram limit the button stays for another press.
@@ -330,7 +343,8 @@ All commands take `--config .local/config.toml`.
 | `--listen-telegram` | Run the Telegram listener |
 | `--telegram-page-size N` | With `--listen-telegram`: posts per history request |
 | `--telegram-initial-history N` | With `--listen-telegram`: overrides `initial_history` for one run |
-| `--status` | Source health, pending counts, rejected and uncertain deliveries |
+| `--status` | Source health and hashtags, pending counts, rejected and uncertain deliveries |
+| `--set-source-tag SOURCE TAG` | Rename a source's hashtag (source keys as `--status` lists them) |
 | `--preview-digest` | Show destinations and HTML of the next edition without reserving |
 | `--send-digest` | Publish selected entries now |
 | `--test-send-digest TOPIC` | Reversible test export to a topic's channel |

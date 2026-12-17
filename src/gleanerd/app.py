@@ -29,6 +29,7 @@ from gleanerd.config import (
     telegram_sources,
 )
 from gleanerd.decisions import print_decisions
+from gleanerd.diagnostics import channel_label, describe, without_query
 from gleanerd.digest import (
     DigestEntry,
     build_digest_entries,
@@ -76,6 +77,7 @@ from gleanerd.export.telegram import (
     TelegramAuthenticationError,
     UncertainDelivery,
     render_topic_parts,
+    shared_topic_tags,
 )
 from gleanerd.export.test_run import (
     TestRunSender,
@@ -86,6 +88,7 @@ from gleanerd.export.test_run import (
 )
 from gleanerd.export.test_selection import read_story_versions, resolve_story_versions
 from gleanerd.export.trash import trash_parts
+from gleanerd.hashtags import normalize_tag
 from gleanerd.listener_requests import (
     ListenerBusyError,
     RequestOutcome,
@@ -135,6 +138,7 @@ from gleanerd.storage import (
     save_publication,
     save_source,
     selected_story_updates,
+    set_source_tag,
     source_health,
     source_retry_at,
     standalone_media_candidate,
@@ -152,6 +156,8 @@ _SCHEDULE_CHECK_SECONDS = 60.0
 class CycleResult:
     received: int
     unavailable_feeds: tuple[str, ...] = ()
+    # Why each unavailable feed has no fresh items: an error or a retry wait.
+    feed_reasons: tuple[tuple[str, str], ...] = ()
     exact_repeats: int = 0
     processed: int = 0
     deferred: int = 0
@@ -214,28 +220,36 @@ def _import_feeds(
 ) -> CycleResult:
     received = 0
     unavailable_feeds = []
+    reasons: list[tuple[str, str]] = []
     with closing(open_feed_cache(data_dir / "feeds.sqlite3")) as cache:
         for source_id, url in feeds.items():
             save_source(db, Source(source_id, "rss", url))
             retry_at = source_retry_at(db, source_id)
             if retry_at is not None and clock() < retry_at:
                 unavailable_feeds.append(source_id)
-            elif refresh_feed(cache, url):
+                reasons.append(
+                    (
+                        source_id,
+                        f"waiting after an earlier failure until {retry_at:%Y-%m-%dT%H:%M:%S%z}",
+                    )
+                )
+            elif (reason := refresh_feed(cache, url)) is None:
                 record_fetch_success(db, source_id, clock())
             else:
                 unavailable_feeds.append(source_id)
+                reasons.append((source_id, reason))
                 record_fetch_failure(
                     db,
                     source_id,
                     kind="rss",
-                    error="Feed refresh failed.",
+                    error=f"Feed refresh failed: {reason}",
                     retry_at=clock() + _RETRY_DELAY,
                 )
 
             for publication in cached_publications(cache, source_id=source_id, url=url):
                 received += save_publication(db, publication)
 
-    return CycleResult(received, tuple(unavailable_feeds))
+    return CycleResult(received, tuple(unavailable_feeds), feed_reasons=tuple(reasons))
 
 
 def preview_digest(
@@ -313,8 +327,10 @@ def _story_extras(
             if sleep is None or not error.retry_after:
                 return None
             print(
-                f"Telegram asked to wait {error.retry_after} s; "
-                "composing goes on after it.",
+                f"Telegram asked to wait {error.retry_after} s while composing "
+                f"story {update.story_id} version {update.number} "
+                f"(publication {update.publication_id}); composing goes on after "
+                f"it. {describe(error)}",
                 file=sys.stderr,
             )
             sleep(error.retry_after)
@@ -363,6 +379,7 @@ def _pending_parts(
         album_versions=frozenset(media),
         code_blocks=code_blocks,
         debug=config.telegram_debug,
+        topic_tags=shared_topic_tags(config),
     )
     rejected = trash_parts(db, config, now=now or _utc_now(), limit=config.export_batch)
     trash = {"rejected": len(rejected)} if config.trash else {}
@@ -559,6 +576,7 @@ def export_test_digest(
                 album_versions=frozenset(media),
                 code_blocks=code_blocks,
                 debug=config.telegram_debug,
+                topic_tags=shared_topic_tags(config),
             )
         ]
         result = send_test_parts(
@@ -717,7 +735,9 @@ def collect_telegram_reactions(
     with export_lock(data_dir), closing(open_database(database)) as db:
         if has_reaction_targets(db, destinations):
             with open_mtproto_sender(data_dir, destinations) as reader:
-                result = sync_reactions(db, destinations, reader, now=clock())
+                result = sync_reactions(
+                    db, destinations, reader, now=clock(), sleep=time.sleep
+                )
         if reaction_memory is not None:
             record_reactions(db, reaction_memory)
         return result
@@ -765,16 +785,28 @@ def _run_export(
                         open_mtproto_sender(data_dir, destinations)
                     )
                 if isinstance(sender, ReactionReader):
-                    result = sync_reactions(db, destinations, sender, now=now)
+                    result = sync_reactions(
+                        db, destinations, sender, now=now, sleep=sleep
+                    )
                     count(
                         "telegram_reactions",
                         checked=result.checked,
                         changed=result.changed,
                         failed_channels=result.failed_channels,
                     )
-                    if result.failed_channels:
+                    if result.deferred_channels:
                         print(
-                            "Telegram reaction read failed for an output channel. It will be retried.",
+                            "Telegram reactions: Telegram asked for a long wait; "
+                            f"{result.deferred_channels} more output channels "
+                            "are read on the next export.",
+                            file=sys.stderr,
+                        )
+                    for destination, reason, pending in result.failures:
+                        print(
+                            "Telegram reactions were not read in output channel "
+                            f"{channel_label(config, destination)} "
+                            f"({pending} messages); retried on the next export. "
+                            f"{reason}",
                             file=sys.stderr,
                         )
             except (
@@ -783,9 +815,10 @@ def _run_export(
                 RetryDelivery,
                 UncertainDelivery,
                 TelegramAuthenticationError,
-            ):
+            ) as error:
                 print(
-                    "Telegram reaction sync could not open the reader session. It will be retried.",
+                    "Telegram reaction sync could not open the reader session; "
+                    f"retried on the next export. {describe(error)}",
                     file=sys.stderr,
                 )
         if stage:
@@ -897,7 +930,11 @@ def run_telegram_command(
             int(bool(reactions.failed_channels)),
             f"Telegram reactions checked: {reactions.checked}. "
             f"Changes: {reactions.changed}. "
-            f"Failed channels: {reactions.failed_channels}.",
+            f"Failed channels: {reactions.failed_channels}."
+            + "".join(
+                f"\n{channel_label(config, destination)}: {reason}"
+                for destination, reason, _ in reactions.failures
+            ),
         )
     if command == "send_digest":
         delivery = export_digest(config, data_dir=data_dir)
@@ -946,7 +983,11 @@ def _telegram_command(
         database = data_dir / "gleanerd.sqlite3"
         with closing(open_database(database)) as db:
             request = submit_request(db, command, arguments)
-        print("Handed to the running Telegram listener; waiting.", file=sys.stderr)
+        print(
+            f"Handed '{command}' to the running Telegram listener as request "
+            f"{request}; waiting.",
+            file=sys.stderr,
+        )
         outcome = wait_for_request(
             database, request, alive=lambda: listener_running(data_dir)
         )
@@ -973,7 +1014,8 @@ def _print_status() -> None:
             if item.last_successful_fetch
             else "never"
         )
-        line = f"{item.id} ({item.kind}): pending {item.pending}, last successful fetch {last_fetch}"
+        tag = f" #{item.tag}" if item.tag else ""
+        line = f"{item.id} ({item.kind}){tag}: pending {item.pending}, last successful fetch {last_fetch}"
         if item.error:
             line += f", {item.error}"
         if item.retry_at:
@@ -1018,7 +1060,11 @@ def _bot_username() -> str | None:
         UncertainDelivery,
         TelegramAuthenticationError,
     ) as error:
-        print(f"Service bot unavailable: {error}", file=sys.stderr)
+        print(
+            "Service bot unavailable; read buttons and channel admin setup wait "
+            f"for it. {describe(error)}",
+            file=sys.stderr,
+        )
         return None
 
 
@@ -1043,7 +1089,11 @@ async def _serve_telegram_requests(config: Config, data_dir: Path) -> None:
                     export_due_digest, exports, data_dir=data_dir
                 )
             except (ConfigError, TelegramAuthenticationError, RetryDelivery) as error:
-                print(f"Scheduled export will be retried: {error}", file=sys.stderr)
+                print(
+                    "Scheduled export will be retried in "
+                    f"{_SCHEDULE_CHECK_SECONDS} s. {describe(error)}",
+                    file=sys.stderr,
+                )
             else:
                 if result != DispatchResult():
                     print(_dispatch_line(result), flush=True)
@@ -1069,7 +1119,11 @@ async def _listen(
             )
         except (ConfigError, ValueError, RPCError, OSError) as error:
             # Reading news goes on; channels are created on a later start.
-            print(f"Output channels were not set up: {error}", file=sys.stderr)
+            print(
+                "Output channels were not set up; reading goes on and they are "
+                f"created on a later start. {describe(error)}",
+                file=sys.stderr,
+            )
         else:
             for note in notes:
                 print(note, flush=True)
@@ -1083,7 +1137,11 @@ async def _listen(
                     save_folder_sources(config, data_dir, {})
                     if not inputs:
                         raise
-                    print(error, file=sys.stderr)
+                    print(
+                        "Telegram folders were not read; configured sources go "
+                        f"on. {describe(error)}",
+                        file=sys.stderr,
+                    )
                     groups = {}
                 else:
                     save_folder_sources(config, data_dir, groups)
@@ -1207,6 +1265,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--preview-digest",
         action="store_true",
         help="Print Telegram destinations and rendered digest parts.",
+    )
+    mode.add_argument(
+        "--set-source-tag",
+        nargs=2,
+        metavar=("SOURCE", "TAG"),
+        help="Rename the hashtag of a source key listed by --status.",
     )
     mode.add_argument(
         "--sync-reactions",
@@ -1341,6 +1405,18 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     try:
         config = apply_topic_channels(load_config(args.config), Path(".local"))
+        if args.set_source_tag is not None:
+            source_id, tag = args.set_source_tag
+            database = Path(".local/gleanerd.sqlite3")
+            if not database.is_file():
+                parser.error(f"No database at {database}; run a cycle first.")
+            try:
+                with closing(open_database(database)) as db:
+                    set_source_tag(db, source_id, normalize_tag(tag))
+            except ValueError as error:
+                parser.error(str(error))
+            print(f"Source '{source_id}' is now tagged #{normalize_tag(tag)}.")
+            return 0
         if args.decisions is not None:
             database = Path(".local/gleanerd.sqlite3")
             if database.is_file():
@@ -1435,9 +1511,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"Found {result.exact_repeats} exact repeats in the pending batch.")
     if result.processed or result.deferred:
         print(f"Processed {result.processed} publications. Deferred {result.deferred}.")
+    reasons = dict(result.feed_reasons)
     for source_id in result.unavailable_feeds:
+        settings = config.sources.get(source_id)
+        url = settings.get("url") if isinstance(settings, dict) else None
+        address = f" ({without_query(url)})" if isinstance(url, str) else ""
+        reason = reasons.get(source_id, "reason unknown")
         print(
-            f"Feed '{source_id}' is unavailable. Imported available cached items. See --status.",
+            f"Feed '{source_id}'{address} is unavailable: {reason}. Imported "
+            "available cached items.",
             file=sys.stderr,
         )
     if scheduled != DispatchResult():

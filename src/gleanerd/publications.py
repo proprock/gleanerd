@@ -19,6 +19,8 @@ class Publication:
     published_at: datetime | None = None
     language: str | None = None
     forward_reference: str | None = None
+    # Title of the forwarded post's channel, when Telegram sends it.
+    forward_title: str | None = None
     source_updated_at: datetime | None = None
     album: AlbumMember | None = None
     has_media: bool | None = None

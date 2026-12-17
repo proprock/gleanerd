@@ -21,6 +21,11 @@ def trash_parts(
     if not config.trash or destination is None:
         return []
     since = (now - timedelta(hours=config.comparison.lookback_hours)).isoformat()
+    deleted = [
+        source_id
+        for source_id, settings in config.sources.items()
+        if isinstance(settings, dict) and settings.get("rejected") == "delete"
+    ]
     rows = db.execute(
         """
         SELECT c.publication_id, c.revision, c.reason, c.matched,
@@ -31,10 +36,11 @@ def trash_parts(
         LEFT JOIN delivery_trash t
           ON t.publication_id = c.publication_id AND t.revision = c.revision
         WHERE c.outcome = 'rejected' AND t.publication_id IS NULL
+          AND p.source_id NOT IN (SELECT value FROM json_each(?))
           AND (? = 0 OR p.retrieved_at >= ?)
         ORDER BY p.id LIMIT ?
         """,
-        (config.comparison.lookback_hours, since, limit),
+        (json.dumps(deleted), config.comparison.lookback_hours, since, limit),
     ).fetchall()
     parts = []
     for row in rows:
