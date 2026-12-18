@@ -532,6 +532,47 @@ def test_topic_reply_with_comment_names_the_topic(db):
     )
 
 
+def test_rich_reply_preserves_formatted_comment_and_list(db):
+    from telethon.tl.types import (
+        PageBlockList,
+        PageBlockParagraph,
+        PageListItemText,
+        RichMessage,
+        TextBold,
+        TextConcat,
+        TextPlain,
+    )
+
+    reply = _message(5, reply_to=2)
+    reply.rich_message = RichMessage(
+        blocks=[
+            PageBlockParagraph(
+                TextConcat([TextPlain("2 "), TextBold(TextPlain("Research"))])
+            ),
+            PageBlockList(
+                [
+                    PageListItemText(TextPlain("Example 3")),
+                    PageListItemText(TextPlain("Example 4")),
+                ]
+            ),
+        ],
+        photos=[],
+        documents=[],
+    )
+    channel = _Channel(
+        [_message(1), _message(2, reply_to=1), _message(3), _message(4), reply]
+    )
+
+    assert _submit(db, channel) == "Labels saved: 2. Questionnaire deleted."
+    assert _labels(db)[0] == ("a", "news.science", "owner")
+    assert (
+        db.execute(
+            "SELECT owner_comment FROM label_questions WHERE story_id='a'"
+        ).fetchone()[0]
+        == "Research\n- Example 3\n- Example 4"
+    )
+
+
 def test_criteria_confirmation_uses_the_published_matches(db):
     batch, _ = _criterion_question(db, "promo")
     db.execute(

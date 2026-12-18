@@ -7,8 +7,11 @@
   the rest is retained as `label_questions.owner_comment` (schema 44) in the
   same transaction as the labels. Invalid answer prefixes still require
   correction. The questionnaire explains the format and a retry after saved
-  answers only deletes messages. Offline regressions cover topic and multiple
-  criterion answers with comments (687 passed, 3 skipped in the full suite).
+  answers only deletes messages. Text in Telegram rich-message paragraphs and
+  lists is also extracted, including the owner's formatted reply in the pilot.
+  Offline regressions cover topic and multiple criterion answers with comments
+  (688 passed, 3 skipped in the full suite). The pilot questionnaire was
+  submitted successfully with 14 labels and its comment preserved.
 
 - [x] **L127 Terra | Name the matched criterion in labeling questions about ignore**
 

@@ -20,7 +20,13 @@ from telethon.errors import FloodWaitError, RPCError
 from telethon.hints import EntityLike
 from telethon.tl.custom import Message
 from telethon.tl.functions.channels import ReadHistoryRequest
-from telethon.tl.types import PeerChannel
+from telethon.tl.types import (
+    PageBlockList,
+    PageBlockOrderedList,
+    PeerChannel,
+    TextCustomEmoji,
+    TextEmpty,
+)
 
 from gleanerd.config import ConfigError
 from gleanerd.diagnostics import describe
@@ -415,6 +421,30 @@ async def _answer_submit(
     await _quietly(bot.answer, press.callback_id, note)
 
 
+def _rich_reply_text(node: object) -> str:
+    """Keep the readable text of rich Telegram replies, including list items."""
+    if isinstance(node, str):
+        return node
+    if isinstance(node, TextEmpty):
+        return ""
+    if isinstance(node, TextCustomEmoji):
+        return node.alt
+    if isinstance(node, PageBlockList):
+        return "\n".join(f"- {_rich_reply_text(item)}" for item in node.items)
+    if isinstance(node, PageBlockOrderedList):
+        return "\n".join(
+            f"{number}. {_rich_reply_text(item)}"
+            for number, item in enumerate(node.items, node.start or 1)
+        )
+    if (blocks := getattr(node, "blocks", None)) is not None:
+        return "\n".join(_rich_reply_text(block) for block in blocks)
+    if (texts := getattr(node, "texts", None)) is not None:
+        return "".join(_rich_reply_text(text) for text in texts)
+    if (text := getattr(node, "text", None)) is not None:
+        return _rich_reply_text(text)
+    raise ConfigError("Reply contains an unsupported rich-text element.")
+
+
 async def submit_questionnaire(
     client: TelegramClient,
     db: Connection,
@@ -466,7 +496,12 @@ async def submit_questionnaire(
             if submitted is not None:
                 continue
             try:
-                replies[item.id] = parse_reply(posted.message or "", item.options)
+                text = (
+                    _rich_reply_text(posted.rich_message)
+                    if posted.rich_message is not None
+                    else posted.message or ""
+                )
+                replies[item.id] = parse_reply(text, item.options)
             except ConfigError as error:
                 return f"Not submitted: {error} Edit it and press again."
         note = ""
