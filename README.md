@@ -291,7 +291,10 @@ The owner's reaction on a trash post answers "rightly rejected?": 👎 marks a
 false rejection, 👍 a right one. A trash post deleted by «🗑 Read & delete all»
 without a reaction counts as a right one (`yes (deleted
 unmarked)`): the owner reacts only on wrong rejections and deletes after
-reading. A post whose reactions could not be read gets no verdict. `--sync-reactions` (or an export) reads them,
+reading. A completed questionnaire label for the same publication takes
+precedence over an unmarked deletion, even if the publication was edited
+or the agreement was recorded before the label. A post whose reactions could
+not be read gets no verdict. `--sync-reactions` (or an export) reads them,
 `--decisions --outcome rejected` shows them as `owner_reaction` and
 `owner_meaning`, and `--status` counts them, to tune the rules. Reactions
 are read channel by channel: a Telegram wait of up to a minute is waited out,

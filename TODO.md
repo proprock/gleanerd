@@ -55,17 +55,6 @@ is not required.
 
 The primary output is a continuing stream of distinct, relevant news entries with original links, each routed to its configured topic channel. Keep every eligible entry. For example, a labeled batch of 100 publications might yield 60 entries across three channels. The labels determine the count.
 
-- [ ] **L132 Terra | Give explicit questionnaire labels precedence over unmarked trash deletion**
-
-  The owner reported seeing questionnaire-labeled news again in the trash
-  channel. The pilot has four questionnaire items with an associated unmarked
-  trash agreement, including one explicitly assigned to a topic. The tables
-  are independent, so the explicit label survives but the agreement can
-  conflict with it. For the same assessed publication revision, honor the
-  explicit questionnaire label when recording and reading implicit trash
-  agreements, including existing overlapping data. Preserve judgments on
-  genuinely different revisions and verify both directions of precedence.
-
 - [ ] **L65 Terra | Verify numeric unread badges from a separate publishing identity**
 
   Telegram exposes manual unread marks separately from the numeric counter.

@@ -736,6 +736,104 @@ def test_unmarked_trash_posts_agree_with_their_rejection_on_delete(db):
     assert _native(db, rejection_reactions(db)) == {"51"}
 
 
+def _label_trash_post(db, *, answer, origin):
+    item = next(
+        item
+        for item in pending_publications(db, limit=100)
+        if item.publication.native_id == "50"
+    )
+    save_processing_result(
+        db,
+        item,
+        Story("labeled", "Preview", "", 0, 1),
+        contribution="original",
+        record_update=True,
+    )
+    db.execute("INSERT INTO label_batches (batch, destination) VALUES ('b', -100123)")
+    question = db.execute(
+        """INSERT INTO label_questions
+        (batch, kind, story_id, number, shown_answer, shown_reason, options)
+        VALUES ('b', 'assistant', 'labeled', 1, ?, 'reason', '[]')""",
+        (answer,),
+    ).lastrowid
+    db.execute(
+        """INSERT INTO labels (story_id, number, answer, origin, question_id, labeled_at)
+        VALUES ('labeled', 1, ?, ?, ?, ?)""",
+        (answer, origin, question, _NOW.isoformat()),
+    )
+
+
+@pytest.mark.parametrize(
+    "answer,origin", [("news.topic", "owner"), ("ignore", "assistant_confirmed")]
+)
+def test_deleting_already_labeled_trash_does_not_record_an_agreement(
+    db, answer, origin
+):
+    from gleanerd.reactions import rejection_reactions, trash_agreements
+
+    _trash_export(db)
+    _label_trash_post(db, answer=answer, origin=origin)
+    reader = _TrashReader()
+
+    _serve_trash(db, reader, ["read_all", f"confirm_all:{_CLOCK}"])
+
+    assert reader.deleted == [(_TRASH, (41, 42, 43)), (_TRASH, (44,))]
+    assert trash_agreements(db) == set()
+    assert db.execute("SELECT count(*) FROM trash_agreements").fetchone()[0] == 0
+    assert tuple(db.execute("SELECT answer, origin FROM labels").fetchone()) == (
+        answer,
+        origin,
+    )
+    assert _native(db, rejection_reactions(db)) == {"51"}
+
+
+def test_later_questionnaire_label_takes_precedence_over_a_trash_agreement(db):
+    from gleanerd.reactions import trash_agreements
+
+    _trash_export(db)
+    _serve_trash(db, _TrashReader(), ["read", f"confirm:{_CLOCK}"])
+    assert _native(db, trash_agreements(db)) == {"50"}
+
+    _label_trash_post(db, answer="news.topic", origin="owner")
+
+    assert trash_agreements(db) == set()
+    assert db.execute("SELECT answer FROM labels").fetchone()[0] == "news.topic"
+
+
+def test_unanswered_question_does_not_prevent_a_trash_agreement(db):
+    from gleanerd.reactions import trash_agreements
+
+    _trash_export(db)
+    _label_trash_post(db, answer="news.topic", origin="owner")
+    db.execute("DELETE FROM labels")  # The question is still open, without an answer.
+
+    _serve_trash(db, _TrashReader(), ["read", f"confirm:{_CLOCK}"])
+
+    assert _native(db, trash_agreements(db)) == {"50"}
+
+
+def test_a_labeled_publication_stays_labeled_after_an_edit(db):
+    from gleanerd.reactions import (
+        record_trash_agreements,
+        register_rejected_target,
+        trash_agreements,
+    )
+
+    _trash_export(db)
+    _label_trash_post(db, answer="news.topic", origin="owner")
+    save_publication(db, Publication("news", "50", "Edited post", _NOW))
+    publication, revision = db.execute(
+        "SELECT id, revision FROM publications WHERE native_id = '50'"
+    ).fetchone()
+    assert revision == 2
+    register_rejected_target(db, _TRASH, (45,), ((publication, revision),))
+
+    record_trash_agreements(db, _TRASH, (45,), {45: None}, _NOW.isoformat())
+
+    assert trash_agreements(db) == set()
+    assert db.execute("SELECT count(*) FROM trash_agreements").fetchone()[0] == 0
+
+
 def test_marking_trash_read_without_delete_agrees_to_nothing(db):
     from gleanerd.reactions import trash_agreements
 

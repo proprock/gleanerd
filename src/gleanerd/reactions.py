@@ -20,6 +20,11 @@ from gleanerd.storage import write_transaction
 REACTION_MEANINGS = {"👍": "yes", "👎": "no", "🤔": "unsure", "✍": "discuss"}
 """The reactions an output channel allows, by stored symbol."""
 
+_QUESTIONNAIRE_PUBLICATIONS = """
+    SELECT u.publication_id FROM labels l
+    JOIN story_updates u USING (story_id, number)
+"""
+
 
 @runtime_checkable
 class ReactionReader(Protocol):
@@ -114,14 +119,15 @@ def record_trash_agreements(
     """Record agreement for trash posts of ``ids`` read without a reaction.
 
     Call once the export is deleted. A post whose reactions could not be read
-    is left out.
+    is left out, as is a publication already labeled in a questionnaire.
     """
     with write_transaction(db):
         db.executemany(
-            """
+            f"""
             INSERT INTO trash_agreements (destination, message_id, agreed_at)
             SELECT destination, message_id, ? FROM telegram_reaction_targets
             WHERE destination = ? AND message_id = ? AND publication_id IS NOT NULL
+              AND publication_id NOT IN ({_QUESTIONNAIRE_PUBLICATIONS})
             ON CONFLICT DO NOTHING
             """,
             (
@@ -135,13 +141,15 @@ def record_trash_agreements(
 def trash_agreements(db: Connection) -> set[tuple[int, int]]:
     """Rejected publication revisions the owner deleted without a reaction.
 
-    A revision with a later reaction is left out: the reaction answers it.
+    Explicit trash reactions and completed questionnaires take precedence,
+    even if they were recorded after the agreement.
     """
     rows = db.execute(
-        """
+        f"""
         SELECT t.publication_id, t.revision
         FROM trash_agreements a
         JOIN telegram_reaction_targets t USING (destination, message_id)
+        WHERE t.publication_id NOT IN ({_QUESTIONNAIRE_PUBLICATIONS})
         """
     )
     reacted = rejection_reactions(db)

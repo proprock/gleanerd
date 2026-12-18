@@ -190,6 +190,7 @@ and the Telethon session are managed by their libraries.
 | `delivery_editions`, `deliveries`, `delivery_updates`, `delivery_albums` | Staged editions, rendered parts, covered versions and media |
 | `telegram_test_parts` | Test-run journal |
 | `telegram_reaction_targets`, `telegram_reaction_observations` | Reaction mapping and history |
+| `trash_agreements` | Unmarked trash deletions; ignored when the publication has a completed questionnaire label or the revision has an explicit trash reaction |
 | `decision_log`, view `current_decisions` | Decision journal |
 
 The schema is created in one step and versioned with `PRAGMA user_version`.

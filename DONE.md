@@ -1,5 +1,18 @@
 # Completed tasks
 
+- [x] **L132 Terra | Give questionnaire labels precedence over unmarked trash deletion**
+
+  The owner wanted to delete already-labeled news from the trash channel
+  without labeling it again. A completed questionnaire label now prevents
+  recording an implicit agreement for that publication, regardless of its
+  revision or whether the answer is a topic or `ignore`. Recorded agreements
+  are also filtered when labels arrive later; explicit trash reactions remain
+  recorded. No schema change is needed. Read-only validation against the pilot
+  found 11 agreements superseded by questionnaire labels, leaving 42 effective
+  agreements and all 14 questionnaire labels. Offline regressions cover both
+  answer origins, both orders of arrival, unanswered questions and edited
+  publications. The full suite passed (695 passed, 3 skipped).
+
 - [x] **L128 Terra | Keep the listener running when one channel's write fails**
 
   Reproduced the 16 December failure offline by holding a second SQLite
