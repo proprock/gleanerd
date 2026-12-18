@@ -15,7 +15,13 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from sqlite3 import Connection, IntegrityError
+from sqlite3 import (
+    SQLITE_BUSY,
+    SQLITE_LOCKED,
+    Connection,
+    IntegrityError,
+    OperationalError,
+)
 from sqlite3 import Error as DatabaseError
 from typing import Any, Protocol
 
@@ -49,6 +55,7 @@ from gleanerd.storage import (
 )
 
 _logger = logging.getLogger(__name__)
+_DATABASE_RETRY_SECONDS = 5
 
 
 class TelegramSourceError(RuntimeError):
@@ -547,103 +554,121 @@ async def watch_channel(
     """
     dialogs = dialogs or {}
     channel = None
+    resolved = None
+    pending_failure: tuple[str, datetime] | None = None
     while True:
-        retry_at = source_retry_at(db, source_id)
-        now = datetime.now(UTC)
-        if retry_at is not None and retry_at > now:
-            await sleep((retry_at - now).total_seconds())
-
         try:
-            if channel is None:
-                selected = await resolve_channels(
-                    client, {source_id: reference}, outputs, dialogs
+            if pending_failure is not None:
+                message, retry_at = pending_failure
+                record_fetch_failure(
+                    db, source_id, kind="telegram", error=message, retry_at=retry_at
                 )
-                resolved = selected.get(source_id)
-                if resolved is None:
-                    clear_fetch_failure(db, source_id)
+                pending_failure = None
+            retry_at = source_retry_at(db, source_id)
+            now = datetime.now(UTC)
+            if retry_at is not None and retry_at > now:
+                await sleep((retry_at - now).total_seconds())
+
+            try:
+                if channel is None:
+                    selected = await resolve_channels(
+                        client, {source_id: reference}, outputs, dialogs
+                    )
+                    resolved = selected.get(source_id)
+                    if resolved is None:
+                        clear_fetch_failure(db, source_id)
+                        return
+                    if resolved.id in claimed_channels:
+                        raise TelegramSourceError(
+                            "Telegram channel is already configured under another source key."
+                        )
+                    try:
+                        save_source(
+                            db,
+                            Source(
+                                source_id,
+                                "telegram",
+                                str(resolved.id),
+                                title=resolved.title,
+                            ),
+                        )
+                    except ValueError as error:
+                        raise TelegramSourceError(str(error)) from None
+                    except IntegrityError:
+                        raise TelegramSourceError(
+                            "Telegram channel is already registered. Keep its original source key."
+                        ) from None
+                    claimed_channels.add(resolved.id)
+                    register_updates(
+                        client, selected, lambda item: save_publication(db, item)
+                    )
+                    channel = resolved
+                cursor = read_history_cursor(db, source_id)
+                state = dialogs.get(channel.id)
+                if cursor is not None and (
+                    not history.catch_up
+                    or (state is not None and state.top_id <= cursor)
+                ):
+                    record_fetch_success(db, source_id, datetime.now(UTC))
                     return
-                if resolved.id in claimed_channels:
-                    raise TelegramSourceError(
-                        "Telegram channel is already configured under another source key."
-                    )
-                try:
-                    save_source(
-                        db,
-                        Source(
-                            source_id,
-                            "telegram",
-                            str(resolved.id),
-                            title=resolved.title,
-                        ),
-                    )
-                except ValueError as error:
-                    raise TelegramSourceError(str(error)) from None
-                except IntegrityError:
-                    raise TelegramSourceError(
-                        "Telegram channel is already registered. Keep its original source key."
-                    ) from None
-                claimed_channels.add(resolved.id)
-                register_updates(
-                    client, selected, lambda item: save_publication(db, item)
+                read_mark = (
+                    None
+                    if not history.unread or cursor is not None
+                    else state.read_through
+                    if state is not None
+                    else await unread_after(client, source_id, channel)
+                    if isinstance(client, TelegramClient)
+                    else None
                 )
-                channel = resolved
-            cursor = read_history_cursor(db, source_id)
-            state = dialogs.get(channel.id)
-            if cursor is not None and (
-                not history.catch_up or (state is not None and state.top_id <= cursor)
-            ):
+                await reconcile_history(
+                    client,
+                    db,
+                    source_id,
+                    channel,
+                    page_size=history.page_size,
+                    initial=history.initial,
+                    initial_hours=history.initial_hours,
+                    read_through=read_mark,
+                )
+            except FloodWaitError as error:
+                print(
+                    f"Telegram source '{source_id}' waits {error.seconds} s after a "
+                    "Telegram flood limit.",
+                    file=sys.stderr,
+                )
+                pending_failure = (
+                    f"Telegram requested a delay of {error.seconds} s.",
+                    datetime.now(UTC) + timedelta(seconds=error.seconds),
+                )
+            except (OSError, RPCError, TelegramSourceError) as error:
+                message = (
+                    str(error)
+                    if isinstance(error, TelegramSourceError)
+                    else f"Telegram fetch failed: {describe(error)}"
+                )
+                print(
+                    f"Telegram source '{source_id}' was not read; retried in "
+                    f"{retry_delay}. {message}",
+                    file=sys.stderr,
+                )
+                pending_failure = (message, datetime.now(UTC) + retry_delay)
+            else:
                 record_fetch_success(db, source_id, datetime.now(UTC))
                 return
-            read_mark = (
-                None
-                if not history.unread or cursor is not None
-                else state.read_through
-                if state is not None
-                else await unread_after(client, source_id, channel)
-                if isinstance(client, TelegramClient)
-                else None
-            )
-            await reconcile_history(
-                client,
-                db,
-                source_id,
-                channel,
-                page_size=history.page_size,
-                initial=history.initial,
-                initial_hours=history.initial_hours,
-                read_through=read_mark,
-            )
-        except FloodWaitError as error:
-            print(
-                f"Telegram source '{source_id}' waits {error.seconds} s after a "
-                "Telegram flood limit.",
-                file=sys.stderr,
-            )
-            record_fetch_failure(
-                db,
-                source_id,
-                kind="telegram",
-                error=f"Telegram requested a delay of {error.seconds} s.",
-                retry_at=datetime.now(UTC) + timedelta(seconds=error.seconds),
-            )
-        except (OSError, RPCError, TelegramSourceError) as error:
-            message = (
-                str(error)
-                if isinstance(error, TelegramSourceError)
-                else f"Telegram fetch failed: {describe(error)}"
+        except OperationalError as error:
+            code = getattr(error, "sqlite_errorcode", None)
+            if code is None or code & 0xFF not in (SQLITE_BUSY, SQLITE_LOCKED):
+                raise
+            target = channel or resolved
+            label = (
+                f"{target.id} '{target.title}'"
+                if target is not None
+                else str(reference)
             )
             print(
-                f"Telegram source '{source_id}' was not read; retried in "
-                f"{retry_delay}. {message}",
+                f"Telegram source '{source_id}' ({label}): "
+                f"SQLite {type(error).__name__}: {error}; "
+                f"retrying in {_DATABASE_RETRY_SECONDS} s.",
                 file=sys.stderr,
             )
-            record_fetch_failure(
-                db,
-                source_id,
-                kind="telegram",
-                error=message,
-                retry_at=datetime.now(UTC) + retry_delay,
-            )
-        else:
-            record_fetch_success(db, source_id, datetime.now(UTC))
-            return
+            await sleep(_DATABASE_RETRY_SECONDS)

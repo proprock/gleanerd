@@ -1,5 +1,19 @@
 # Completed tasks
 
+- [x] **L128 Terra | Keep the listener running when one channel's write fails**
+
+  Reproduced the 16 December failure offline by holding a second SQLite
+  connection's write lock when `record_fetch_success` runs. The watcher
+  previously exited with `SQLITE_BUSY`, cancelling its siblings in the
+  task group. Connections now have an explicit five-second busy timeout;
+  channel recovery catches SQLite busy and locked errors, logs the source
+  title and ID, and retries after a five-second asynchronous pause. A pending
+  fetch failure is persisted when the lock clears, retaining its original
+  Telegram retry deadline. Other database errors still propagate.
+  Two-connection regressions cover healthy-channel progress, successful
+  retry without duplicate live handlers and a blocked flood-limit status
+  write. Full offline suite: 690 passed, 3 skipped.
+
 - [x] **L131 Sol | Simplify the Telegram read-and-delete buttons**
 
   The owner found the single-export button redundant. With `delete_on_read`

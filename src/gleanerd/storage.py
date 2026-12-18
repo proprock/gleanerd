@@ -17,6 +17,7 @@ from gleanerd.publications import Publication
 # Bump when the schema changes. During development an older database is
 # recreated rather than migrated (see AGENTS.md).
 SCHEMA_VERSION = 44
+DATABASE_BUSY_TIMEOUT = 5.0
 
 _TABLES = """
 CREATE TABLE IF NOT EXISTS sources (
@@ -747,7 +748,7 @@ def mark_story_update_shown(
 
 def open_database(path: Path) -> sqlite3.Connection:
     """Open or initialize the application database; the caller closes it."""
-    db = sqlite3.connect(path, autocommit=True)
+    db = sqlite3.connect(path, timeout=DATABASE_BUSY_TIMEOUT, autocommit=True)
     try:
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA foreign_keys = ON")

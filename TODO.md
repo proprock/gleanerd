@@ -24,25 +24,6 @@ is not required.
 
 ## Listener reliability and logs
 
-- [ ] **L128 Terra | Keep the listener running when one channel's write fails**
-
-  On 16 December the Telegram listener stopped completely. In `watch_channel`,
-  `record_fetch_success` (`sources/telegram.py`) committed through
-  `write_transaction` and raised `sqlite3.OperationalError: database is
-  locked`. The error was not caught, so the `TaskGroup` in `_watch`
-  (`app.py`) cancelled every channel. The connection in `storage.py` sets no
-  explicit `timeout`, so Python's default 5 seconds applies. Replays of L73
-  and the five-minute cycle shared the database at that time; the cause is
-  inferred from the log timing and needs a reproduction.
-
-  Planned change, pending owner approval: set an explicit busy timeout for
-  the listener connection, and handle write failures per channel. Log the
-  channel by title and ID, then retry it on a later pass. Add a test with a
-  second connection holding the write lock, using a temporary database and
-  no network or live services.
-
-  **Unblock when** the owner approves the approach.
-
 - [ ] **L129 Terra | Give every log line a timestamp and one common format**
 
   Lines in the listener log (`.local/logs/local.gleanerd.telegram.log`), the
@@ -73,6 +54,17 @@ is not required.
 ## Filtered Telegram news stream
 
 The primary output is a continuing stream of distinct, relevant news entries with original links, each routed to its configured topic channel. Keep every eligible entry. For example, a labeled batch of 100 publications might yield 60 entries across three channels. The labels determine the count.
+
+- [ ] **L132 Terra | Give explicit questionnaire labels precedence over unmarked trash deletion**
+
+  The owner reported seeing questionnaire-labeled news again in the trash
+  channel. The pilot has four questionnaire items with an associated unmarked
+  trash agreement, including one explicitly assigned to a topic. The tables
+  are independent, so the explicit label survives but the agreement can
+  conflict with it. For the same assessed publication revision, honor the
+  explicit questionnaire label when recording and reading implicit trash
+  agreements, including existing overlapping data. Preserve judgments on
+  genuinely different revisions and verify both directions of precedence.
 
 - [ ] **L65 Terra | Verify numeric unread badges from a separate publishing identity**
 

@@ -107,6 +107,12 @@ A model outage leaves pending work for the next cycle. Network calls stay
 outside write transactions, and each result is saved against the revision
 that was read.
 
+SQLite connections wait up to five seconds for a lock. A channel's history
+recovery retries `SQLITE_BUSY` or `SQLITE_LOCKED` after a five-second
+asynchronous pause, retaining any pending fetch failure and its original
+Telegram retry deadline. The channel resumes from its committed history
+cursor without registering its live handlers twice.
+
 ## Model boundary
 
 Requests go to the configured Chat Completions endpoint, one at a time, with

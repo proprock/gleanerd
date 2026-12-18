@@ -414,7 +414,11 @@ history from the saved cursor, not from the read mark, in pages of
 (100 dialogs per request) and takes each joined channel, its newest post and
 its read mark from it, so only channels with posts after their saved position
 read history. With `--skip-catch-up` no channel with a saved position reads
-history at that start; the next start without it reads what was missed. Live posts, captions and edits are stored as they arrive. Albums
+history at that start; the next start without it reads what was missed. If a
+channel's history recovery or status write encounters a SQLite lock, the
+listener logs the channel and retries after a five-second asynchronous pause.
+It resumes from its stored cursor, while the other channel recoveries continue.
+Live posts, captions and edits are stored as they arrive. Albums
 settle for five seconds before processing.
 
 ```toml
