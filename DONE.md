@@ -1,5 +1,15 @@
 # Completed tasks
 
+- [x] **L130 Sol | Accept comments in numbered questionnaire replies**
+
+  The owner could not submit an L127 questionnaire after adding text to a
+  numeric reply. Numbers separated by spaces are read up to the first letter;
+  the rest is retained as `label_questions.owner_comment` (schema 44) in the
+  same transaction as the labels. Invalid answer prefixes still require
+  correction. The questionnaire explains the format and a retry after saved
+  answers only deletes messages. Offline regressions cover topic and multiple
+  criterion answers with comments (687 passed, 3 skipped in the full suite).
+
 - [x] **L127 Terra | Name the matched criterion in labeling questions about ignore**
 
   The labeling candidate report and questionnaires show the recorded ignore

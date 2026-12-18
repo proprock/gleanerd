@@ -39,6 +39,7 @@ from gleanerd.export.bot import (
     summary_keyboard,
 )
 from gleanerd.export.labeling import (
+    NumberedReply,
     batch_items,
     parse_reply,
     record_answers,
@@ -449,7 +450,10 @@ async def submit_questionnaire(
                 "Not submitted: Telegram did not return the questionnaire. "
                 "Press again later."
             )
-        replies: dict[int, int | tuple[int, ...]] = {}
+        replies: dict[int, NumberedReply] = {}
+        submitted = db.execute(
+            "SELECT submitted_at FROM label_batches WHERE batch = ?", (batch,)
+        ).fetchone()[0]
         reply_ids = []
         for posted in sorted(
             (m for m in fetched if isinstance(m, Message)), key=lambda m: m.id
@@ -459,13 +463,12 @@ async def submit_questionnaire(
                 continue
             item = targets[target]
             reply_ids.append(posted.id)
+            if submitted is not None:
+                continue
             try:
                 replies[item.id] = parse_reply(posted.message or "", item.options)
             except ConfigError as error:
                 return f"Not submitted: {error} Edit it and press again."
-        submitted = db.execute(
-            "SELECT submitted_at FROM label_batches WHERE batch = ?", (batch,)
-        ).fetchone()[0]
         note = ""
         if submitted is None:
             by_id = {m.id: m for m in fetched if isinstance(m, Message)}

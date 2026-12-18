@@ -16,7 +16,7 @@ from gleanerd.publications import Publication
 
 # Bump when the schema changes. During development an older database is
 # recreated rather than migrated (see AGENTS.md).
-SCHEMA_VERSION = 43
+SCHEMA_VERSION = 44
 
 _TABLES = """
 CREATE TABLE IF NOT EXISTS sources (
@@ -302,6 +302,7 @@ CREATE TABLE IF NOT EXISTS label_questions (
     destination INTEGER,
     message_id INTEGER,
     news_message_ids TEXT,
+    owner_comment TEXT,
     outcome TEXT CHECK (
         outcome IN ('shown', 'alternative', 'skipped', 'returned', 'replied')
     ),

@@ -270,9 +270,9 @@ def _criteria_html(criteria: Sequence[str]) -> str:
 
 def _reply_instruction(options: Sequence[str]) -> str:
     return (
-        "a number (separate multiple criterion numbers with spaces)"
+        "a number (separate multiple criterion numbers with spaces), then optional comment"
         if any(option.startswith(_CRITERION_PREFIX) for option in options)
-        else "a number"
+        else "a number, then optional comment"
     )
 
 
@@ -492,10 +492,20 @@ def resolve_answer(
     return Outcome("shown", shown, "assistant_confirmed", tuple(shown_criteria))
 
 
-def parse_reply(text: str, options: Sequence[str]) -> int | tuple[int, ...]:
-    """The answer number of a reply; ConfigError names what to fix."""
+@dataclass(frozen=True)
+class NumberedReply:
+    numbers: int | tuple[int, ...]
+    comment: str | None = None
+
+
+def parse_reply(text: str, options: Sequence[str]) -> NumberedReply:
+    """Read space-separated numbers, followed by a comment starting with a letter."""
     value = text.strip()
-    parts = value.split()
+    comment_start = next(
+        (index for index, char in enumerate(value) if char.isalpha()), len(value)
+    )
+    parts = value[:comment_start].split()
+    comment = value[comment_start:] or None
     if not parts or any(
         not part.isdecimal() or not 1 <= int(part) <= len(options) for part in parts
     ):
@@ -504,12 +514,12 @@ def parse_reply(text: str, options: Sequence[str]) -> int | tuple[int, ...]:
         )
     numbers = tuple(int(part) for part in parts)
     if len(numbers) == 1:
-        return numbers[0]
+        return NumberedReply(numbers[0], comment)
     if len(set(numbers)) != len(numbers) or any(
         not options[number - 1].startswith(_CRITERION_PREFIX) for number in numbers
     ):
         raise ConfigError("Multiple answers must be distinct ignore criterion numbers.")
-    return numbers
+    return NumberedReply(numbers, comment)
 
 
 @dataclass(frozen=True)
@@ -562,7 +572,7 @@ def record_answers(
     db: Connection,
     batch: str,
     reactions: dict[int, str | None],
-    replies: dict[int, int | tuple[int, ...]],
+    replies: dict[int, NumberedReply],
     now: datetime,
 ) -> dict[str, int]:
     """Store outcomes and labels once; return counts by outcome.
@@ -574,21 +584,22 @@ def record_answers(
     stamp = now.isoformat()
     with write_transaction(db):
         for item in batch_items(db, batch):
+            reply = replies.get(item.id)
             result = resolve_answer(
                 item.kind,
                 item.shown,
                 item.alternative,
                 item.options,
                 reactions.get(item.id),
-                replies.get(item.id),
+                reply.numbers if reply is not None else None,
                 seen=item.id in reactions,
                 shown_criteria=item.shown_criteria,
                 alternative_criteria=item.alternative_criteria,
             )
             counts[result.outcome] = counts.get(result.outcome, 0) + 1
             db.execute(
-                "UPDATE label_questions SET outcome = ? WHERE id = ?",
-                (result.outcome, item.id),
+                "UPDATE label_questions SET outcome = ?, owner_comment = ? WHERE id = ?",
+                (result.outcome, reply.comment if reply is not None else None, item.id),
             )
             if result.answer is not None:
                 db.execute(

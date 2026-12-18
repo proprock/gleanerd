@@ -494,6 +494,44 @@ def test_mixed_topic_and_criterion_numbers_require_correction(db):
     assert channel.deleted == []
 
 
+def test_reply_with_multiple_criteria_and_comment_is_saved_before_deletion(db):
+    batch, _ = _criterion_question(db, "promo")
+
+    note, channel = _submit_criterion_question(
+        db, batch, reaction="👎", reply="4 5 Это реклама, пункт 2 подходит тоже."
+    )
+
+    assert note == "Labels saved: 1. Questionnaire deleted."
+    assert _criterion_labels(db) == [
+        ("a", 1, "promo", 1, "owner"),
+        ("a", 1, "routine", 1, "owner"),
+    ]
+    assert db.execute("SELECT owner_comment FROM label_questions").fetchone()[0] == (
+        "Это реклама, пункт 2 подходит тоже."
+    )
+    assert channel.deleted[-1] == (3,)
+
+
+def test_topic_reply_with_comment_names_the_topic(db):
+    channel = _Channel(
+        [
+            _message(1),
+            _message(2, reply_to=1),
+            _message(3),
+            _message(4),
+            _message(5, reply_to=2, text="2 Research, see paragraph 3."),
+        ]
+    )
+    assert _submit(db, channel) == "Labels saved: 2. Questionnaire deleted."
+    assert _labels(db)[0] == ("a", "news.science", "owner")
+    assert (
+        db.execute(
+            "SELECT owner_comment FROM label_questions WHERE story_id='a'"
+        ).fetchone()[0]
+        == "Research, see paragraph 3."
+    )
+
+
 def test_criteria_confirmation_uses_the_published_matches(db):
     batch, _ = _criterion_question(db, "promo")
     db.execute(
