@@ -22,6 +22,40 @@ is not required.
 
   The [outage rehearsal](docs/PILOT.md#outage-rehearsal) verified feed retry, model recovery and initial log hygiene.
 
+## Listener reliability and logs
+
+- [ ] **L128 Terra | Keep the listener running when one channel's write fails**
+
+  On 16 December the Telegram listener stopped completely. In `watch_channel`,
+  `record_fetch_success` (`sources/telegram.py`) committed through
+  `write_transaction` and raised `sqlite3.OperationalError: database is
+  locked`. The error was not caught, so the `TaskGroup` in `_watch`
+  (`app.py`) cancelled every channel. The connection in `storage.py` sets no
+  explicit `timeout`, so Python's default 5 seconds applies. Replays of L73
+  and the five-minute cycle shared the database at that time; the cause is
+  inferred from the log timing and needs a reproduction.
+
+  Planned change, pending owner approval: set an explicit busy timeout for
+  the listener connection, and handle write failures per channel. Log the
+  channel by title and ID, then retry it on a later pass. Add a test with a
+  second connection holding the write lock, using a temporary database and
+  no network or live services.
+
+  **Unblock when** the owner approves the approach.
+
+- [ ] **L129 Terra | Give every log line a timestamp and one common format**
+
+  Lines in the listener log (`.local/logs/local.gleanerd.telegram.log`), the
+  cycle, export and replay logs carry no timestamp, so a restart or failure
+  cannot be placed in time. Use one line format for all of them: an ISO 8601
+  timestamp with time zone, then level, stage, and channel or source (title
+  and ID, as AGENTS.md requires), then the message. Agree the exact set and
+  order of fields with the owner before implementing. Keep session data,
+  tokens and message text out of every line, and check the `launchd`
+  stdout and stderr paths too.
+
+  **Unblock when** the owner agrees the field set and order.
+
 ## Later, when requested
 
 - [ ] **L2 Terra | Add a Reddit or Threads source adapter — DEFERRED**
