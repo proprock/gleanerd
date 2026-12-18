@@ -61,8 +61,8 @@ def summary_keyboard(
     """The buttons under an export summary.
 
     A link to the top of the channel, then the action: «Mark read», or with
-    ``delete`` a red «Read & delete» and a red «all» for every export up to
-    this one. ``confirm_stamp`` shows the confirmation step of a delete
+    ``delete`` a red «Read & delete all» for every export up to this one.
+    ``confirm_stamp`` shows the confirmation step of a delete
     instead, of ``confirm_count`` exports when given; ``read_label`` replaces
     the action after a press.
     """
@@ -86,18 +86,20 @@ def summary_keyboard(
                 ]
             ]
         }
-    action: dict[str, object] = {
-        "text": read_label or ("🗑 Read & delete" if delete else "✅ Mark read"),
-        "callback_data": READ_CALLBACK,
-    }
     row: list[dict[str, object]] = []
     if top:
         row.append({"text": "⏫ Top", "url": top})
-    row.append(action)
     if delete and read_label is None:
-        action["style"] = "danger"
         row.append(
-            {"text": "🗑 all", "callback_data": READ_ALL_CALLBACK, "style": "danger"}
+            {
+                "text": "🗑 Read & delete all",
+                "callback_data": READ_ALL_CALLBACK,
+                "style": "danger",
+            }
+        )
+    else:
+        row.append(
+            {"text": read_label or "✅ Mark read", "callback_data": READ_CALLBACK}
         )
     return {"inline_keyboard": [row]}
 

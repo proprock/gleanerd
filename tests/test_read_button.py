@@ -543,8 +543,11 @@ def test_a_bot_summary_carries_the_link_and_read_buttons(db, monkeypatch):
         "inline_keyboard": [
             [
                 {"text": "⏫ Top", "url": "https://t.me/c/123/1"},
-                {"text": "🗑 Read & delete", "callback_data": "read", "style": "danger"},
-                {"text": "🗑 all", "callback_data": "read_all", "style": "danger"},
+                {
+                    "text": "🗑 Read & delete all",
+                    "callback_data": "read_all",
+                    "style": "danger",
+                },
             ]
         ]
     }

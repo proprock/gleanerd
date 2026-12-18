@@ -1,5 +1,13 @@
 # Completed tasks
 
+- [x] **L131 Sol | Simplify the Telegram read-and-delete buttons**
+
+  The owner found the single-export button redundant. With `delete_on_read`
+  enabled, the summary shows «⏫ Top» and «🗑 Read & delete all». The latter
+  uses the existing confirmed deletion of exports through the selected one.
+  Previously published callbacks remain valid. The summary markup regression
+  and complete offline test suite passed (688 passed, 3 skipped).
+
 - [x] **L130 Sol | Accept comments in numbered questionnaire replies**
 
   The owner could not submit an L127 questionnaire after adding text to a

@@ -288,8 +288,8 @@ sent once per revision with its text, source link and reason: `#ignore` with
 the publication's matched criteria for a story rejected by them, or `#rejected` with the selection reason. Repeats,
 skipped posts and posts kept in an uncertain topic are not rejections.
 The owner's reaction on a trash post answers "rightly rejected?": 👎 marks a
-false rejection, 👍 a right one. A trash post deleted by «🗑 Read & delete»
-or «🗑 all» without a reaction counts as a right one (`yes (deleted
+false rejection, 👍 a right one. A trash post deleted by «🗑 Read & delete all»
+without a reaction counts as a right one (`yes (deleted
 unmarked)`): the owner reacts only on wrong rejections and deletes after
 reading. A post whose reactions could not be read gets no verdict. `--sync-reactions` (or an export) reads them,
 `--decisions --outcome rejected` shows them as `owner_reaction` and
@@ -341,19 +341,15 @@ press it; after a Telegram flood limit the remaining sources wait for the next
 press.
 
 With `delete_on_read = true` (false by default) the action reads
-«🗑 Read & delete» and is drawn red. A press only asks for confirmation:
-«⚠️ Confirm delete» within 30 seconds goes on, «Cancel» or a later
-confirmation restores the buttons. After marking the sources read, the
-confirmed press saves the owner's reactions on the export, then deletes its messages (if
-Telegram does not return them, nothing is deleted and the reactions are kept), albums
-included, and last the summary with the button, so exports can be read and
-cleared in any order. The saved reactions still count as topic examples and in
-the rule review. After a Telegram limit the button stays for another press.
-
-Beside it a red «🗑 all» does the same for every export of that channel not
-yet deleted that finished no later than this one, oldest first and this one
-last. Its confirmation, «⚠️ Delete N exports», names their number and also
-expires after 30 seconds. A Telegram limit or error stops it, the summary of
+«🗑 Read & delete all» and is drawn red. It processes every export of that
+channel not yet deleted that finished no later than this one, oldest first
+and this one last. Its confirmation, «⚠️ Delete N exports», names their
+number and expires after 30 seconds. «Cancel» or an expired confirmation
+restores the buttons. For each export it marks the sources read, saves the
+owner's reactions, deletes the messages and albums, then the summary with
+its button. Saved reactions still count as topic examples and in the rule
+review. If Telegram does not return the messages of an export, it is left
+in place and its saved reactions are retained. A Telegram limit or error stops it, the summary of
 the pressed export keeps its buttons, and the reply states how many exports
 were read and deleted and how many remain. Other channels and later exports
 are untouched.
