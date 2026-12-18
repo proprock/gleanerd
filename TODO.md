@@ -24,19 +24,6 @@ is not required.
 
 ## Listener reliability and logs
 
-- [ ] **L129 Terra | Give every log line a timestamp and one common format**
-
-  Lines in the listener log (`.local/logs/local.gleanerd.telegram.log`), the
-  cycle, export and replay logs carry no timestamp, so a restart or failure
-  cannot be placed in time. Use one line format for all of them: an ISO 8601
-  timestamp with time zone, then level, stage, and channel or source (title
-  and ID, as AGENTS.md requires), then the message. Agree the exact set and
-  order of fields with the owner before implementing. Keep session data,
-  tokens and message text out of every line, and check the `launchd`
-  stdout and stderr paths too.
-
-  **Unblock when** the owner agrees the field set and order.
-
 ## Later, when requested
 
 - [ ] **L2 Terra | Add a Reddit or Threads source adapter — DEFERRED**

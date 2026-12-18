@@ -214,12 +214,22 @@ See [Apple's launchd guide](https://support.apple.com/guide/terminal/script-mana
 
 ## Inspect processing milestones
 
-Each normal CLI cycle writes one JSON record to stderr with
-`event` set to `processing_cycle`. Launchd collects it in the same file as the
-human-readable cycle output. Show the most recent records from the repository root:
+Application logs use one text line per event, written to stderr. Launchd
+collects the listener and cycle streams in their respective log files. The
+format is a local ISO 8601 timestamp with timezone, severity, stage, source
+or channel ID and title when known, then message. For example:
+
+```text
+2026-12-18T12:15:00+01:00 WARN telegram_history [123456 "IT News"] Database is locked. Retrying in 5 s.
+```
+
+Each normal CLI cycle appends one JSON record with `event` set to
+`processing_cycle` to `.local/logs/processing-metrics.jsonl`. This is a separate
+statistics file, so the operational logs remain readable with `tail` and
+`grep`. Show the most recent records from the repository root:
 
 ```sh
-grep -F '"event": "processing_cycle"' .local/logs/local.gleanerd.cycle.log | tail -n 5
+tail -n 5 .local/logs/processing-metrics.jsonl
 ```
 
 The `cycle_id` identifies the run. `started_at` and `ended_at` are UTC timestamps.

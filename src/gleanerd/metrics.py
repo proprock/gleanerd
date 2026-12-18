@@ -1,15 +1,21 @@
 """Aggregate activity for one CLI cycle without logging source or model data."""
 
 import json
-import sys
+import os
 from collections import Counter
 from collections.abc import Generator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from fcntl import LOCK_EX, flock
+from pathlib import Path
 from time import perf_counter
 from uuid import uuid4
+
+from gleanerd.diagnostics import log
+
+_METRICS_PATH = Path(".local/logs/processing-metrics.jsonl")
 
 
 @dataclass
@@ -59,6 +65,21 @@ def observing_cycle() -> bool:
     return _cycle.get() is not None
 
 
+def _append_report(report: dict[str, object]) -> None:
+    try:
+        _METRICS_PATH.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        fd = os.open(_METRICS_PATH, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        with os.fdopen(fd, "ab") as stream:
+            flock(stream, LOCK_EX)
+            stream.write((json.dumps(report) + "\n").encode("utf-8"))
+    except OSError as error:
+        log(
+            "processing_metrics",
+            f"Could not append cycle metrics ({type(error).__name__}). Check the metrics file.",
+            level="WARN",
+        )
+
+
 @contextmanager
 def observe_cycle(*, emit: bool = True) -> Generator[dict[str, _Stage]]:
     stages: dict[str, _Stage] = {}
@@ -82,7 +103,7 @@ def observe_cycle(*, emit: bool = True) -> Generator[dict[str, _Stage]]:
                 **cycle.report(),
                 "stages": {name: stage.report() for name, stage in stages.items()},
             }
-            print(json.dumps(report), file=sys.stderr, flush=True)
+            _append_report(report)
 
 
 @contextmanager

@@ -1,6 +1,7 @@
 import io
 import json
 import logging
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -66,11 +67,17 @@ def cycle(tmp_path, monkeypatch, capsys):
             ModelSettings("http://127.0.0.1:8080/v1", "fixture"), opener=endpoint
         )
         monkeypatch.setattr(app, "configured_model", lambda config: client)
+        metrics_path = data / "logs" / "processing-metrics.jsonl"
+        previous = (
+            metrics_path.read_text().splitlines() if metrics_path.exists() else []
+        )
         assert app.main(["--config", str(config)]) == 0
         output = capsys.readouterr()
-        lines = [line for line in output.err.splitlines() if line.startswith("{")]
-        assert len(lines) == 1
-        return json.loads(lines[0]), output
+        lines = metrics_path.read_text().splitlines()
+        assert lines[:-1] == previous
+        assert len(lines) == len(previous) + 1
+        assert not any(line.startswith("{") for line in output.err.splitlines())
+        return json.loads(lines[-1]), output
 
     return path, run
 
@@ -155,6 +162,8 @@ def test_cycle_reports_stage_counts_without_private_text(cycle, monkeypatch):
         assert stage["elapsed_ms"] >= 0
     assert "secret fixture" not in output.err
     assert "t.me" not in output.err
+    assert "secret fixture" not in json.dumps(event)
+    assert "t.me" not in json.dumps(event)
 
 
 def test_cycle_records_comparison_timeout_and_preserves_pending(cycle, monkeypatch):
@@ -267,9 +276,7 @@ def test_a_model_failure_is_logged_with_stage_model_and_publications(
 
     _, output = run(Endpoint())
     (line,) = [
-        line
-        for line in output.err.splitlines()
-        if line.startswith("Model model_comparison")
+        line for line in output.err.splitlines() if "Model model_comparison" in line
     ]
     assert "failed (invalid_response)" in line
     assert "first '{' at 13" in line
@@ -363,8 +370,11 @@ def test_cycle_logs_an_unavailable_feed_without_its_query(
     monkeypatch.setattr(HTTPAdapter, "send", send)
     assert app.main(["--config", str(config)]) == 1
     output = capsys.readouterr()
-    (line,) = [line for line in output.err.splitlines() if line.startswith("{")]
+    (line,) = (
+        (tmp_path / ".local/logs/processing-metrics.jsonl").read_text().splitlines()
+    )
     event = json.loads(line)
+    assert not any(line.startswith("{") for line in output.err.splitlines())
 
     assert event["stages"]["source_ingestion"]["counts"] == {
         "received": 1,
@@ -549,6 +559,62 @@ def test_model_p95_includes_failed_calls_without_exposing_samples(monkeypatch):
     report = stages["model_selection"].report()
     assert report["p95_ms"] == 19
     assert "latencies" not in report
+
+
+def test_concurrent_cycles_append_private_complete_reports(
+    tmp_path, monkeypatch, capsys
+):
+    from gleanerd import metrics
+
+    monkeypatch.chdir(tmp_path)
+
+    def run(number):
+        with metrics.observe_cycle():
+            metrics.count("cycle", received=number)
+
+    with ThreadPoolExecutor(max_workers=4) as executor:
+        list(executor.map(run, range(12)))
+
+    path = tmp_path / ".local/logs/processing-metrics.jsonl"
+    reports = [json.loads(line) for line in path.read_text().splitlines()]
+    assert len(reports) == 12
+    assert len({report["cycle_id"] for report in reports}) == 12
+    assert sorted(report["counts"]["received"] for report in reports) == list(range(12))
+    assert path.stat().st_mode & 0o077 == 0
+    assert capsys.readouterr().err == ""
+
+
+def test_failed_cycle_is_written_without_exposing_the_exception(tmp_path, monkeypatch):
+    from gleanerd import metrics
+
+    monkeypatch.chdir(tmp_path)
+    with (
+        pytest.raises(RuntimeError, match="private exception text"),
+        metrics.observe_cycle(),
+    ):
+        raise RuntimeError("private exception text")
+
+    report = json.loads((tmp_path / ".local/logs/processing-metrics.jsonl").read_text())
+    assert report["outcome"] == "failed"
+    assert "private exception text" not in json.dumps(report)
+
+
+def test_metrics_write_failure_preserves_cycle_error(tmp_path, monkeypatch, capsys):
+    from gleanerd import metrics
+
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".local").mkdir()
+    (tmp_path / ".local/logs").touch()
+    with (
+        pytest.raises(RuntimeError, match="private exception text"),
+        metrics.observe_cycle(),
+    ):
+        raise RuntimeError("private exception text")
+
+    output = capsys.readouterr().err
+    assert "WARN processing_metrics" in output
+    assert "Could not append cycle metrics" in output
+    assert "private exception text" not in output
 
 
 def _same_event_reply():

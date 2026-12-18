@@ -16,6 +16,7 @@ from time import monotonic
 
 from gleanerd.config import Config, load_config
 from gleanerd.decisions import IGNORE_REASON
+from gleanerd.diagnostics import log
 from gleanerd.digest import build_digest_entries
 from gleanerd.metrics import observe_cycle
 from gleanerd.model import MAX_CANDIDATES, ModelClient, configured_model
@@ -625,7 +626,10 @@ def main() -> None:
     }
     with TemporaryDirectory(prefix="gleanerd-eval-") as directory:
         for mode in modes:
-            print(f"Replaying {len(cases)} synthetic items in {mode} mode.", flush=True)
+            log(
+                "pilot_replay",
+                f"Replaying {len(cases)} synthetic items in {mode} mode.",
+            )
             observed = _replay(
                 Path(directory) / f"{mode}.sqlite3",
                 config,
@@ -647,9 +651,9 @@ def main() -> None:
             ]
             result[mode] = observed
             metrics = observed["metrics"]
-            print(
+            log(
+                "pilot_replay",
                 f"{mode}: {metrics['shown']} entries; {len(metrics['pending'])} pending.",
-                flush=True,
             )
     args.output.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n")
 

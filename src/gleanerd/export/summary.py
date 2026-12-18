@@ -7,14 +7,14 @@ the previous export to the same channel and how much of the channel is still
 unread; its buttons link to the first news message and mark the export read.
 """
 
-import sys
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from html import escape
 from sqlite3 import Connection
 from typing import Protocol, runtime_checkable
 
 from gleanerd.config import Destination
+from gleanerd.diagnostics import log
 from gleanerd.export.bot import BotSender, summary_keyboard
 from gleanerd.export.telegram import (
     RejectDelivery,
@@ -248,7 +248,12 @@ def record_finished_editions(
 
 
 def close_exports(
-    db: Connection, reader: UnreadMarker, bot: Sender | None, *, delete: bool = False
+    db: Connection,
+    reader: UnreadMarker,
+    bot: Sender | None,
+    *,
+    delete: bool = False,
+    title_for: Callable[[Destination], str | None] | None = None,
 ) -> tuple[int, ...]:
     """Send pending summaries, then mark each exported channel unread.
 
@@ -264,10 +269,11 @@ def close_exports(
     ).fetchall()
     for destination, export_key, html in pending:
         if bot is None:
-            print(
+            log(
+                "export_summary",
                 f"{len(pending)} export summaries are waiting: set "
                 "GLEANERD_TELEGRAM_BOT_TOKEN or disable export.telegram.summary.",
-                file=sys.stderr,
+                level="WARN",
             )
             break
         try:
@@ -281,18 +287,24 @@ def close_exports(
                 else bot.send(int(destination), html)
             )
         except (RetryDelivery, TelegramAuthenticationError) as error:
-            print(
+            log(
+                "export_summary",
                 f"Export summary '{export_key}' for channel {destination} will be "
                 f"retried. {error}",
-                file=sys.stderr,
+                level="WARN",
+                source_id=destination,
+                source_title=title_for(destination) if title_for else None,
             )
             break
         except (RejectDelivery, UncertainDelivery) as error:
             status = "rejected" if isinstance(error, RejectDelivery) else "uncertain"
-            print(
+            log(
+                "export_summary",
                 f"Export summary '{export_key}' for channel {destination} "
                 f"{status}. {error}",
-                file=sys.stderr,
+                level="ERROR",
+                source_id=destination,
+                source_title=title_for(destination) if title_for else None,
             )
             _set(db, destination, export_key, summary_status=status)
             continue
@@ -314,9 +326,12 @@ def close_exports(
         try:
             reader.mark_unread(int(destination))
         except (RetryDelivery, RejectDelivery, UncertainDelivery) as error:
-            print(
+            log(
+                "export_summary",
                 f"Unread mark for channel {destination} will be retried. {error}",
-                file=sys.stderr,
+                level="WARN",
+                source_id=destination,
+                source_title=title_for(destination) if title_for else None,
             )
             continue
         with write_transaction(db):

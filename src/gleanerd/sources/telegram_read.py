@@ -9,7 +9,6 @@ messages, its summary and the buttons, after saving the owner's reactions.
 """
 
 import asyncio
-import sys
 import time
 from collections.abc import Awaitable, Callable, Sequence
 from datetime import UTC, datetime
@@ -29,7 +28,7 @@ from telethon.tl.types import (
 )
 
 from gleanerd.config import ConfigError
-from gleanerd.diagnostics import describe
+from gleanerd.diagnostics import describe, log
 from gleanerd.export.bot import (
     CANCEL_CALLBACK,
     CONFIRM_ALL_PREFIX,
@@ -73,6 +72,7 @@ from gleanerd.storage import (
     read_mark_targets,
     save_read_mark,
     summary_export,
+    telegram_channel_titles,
 )
 
 _BOT_ERRORS = (
@@ -90,7 +90,15 @@ _DELETE_CHUNK = 100
 Sleep = Callable[[float], Awaitable[None]]
 
 
-async def _patiently[T](what: str, call: Callable[[], Awaitable[T]], sleep: Sleep) -> T:
+async def _patiently[T](
+    what: str,
+    call: Callable[[], Awaitable[T]],
+    sleep: Sleep,
+    *,
+    stage: str = "telegram_read",
+    source_id: object | None = None,
+    source_title: str | None = None,
+) -> T:
     """Run a Telegram call, waiting out each pause of up to MAX_REACTION_WAIT s.
 
     Telegram's limits are account-wide, so a press that gives up at a short
@@ -102,10 +110,12 @@ async def _patiently[T](what: str, call: Callable[[], Awaitable[T]], sleep: Slee
         except FloodWaitError as error:
             if error.seconds > MAX_REACTION_WAIT:
                 raise
-            print(
+            log(
+                stage,
                 f"Telegram asked to wait {error.seconds} s while {what}; waiting.",
-                file=sys.stderr,
-                flush=True,
+                level="WARN",
+                source_id=source_id,
+                source_title=source_title,
             )
             await sleep(error.seconds)
 
@@ -124,6 +134,7 @@ async def mark_sources_read(
     press after a Telegram limit or error.
     """
     targets = read_mark_targets(db, str(destination), export_key)
+    titles = telegram_channel_titles(db)
     marked = 0
     for source_id, (channel, message_id) in targets.items():
         try:
@@ -133,21 +144,29 @@ async def mark_sources_read(
                 f"marking source '{source_id}' read for export '{export_key}'",
                 lambda request=request: client(request),
                 sleep,
+                source_id=channel,
+                source_title=titles.get(source_id),
             )
         except FloodWaitError as error:
-            print(
+            log(
+                "telegram_read",
                 f"Telegram asked to wait {error.seconds} s while marking export "
                 f"'{export_key}' read; {len(targets) - marked} sources wait for "
                 "another press.",
-                file=sys.stderr,
+                level="WARN",
+                source_id=channel,
+                source_title=titles.get(source_id),
             )
             break
         except (RPCError, ValueError) as error:
-            print(
+            log(
+                "telegram_read",
                 f"Source '{source_id}' (channel {channel}, up to message "
                 f"{message_id}) was not marked read for export '{export_key}': "
                 f"{describe(error)}",
-                file=sys.stderr,
+                level="WARN",
+                source_id=channel,
+                source_title=titles.get(source_id),
             )
             continue
         save_read_mark(db, source_id, message_id, datetime.now(UTC).isoformat())
@@ -179,15 +198,18 @@ async def delete_export(
                 f"saving reactions of export '{export_key}'",
                 lambda: client.get_messages(channel, ids=list(followed)),
                 sleep,
+                source_id=destination,
             )
             if not isinstance(fetched, list):
                 # Deleting now would lose the owner's reactions for good.
-                print(
+                log(
+                    "telegram_read",
                     f"Export '{export_key}' in channel {destination} was not "
                     f"deleted: Telegram returned {type(fetched).__name__} instead "
                     f"of its {len(followed)} messages, so the owner's reactions "
                     "could not be saved. The button stays for another press.",
-                    file=sys.stderr,
+                    level="WARN",
+                    source_id=destination,
                 )
                 return False
             readings = {
@@ -198,13 +220,17 @@ async def delete_export(
                 if readable
             }
             record_reactions(db, destination, followed, readings, now)
-        await _delete_all(client, channel, ids, summary_message_id, sleep)
+        await _delete_all(
+            client, channel, ids, summary_message_id, sleep, destination=destination
+        )
     except (FloodWaitError, RPCError, ValueError) as error:
-        print(
+        log(
+            "telegram_read",
             f"Export '{export_key}' ({len(ids)} messages and summary "
             f"{summary_message_id} in channel {destination}) was not deleted; "
             f"the button stays for another press. {describe(error)}",
-            file=sys.stderr,
+            level="WARN",
+            source_id=destination,
         )
         return False
     # The owner deleted it after reading: unmarked trash posts are agreed.
@@ -235,9 +261,10 @@ async def serve_read_button(
         try:
             presses = await asyncio.to_thread(bot.button_presses, offset)
         except _BOT_ERRORS as error:
-            print(
+            log(
+                "telegram_read",
                 f"Read button polling paused for 60 s: {describe(error)}",
-                file=sys.stderr,
+                level="WARN",
             )
             await asyncio.sleep(60)
             continue
@@ -474,6 +501,8 @@ async def submit_questionnaire(
             f"reading questionnaire {batch}",
             lambda: client.get_messages(channel, min_id=min(known) - 1, limit=None),
             sleep,
+            stage="labeling",
+            source_id=destination,
         )
         if not isinstance(fetched, list):
             return (
@@ -527,12 +556,22 @@ async def submit_questionnaire(
             )
             note = f"Labels saved: {labeled}. "
         ids = sorted((known - {summary_message_id}) | set(reply_ids))
-        await _delete_all(client, channel, ids, summary_message_id, sleep)
+        await _delete_all(
+            client,
+            channel,
+            ids,
+            summary_message_id,
+            sleep,
+            destination=destination,
+            stage="labeling",
+        )
     except (FloodWaitError, RPCError, ValueError) as error:
-        print(
+        log(
+            "labeling",
             f"Questionnaire {batch} in channel {destination} was not finished; "
             f"the button stays for another press. {describe(error)}",
-            file=sys.stderr,
+            level="WARN",
+            source_id=destination,
         )
         return "Not finished: press again later."
     db.execute(
@@ -548,6 +587,9 @@ async def _delete_all(
     ids: Sequence[int],
     summary_message_id: int,
     sleep: Sleep,
+    *,
+    destination: int,
+    stage: str = "telegram_read",
 ) -> None:
     """Delete messages in chunks, then the summary with its button last."""
     for start in range(0, len(ids), _DELETE_CHUNK):
@@ -556,11 +598,15 @@ async def _delete_all(
             f"deleting {len(chunk)} messages",
             lambda chunk=chunk: client.delete_messages(channel, chunk),
             sleep,
+            stage=stage,
+            source_id=destination,
         )
     await _patiently(
         f"deleting summary {summary_message_id}",
         lambda: client.delete_messages(channel, [summary_message_id]),
         sleep,
+        stage=stage,
+        source_id=destination,
     )
 
 
@@ -568,9 +614,10 @@ async def _quietly(call, *args) -> None:
     try:
         await asyncio.to_thread(call, *args)
     except _BOT_ERRORS as error:
-        print(
+        log(
+            "telegram_read",
             f"Read button reply {getattr(call, '__name__', call)}"
             f"{tuple(arg for arg in args if isinstance(arg, int))} failed: "
             f"{describe(error)}",
-            file=sys.stderr,
+            level="WARN",
         )

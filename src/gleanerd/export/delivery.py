@@ -1,5 +1,4 @@
 import json
-import sys
 from collections.abc import Callable, Generator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
@@ -9,6 +8,7 @@ from pathlib import Path
 from sqlite3 import Connection, Row
 
 from gleanerd.config import ConfigError, Destination
+from gleanerd.diagnostics import log
 from gleanerd.export.telegram import (
     DigestPart,
     RejectDelivery,
@@ -327,6 +327,7 @@ def dispatch_pending(
     limit: int = 100,
     after_summaries: bool = False,
     sleep: Callable[[float], None] | None = None,
+    title_for: Callable[[Destination], str | None] | None = None,
 ) -> DispatchResult:
     """Drain up to ``limit`` ready parts while holding the exclusive export lock.
 
@@ -381,11 +382,14 @@ def dispatch_pending(
                 if sleep is None:
                     retried += 1
                     break
-                print(
+                log(
+                    "export_delivery",
                     f"Telegram asked to wait {error.retry_after} s sending part "
                     f"'{part.key}' to channel {part.destination}; the export goes "
                     f"on after it. {error}",
-                    file=sys.stderr,
+                    level="WARN",
+                    source_id=part.destination,
+                    source_title=title_for(part.destination) if title_for else None,
                 )
                 sleep(error.retry_after)
                 continue
@@ -401,18 +405,24 @@ def dispatch_pending(
                 )
         except RejectDelivery as error:
             _finish(db, part, "rejected", error=str(error))
-            print(
+            log(
+                "export_delivery",
                 f"Part '{part.key}' for channel {part.destination} was rejected "
                 f"and will not be retried. {error}",
-                file=sys.stderr,
+                level="ERROR",
+                source_id=part.destination,
+                source_title=title_for(part.destination) if title_for else None,
             )
             rejected += 1
         except UncertainDelivery as error:
             _finish(db, part, "uncertain", error=str(error))
-            print(
+            log(
+                "export_delivery",
                 f"Part '{part.key}' for channel {part.destination} may or may not "
                 f"have been sent; check the channel. {error}",
-                file=sys.stderr,
+                level="ERROR",
+                source_id=part.destination,
+                source_title=title_for(part.destination) if title_for else None,
             )
             uncertain += 1
         else:

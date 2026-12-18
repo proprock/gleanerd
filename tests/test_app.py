@@ -17,7 +17,30 @@ def test_empty_configuration_runs_one_cycle_without_network(
     config.touch()
 
     assert main(["--config", str(config)]) == 0
-    assert capsys.readouterr().out == "Received 0 items.\n"
+    output = capsys.readouterr()
+    assert output.out == ""
+    assert output.err.endswith("INFO cycle [-] Received 0 items.\n")
+
+
+def test_unexpected_cycle_error_is_logged_in_one_line(tmp_path, monkeypatch, capsys):
+    from gleanerd.app import main
+
+    monkeypatch.chdir(tmp_path)
+    config = tmp_path / "empty.toml"
+    config.touch()
+
+    def fail(config):
+        raise RuntimeError("synthetic failure\nsecond line")
+
+    monkeypatch.setattr("gleanerd.app.run_cycle", fail)
+    assert main(["--config", str(config)]) == 1
+    output = capsys.readouterr()
+    (line,) = output.err.splitlines()
+    assert (
+        "ERROR cli [-] Unexpected failure: RuntimeError: synthetic failure\\nsecond line"
+        in line
+    )
+    assert "test_app.py:" in line
 
 
 def test_cycle_is_callable_from_python(tmp_path):

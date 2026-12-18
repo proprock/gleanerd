@@ -1,7 +1,6 @@
 import json
 import os
 import re
-import sys
 from collections.abc import Generator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass, replace
@@ -18,7 +17,7 @@ from gleanerd.config import (
     ConfigError,
     ProcessingPermission,
 )
-from gleanerd.diagnostics import describe, without_query
+from gleanerd.diagnostics import describe, log, without_query
 from gleanerd.metrics import count, measure, model_failure
 from gleanerd.processing.diagnostics import record_grouping
 
@@ -177,8 +176,10 @@ def observe_model(stage: str) -> Generator[None]:
                 case _:
                     reason = "unavailable"
             model_failure(stage, reason)
-            print(
-                f"Model {stage} failed ({reason}): {describe(error)}", file=sys.stderr
+            log(
+                stage,
+                f"Model {stage} failed ({reason}): {describe(error)}",
+                level="ERROR",
             )
             raise
 

@@ -7,8 +7,6 @@ a worker thread through its own connected client and stores the outcome.
 
 import fcntl
 import json
-import sys
-import traceback
 from collections.abc import Callable, Generator, Mapping
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
@@ -17,7 +15,7 @@ from pathlib import Path
 from sqlite3 import Connection
 from time import sleep
 
-from gleanerd.diagnostics import describe
+from gleanerd.diagnostics import describe_failure, log
 from gleanerd.storage import open_database, write_transaction
 
 LOCK_NAME = "listener.lock"
@@ -167,10 +165,10 @@ def run_pending_request(
     try:
         outcome = handler(command, arguments)
     except Exception as error:  # noqa: BLE001 - the listener must keep running
-        print(
-            f"Telegram request {request_id} '{command}' failed: {describe(error)}\n"
-            f"{traceback.format_exc().rstrip()}",
-            file=sys.stderr,
+        log(
+            "listener_request",
+            f"Telegram request {request_id} '{command}' failed: {describe_failure(error)}",
+            level="ERROR",
         )
         outcome = RequestOutcome(1, f"{type(error).__name__}: {error}")
     with closing(open_database(database)) as db:

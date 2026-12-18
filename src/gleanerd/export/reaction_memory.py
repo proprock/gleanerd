@@ -8,7 +8,6 @@ not need relabeling. Link order does not matter.
 
 import json
 import os
-import sys
 from collections.abc import Callable, Iterable, Mapping
 from functools import partial
 from pathlib import Path
@@ -17,6 +16,7 @@ from time import sleep
 from typing import Protocol, runtime_checkable
 
 from gleanerd.config import ConfigError, Destination
+from gleanerd.diagnostics import log
 from gleanerd.export.telegram import (
     RejectDelivery,
     RetryDelivery,
@@ -123,7 +123,8 @@ def restore_reactions(
             continue
         try:
             _with_waits(
-                partial(setter.set_reactions, destination, message_id, reactions)
+                partial(setter.set_reactions, destination, message_id, reactions),
+                destination,
             )
         except (
             RetryDelivery,
@@ -131,17 +132,19 @@ def restore_reactions(
             UncertainDelivery,
             TelegramAuthenticationError,
         ) as error:
-            print(
+            log(
+                "reaction_memory",
                 f"Could not restore reactions on message {message_id} in channel "
                 f"{destination}: {error}",
-                file=sys.stderr,
+                level="ERROR",
+                source_id=destination,
             )
             continue
         restored += 1
     return restored
 
 
-def _with_waits(call: Callable[[], None]) -> None:
+def _with_waits(call: Callable[[], None], destination: Destination) -> None:
     while True:
         try:
             return call()
@@ -149,9 +152,10 @@ def _with_waits(call: Callable[[], None]) -> None:
             # FLOOD_WAIT_X asks for X seconds; no maximum is documented.
             if error.retry_after <= 0:
                 raise
-            print(
+            log(
+                "reaction_memory",
                 f"Telegram asked to pause for {error.retry_after} s; waiting.",
-                file=sys.stderr,
-                flush=True,
+                level="WARN",
+                source_id=destination,
             )
             sleep(error.retry_after)

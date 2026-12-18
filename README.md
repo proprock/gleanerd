@@ -30,7 +30,7 @@ uv run --offline --locked --no-dev gleanerd --config "$config"
 rm "$config"
 ```
 
-The command prints `Received 0 items.` Python callers can use
+The command logs `Received 0 items.` Python callers can use
 `gleanerd.app.run_cycle`.
 
 Copy [config.example.toml](config.example.toml) to `.local/config.toml`.

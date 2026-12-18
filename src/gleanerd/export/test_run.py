@@ -1,13 +1,13 @@
 """Journal Telegram test messages so they can be removed without touching delivery."""
 
 import json
-import sys
 from collections.abc import Sequence
 from sqlite3 import Connection
 from time import sleep
 from typing import Protocol
 
 from gleanerd.config import ConfigError
+from gleanerd.diagnostics import log
 from gleanerd.export.delivery import DispatchResult, send_captioned_part
 from gleanerd.export.telegram import (
     DigestPart,
@@ -97,11 +97,12 @@ def _send_text(sender: TestRunSender, destination: int, html: str) -> int:
             # FLOOD_WAIT_X asks for X seconds; no maximum is documented.
             if error.retry_after <= 0:
                 raise
-            print(
+            log(
+                "test_export",
                 f"Telegram asked to pause for {error.retry_after} s sending to "
                 f"channel {destination}; waiting.",
-                file=sys.stderr,
-                flush=True,
+                level="WARN",
+                source_id=destination,
             )
             sleep(error.retry_after)
 

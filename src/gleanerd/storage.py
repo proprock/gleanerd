@@ -1,6 +1,5 @@
 import json
 import sqlite3
-import sys
 from collections.abc import Callable, Generator, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
@@ -11,6 +10,7 @@ from typing import Literal
 
 from gleanerd import albums, decisions
 from gleanerd.decisions import prior_selection
+from gleanerd.diagnostics import log
 from gleanerd.hashtags import make_tag
 from gleanerd.publications import Publication
 
@@ -1622,7 +1622,9 @@ def record_problem(
 ) -> None:
     """Journal a problem for the owner; it is also printed to the log."""
     where = f" in channel {destination}" if destination is not None else ""
-    print(f"Problem ({kind}){where}: {message}", file=sys.stderr)
+    log(
+        kind, f"Problem ({kind}){where}: {message}", level="WARN", source_id=destination
+    )
     db.execute(
         """INSERT INTO problems (occurred_at, destination, kind, message)
         VALUES (?, ?, ?, ?)""",

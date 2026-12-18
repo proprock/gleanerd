@@ -214,8 +214,11 @@ See [local review](../README.md#review-processing-decisions).
 
 ## Metrics and diagnostics
 
-Each cycle logs aggregate counters and timings by stage, described in
-[PILOT.md](PILOT.md#inspect-processing-milestones). Every failure line
+Each cycle writes aggregate counters and timings by stage to
+`.local/logs/processing-metrics.jsonl`, described in
+[PILOT.md](PILOT.md#inspect-processing-milestones). Operational log lines
+use a local ISO 8601 timestamp with timezone, severity, stage, source or
+channel ID and title when known, and a single-line message. Every failure line
 (`diagnostics.py`) says where it happened, the channel, source, export, part
 or publication IDs involved (with channel titles and feed URLs without their
 query), the error class, message and cause, and whether it is retried. A model

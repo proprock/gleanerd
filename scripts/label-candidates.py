@@ -24,6 +24,7 @@ from pathlib import Path
 from sqlite3 import Connection
 
 from gleanerd.config import Config, load_config, source_folder, source_processing
+from gleanerd.diagnostics import log
 from gleanerd.export.channels import apply_topic_channels
 from gleanerd.export.labeling import (
     IGNORE,
@@ -216,11 +217,16 @@ def main() -> None:
     )
     client = configured_model(config)
     if client is None or not client.settings.embedding:
-        sys.exit("Configure a local model with an embedding model.")
+        log(
+            "labeling",
+            "Configure a local model with an embedding model.",
+            level="ERROR",
+        )
+        sys.exit(1)
     with closing(open_database(args.database)) as db:
         result = label_candidates(db, config, client, scan=args.scan)
     json.dump(result, sys.stdout, ensure_ascii=False, indent=1)
-    print(f"{len(result)} disagreements.", file=sys.stderr)
+    log("labeling", f"{len(result)} disagreements.")
 
 
 if __name__ == "__main__":

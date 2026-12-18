@@ -14,6 +14,7 @@ from tempfile import TemporaryDirectory
 from time import monotonic
 
 from gleanerd.config import Config, load_config
+from gleanerd.diagnostics import log
 from gleanerd.digest import describe_digest_entries
 from gleanerd.model import ModelClient, configured_model
 from gleanerd.processing.diagnostics import observe_grouping
@@ -259,10 +260,9 @@ def _replay(
         result = run_batch(now=datetime.fromisoformat(row["retrieved_at"]), limit=1)
         deferred += result.deferred
         if index % 20 == 0:
-            print(
+            log(
+                "grouping_replay",
                 f"{label}: {index}/{len(ordered)} originals replayed",
-                flush=True,
-                file=sys.stderr,
             )
     now = datetime.fromisoformat(ordered[-1]["retrieved_at"])
     for _ in range(3):

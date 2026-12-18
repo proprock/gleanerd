@@ -1,5 +1,17 @@
 # Completed tasks
 
+- [x] **L129 Terra | Give every log line a timestamp and one common format**
+
+  Owner-approved operational format: ISO 8601 local timestamp with timezone,
+  severity, stage, source/channel ID and title when known, then message. All
+  application diagnostics and replay progress follow this format on stderr;
+  CLI reports keep their own output contract. Unexpected CLI failures use
+  the same format, with stack locations and no raw source lines. The cycle
+  report keeps its JSON structure in `.local/logs/processing-metrics.jsonl`,
+  with serialized appends and owner-only permissions for new files. Focused
+  tests cover the log format, metrics file, concurrent writes, and failed
+  cycles. The full offline suite passed (700 passed, 3 skipped).
+
 - [x] **L132 Terra | Give questionnaire labels precedence over unmarked trash deletion**
 
   The owner wanted to delete already-labeled news from the trash channel

@@ -1,6 +1,5 @@
 import logging
 import os
-import sys
 from asyncio import sleep
 from collections.abc import (
     AsyncGenerator,
@@ -40,7 +39,7 @@ from telethon.tl.types import (
 )
 
 from gleanerd.config import Destination, TelegramHistory
-from gleanerd.diagnostics import describe
+from gleanerd.diagnostics import describe, log
 from gleanerd.publications import AlbumMember, Publication
 from gleanerd.storage import (
     Source,
@@ -54,7 +53,6 @@ from gleanerd.storage import (
     store_history_page,
 )
 
-_logger = logging.getLogger(__name__)
 _DATABASE_RETRY_SECONDS = 5
 
 
@@ -155,7 +153,10 @@ async def open_user_client(
             "Provide an existing Telethon user session with owner-only permissions."
         )
 
-    logging.getLogger("telethon").propagate = False
+    library_logger = logging.getLogger("telethon")
+    library_logger.propagate = False
+    if not library_logger.handlers:
+        library_logger.addHandler(logging.NullHandler())
     client = TelegramClient(
         str(session),
         api_id,
@@ -184,7 +185,11 @@ async def wait_for_disconnect(client: TelegramClient) -> bool:
     try:
         await client.run_until_disconnected()
     except (OSError, RPCError) as error:
-        print(f"Telegram listener disconnected: {describe(error)}", file=sys.stderr)
+        log(
+            "telegram_listener",
+            f"Telegram listener disconnected: {describe(error)}",
+            level="ERROR",
+        )
         return False
     return True
 
@@ -314,9 +319,12 @@ def register_updates(
             try:
                 persist(publication)
             except DatabaseError:
-                _logger.error(
-                    "Could not store a Telegram post from source '%s'. Check the application database.",
-                    source_id,
+                log(
+                    "telegram_ingestion",
+                    f"Could not store a Telegram post from source '{source_id}'. Check the application database.",
+                    level="ERROR",
+                    source_id=channel.id,
+                    source_title=channel.title,
                 )
 
     peers = [utils.get_peer_id(channel) for channel in channels.values()]
@@ -344,10 +352,13 @@ async def _history_page(
                 offset_id=offset_id,
             )
         except FloodWaitError as error:
-            print(
+            log(
+                "telegram_history",
                 f"Telegram asked to wait {error.seconds} s reading the history of "
                 f"'{source_id}'; reading goes on after it.",
-                file=sys.stderr,
+                level="WARN",
+                source_id=channel.id,
+                source_title=channel.title,
             )
             await sleep(error.seconds)
             continue
@@ -522,11 +533,14 @@ async def unread_after(
         peer = InputDialogPeer(utils.get_input_peer(channel))
         reply = await client(GetPeerDialogsRequest([peer]))
     except (RPCError, TypeError) as error:
-        print(
+        log(
+            "telegram_history",
             f"Telegram source '{source_id}' ({channel.id} "
             f"'{getattr(channel, 'title', '')}'): read position unknown, "
             f"importing by time and count only. {describe(error)}",
-            file=sys.stderr,
+            level="WARN",
+            source_id=channel.id,
+            source_title=channel.title,
         )
         return None
     dialogs = getattr(reply, "dialogs", None) or ()
@@ -631,10 +645,14 @@ async def watch_channel(
                     read_through=read_mark,
                 )
             except FloodWaitError as error:
-                print(
+                target = channel or resolved
+                log(
+                    "telegram_history",
                     f"Telegram source '{source_id}' waits {error.seconds} s after a "
                     "Telegram flood limit.",
-                    file=sys.stderr,
+                    level="WARN",
+                    source_id=target.id if target else source_id,
+                    source_title=target.title if target else None,
                 )
                 pending_failure = (
                     f"Telegram requested a delay of {error.seconds} s.",
@@ -646,10 +664,14 @@ async def watch_channel(
                     if isinstance(error, TelegramSourceError)
                     else f"Telegram fetch failed: {describe(error)}"
                 )
-                print(
+                target = channel or resolved
+                log(
+                    "telegram_history",
                     f"Telegram source '{source_id}' was not read; retried in "
                     f"{retry_delay}. {message}",
-                    file=sys.stderr,
+                    level="WARN",
+                    source_id=target.id if target else source_id,
+                    source_title=target.title if target else None,
                 )
                 pending_failure = (message, datetime.now(UTC) + retry_delay)
             else:
@@ -660,15 +682,13 @@ async def watch_channel(
             if code is None or code & 0xFF not in (SQLITE_BUSY, SQLITE_LOCKED):
                 raise
             target = channel or resolved
-            label = (
-                f"{target.id} '{target.title}'"
-                if target is not None
-                else str(reference)
-            )
-            print(
-                f"Telegram source '{source_id}' ({label}): "
+            log(
+                "telegram_history",
+                f"Telegram source '{source_id}': "
                 f"SQLite {type(error).__name__}: {error}; "
                 f"retrying in {_DATABASE_RETRY_SECONDS} s.",
-                file=sys.stderr,
+                level="WARN",
+                source_id=target.id if target else source_id,
+                source_title=target.title if target else None,
             )
             await sleep(_DATABASE_RETRY_SECONDS)

@@ -2,7 +2,6 @@ import argparse
 import asyncio
 import json
 import os
-import sys
 import time
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
@@ -13,6 +12,7 @@ from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from pathlib import Path
 from sqlite3 import Connection
+from typing import NoReturn
 
 from telethon import TelegramClient
 from telethon.errors import RPCError
@@ -29,7 +29,14 @@ from gleanerd.config import (
     telegram_sources,
 )
 from gleanerd.decisions import print_decisions
-from gleanerd.diagnostics import channel_label, describe, without_query
+from gleanerd.diagnostics import (
+    channel_label,
+    channel_title,
+    describe,
+    describe_failure,
+    log,
+    without_query,
+)
 from gleanerd.digest import (
     DigestEntry,
     build_digest_entries,
@@ -341,12 +348,14 @@ def _story_extras(
         except RetryDelivery as error:
             if sleep is None or not error.retry_after:
                 return None
-            print(
+            log(
+                "digest_preparation",
                 f"Telegram asked to wait {error.retry_after} s while composing "
                 f"story {update.story_id} version {update.number} "
                 f"(publication {update.publication_id}); composing goes on after "
                 f"it. {describe(error)}",
-                file=sys.stderr,
+                level="WARN",
+                source_id=update.source_id,
             )
             sleep(error.retry_after)
 
@@ -566,7 +575,10 @@ def export_test_digest(
                 for entry in entries
                 if frozenset(_source_urls(entry)) not in labeled
             ]
-            print(f"Already labeled stories skipped: {len(entries) - len(kept)}.")
+            log(
+                "test_export",
+                f"Already labeled stories skipped: {len(entries) - len(kept)}.",
+            )
             entries = kept
             versions_kept = {(entry.story_id, entry.number) for entry in entries}
             updates = [
@@ -695,7 +707,11 @@ def _remember_test_links(
     assert isinstance(sender, ReactionSetter)
     restored = restore_reactions(path, sender, destination, sent)
     record_sent(path, destination, sent.items())
-    print(f"Remembered reactions restored: {restored} of {len(sent)}.")
+    log(
+        "test_export",
+        f"Remembered reactions restored: {restored} of {len(sent)}.",
+        source_id=destination,
+    )
 
 
 def _close_test_export(
@@ -873,19 +889,23 @@ def _run_export(
                         failed_channels=result.failed_channels,
                     )
                     if result.deferred_channels:
-                        print(
+                        log(
+                            "telegram_reactions",
                             "Telegram reactions: Telegram asked for a long wait; "
                             f"{result.deferred_channels} more output channels "
                             "are read on the next export.",
-                            file=sys.stderr,
+                            level="WARN",
                         )
                     for destination, reason, pending in result.failures:
-                        print(
+                        log(
+                            "telegram_reactions",
                             "Telegram reactions were not read in output channel "
                             f"{channel_label(config, destination)} "
                             f"({pending} messages); retried on the next export. "
                             f"{reason}",
-                            file=sys.stderr,
+                            level="WARN",
+                            source_id=destination,
+                            source_title=channel_title(config, destination),
                         )
             except (
                 ConfigError,
@@ -894,10 +914,11 @@ def _run_export(
                 UncertainDelivery,
                 TelegramAuthenticationError,
             ) as error:
-                print(
+                log(
+                    "telegram_reactions",
                     "Telegram reaction sync could not open the reader session; "
                     f"retried on the next export. {describe(error)}",
-                    file=sys.stderr,
+                    level="WARN",
                 )
         if stage:
             with measure("digest_preparation"):
@@ -929,6 +950,7 @@ def _run_export(
                     limit=config.export_batch - handled,
                     after_summaries=held,
                     sleep=sleep,
+                    title_for=lambda destination: channel_title(config, destination),
                 )
             record_finished_editions(
                 db,
@@ -958,7 +980,13 @@ def _close_exports(
     if bot is None and config.export_summary:
         token = os.environ.get("GLEANERD_TELEGRAM_BOT_TOKEN")
         bot = BotSender(token) if token else None
-    return close_exports(db, reader, bot, delete=config.delete_on_read)
+    return close_exports(
+        db,
+        reader,
+        bot,
+        delete=config.delete_on_read,
+        title_for=lambda destination: channel_title(config, destination),
+    )
 
 
 def _manual_edition_key(parts: Sequence[DigestPart]) -> str:
@@ -970,7 +998,13 @@ def _manual_edition_key(parts: Sequence[DigestPart]) -> str:
 
 
 def _print_dispatch(result: DispatchResult) -> None:
-    print(_dispatch_line(result))
+    log(
+        "telegram_export",
+        _dispatch_line(result),
+        level="WARN"
+        if result.retried or result.rejected or result.uncertain
+        else "INFO",
+    )
 
 
 def _dispatch_line(result: DispatchResult) -> str:
@@ -1066,10 +1100,10 @@ def _telegram_command(
         database = data_dir / "gleanerd.sqlite3"
         with closing(open_database(database)) as db:
             request = submit_request(db, command, arguments)
-        print(
+        log(
+            "telegram_request",
             f"Handed '{command}' to the running Telegram listener as request "
             f"{request}; waiting.",
-            file=sys.stderr,
         )
         outcome = wait_for_request(
             database, request, alive=lambda: listener_running(data_dir)
@@ -1149,10 +1183,11 @@ def _bot_username() -> str | None:
         UncertainDelivery,
         TelegramAuthenticationError,
     ) as error:
-        print(
+        log(
+            "telegram_channels",
             "Service bot unavailable; read buttons and channel admin setup wait "
             f"for it. {describe(error)}",
-            file=sys.stderr,
+            level="WARN",
         )
         return None
 
@@ -1178,14 +1213,15 @@ async def _serve_telegram_requests(config: Config, data_dir: Path) -> None:
                     export_due_digest, exports, data_dir=data_dir
                 )
             except (ConfigError, TelegramAuthenticationError, RetryDelivery) as error:
-                print(
+                log(
+                    "telegram_export",
                     "Scheduled export will be retried in "
                     f"{_SCHEDULE_CHECK_SECONDS} s. {describe(error)}",
-                    file=sys.stderr,
+                    level="WARN",
                 )
             else:
                 if result != DispatchResult():
-                    print(_dispatch_line(result), flush=True)
+                    _print_dispatch(result)
         if not handled:
             await asyncio.sleep(_REQUEST_POLL_SECONDS)
 
@@ -1195,6 +1231,7 @@ async def listen_telegram(config: Config, *, data_dir: Path = Path(".local")) ->
     if not inputs and not config.telegram_folders:
         return
     with listener_lock(data_dir):
+        log("telegram_listener", "Telegram listener started.")
         await _listen(config, inputs, data_dir)
 
 
@@ -1208,24 +1245,26 @@ async def _listen(
             notes += await ensure_labeling_channel(client, config, data_dir, bot=bot)
         except (ConfigError, ValueError, RPCError, OSError) as error:
             # Reading news goes on; channels are created on a later start.
-            print(
+            log(
+                "telegram_channels",
                 "Output channels were not set up; reading goes on and they are "
                 f"created on a later start. {describe(error)}",
-                file=sys.stderr,
+                level="WARN",
             )
         else:
             for note in notes:
-                print(note, flush=True)
+                log("telegram_channels", note)
         config = apply_topic_channels(config, data_dir)
         outputs = config.export_channels.union(config.destinations.values())
         try:
             dialogs = await read_dialogs(client)
         except (RPCError, OSError) as error:
             # Each channel is then resolved and read on its own.
-            print(
+            log(
+                "telegram_dialogs",
                 "The Telegram dialog list was not read; each source channel is "
                 f"requested on its own. {describe(error)}",
-                file=sys.stderr,
+                level="WARN",
             )
             dialogs = {}
         with closing(open_database(data_dir / "gleanerd.sqlite3")) as db:
@@ -1241,19 +1280,21 @@ async def _listen(
                     save_folder_sources(config, data_dir, {})
                     if not inputs:
                         raise
-                    print(
+                    log(
+                        "telegram_folders",
                         "Telegram folders were not read; configured sources go "
                         f"on. {describe(error)}",
-                        file=sys.stderr,
+                        level="WARN",
                     )
                     groups = {}
                 else:
                     save_folder_sources(config, data_dir, groups)
                 inputs = telegram_sources(apply_folder_sources(config, data_dir))
                 for key, group in groups.items():
-                    print(
+                    log(
+                        "telegram_folders",
                         f"Telegram folder '{key}': {len(group)} configured channels.",
-                        flush=True,
+                        source_id=key,
                     )
             claimed_channels: set[int] = set()
             fail_stale_requests(db)
@@ -1325,8 +1366,25 @@ async def _watch(
         )
 
 
+class _ArgumentParser(argparse.ArgumentParser):
+    def error(self, message: str) -> NoReturn:
+        log("cli", message, level="ERROR")
+        self.exit(2)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Run one gleanerd cycle.")
+    try:
+        return _main(argv)
+    except KeyboardInterrupt:
+        log("cli", "Interrupted.")
+        return 130
+    except Exception as error:  # noqa: BLE001 - command-line boundary
+        log("cli", f"Unexpected failure: {describe_failure(error)}", level="ERROR")
+        return 1
+
+
+def _main(argv: Sequence[str] | None = None) -> int:
+    parser = _ArgumentParser(description="Run one gleanerd cycle.")
     parser.add_argument(
         "--config", required=True, type=Path, help="Path to a TOML file."
     )
@@ -1644,21 +1702,31 @@ def main(argv: Sequence[str] | None = None) -> int:
     ) as error:
         parser.error(str(error))
 
-    print(f"Received {result.received} items.")
+    log("cycle", f"Received {result.received} items.")
     if result.exact_repeats:
-        print(f"Found {result.exact_repeats} exact repeats in the pending batch.")
+        log(
+            "cycle", f"Found {result.exact_repeats} exact repeats in the pending batch."
+        )
     if result.processed or result.deferred:
-        print(f"Processed {result.processed} publications. Deferred {result.deferred}.")
+        log(
+            "cycle",
+            f"Processed {result.processed} publications. Deferred {result.deferred}.",
+        )
     reasons = dict(result.feed_reasons)
     for source_id in result.unavailable_feeds:
         settings = config.sources.get(source_id)
         url = settings.get("url") if isinstance(settings, dict) else None
         address = f" ({without_query(url)})" if isinstance(url, str) else ""
         reason = reasons.get(source_id, "reason unknown")
-        print(
+        log(
+            "rss_ingestion",
             f"Feed '{source_id}'{address} is unavailable: {reason}. Imported "
             "available cached items.",
-            file=sys.stderr,
+            level="WARN",
+            source_id=source_id,
+            source_title=settings.get("title")
+            if isinstance(settings, dict) and isinstance(settings.get("title"), str)
+            else None,
         )
     if scheduled != DispatchResult():
         _print_dispatch(scheduled)

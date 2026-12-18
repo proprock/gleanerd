@@ -61,8 +61,8 @@ failures and saved assignments. Only `evaluate-l68.py --diagnostics` turns it
 on. Events contain identifiers but no publication text or raw model output.
 Ordinary cycles do not record them.
 
-Cycle metrics (`gleanerd.metrics`) print operational stage timings and
-counters at the end of each regular cycle (see
+Cycle metrics (`gleanerd.metrics`) append operational stage timings and
+counters to `.local/logs/processing-metrics.jsonl` at the end of each regular cycle (see
 [PILOT.md](PILOT.md#inspect-processing-milestones)). They carry no experiment
 diagnostics; scripts measure their own outcomes from replay results.
 
