@@ -16,7 +16,7 @@ from gleanerd.publications import Publication
 
 # Bump when the schema changes. During development an older database is
 # recreated rather than migrated (see AGENTS.md).
-SCHEMA_VERSION = 42
+SCHEMA_VERSION = 43
 
 _TABLES = """
 CREATE TABLE IF NOT EXISTS sources (
@@ -294,8 +294,10 @@ CREATE TABLE IF NOT EXISTS label_questions (
     number INTEGER NOT NULL,
     shown_answer TEXT NOT NULL,
     shown_reason TEXT NOT NULL,
+    shown_criteria TEXT NOT NULL DEFAULT '[]',
     alternative TEXT,
     alternative_reason TEXT,
+    alternative_criteria TEXT NOT NULL DEFAULT '[]',
     options TEXT NOT NULL,
     destination INTEGER,
     message_id INTEGER,
@@ -318,6 +320,18 @@ CREATE TABLE IF NOT EXISTS labels (
     labeled_at TEXT NOT NULL,
     PRIMARY KEY (story_id, number),
     FOREIGN KEY (story_id, number) REFERENCES story_updates (story_id, number)
+);
+
+CREATE TABLE IF NOT EXISTS criterion_labels (
+    story_id TEXT NOT NULL,
+    number INTEGER NOT NULL,
+    criterion TEXT NOT NULL,
+    matched INTEGER NOT NULL CHECK (matched IN (0, 1)),
+    origin TEXT NOT NULL CHECK (origin IN ('owner', 'assistant_confirmed')),
+    question_id INTEGER NOT NULL REFERENCES label_questions (id),
+    labeled_at TEXT NOT NULL,
+    PRIMARY KEY (story_id, number, criterion),
+    FOREIGN KEY (story_id, number) REFERENCES labels (story_id, number)
 );
 
 CREATE TABLE IF NOT EXISTS telegram_reaction_observations (

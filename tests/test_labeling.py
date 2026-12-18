@@ -1,13 +1,15 @@
-"""Publishing a labeling questionnaire to the labeling channel (L117)."""
+"""Publishing and submitting labeling questionnaires (L117, L127)."""
 
 import asyncio
 import json
 from contextlib import closing
+from dataclasses import replace
 from datetime import UTC, datetime
 
 import pytest
 
 from gleanerd.config import Config, ConfigError
+from gleanerd.decisions import IGNORE_REASON
 from gleanerd.export.labeling import (
     QuestionnaireItem,
     publish_questionnaire,
@@ -374,6 +376,217 @@ def test_a_reply_to_the_news_post_names_the_answer(db):
 
     assert _labels(db)[0] == ("a", "ignore", "owner")
     assert channel.deleted == [(1, 2, 3, 5), (4,)]
+
+
+_CRITERIA_CONFIG = replace(
+    _CONFIG,
+    criteria={"promo": "Advertising", "routine": "Routine reports"},
+    source_criteria={"news": {"promo": "ignore", "routine": "ignore"}},
+)
+
+
+def _ignore_story(db, *matched):
+    db.execute(
+        """INSERT INTO publication_criteria (publication_id, revision, rules_key, decision, matched)
+        SELECT id, revision, 'rules', 'ignore', ? FROM publications
+        WHERE native_id = 'a'""",
+        (json.dumps(matched),),
+    )
+    save_story_selection(
+        db, StorySelection("a", "", (), 0.0, IGNORE_REASON), number=1, profile_key="k"
+    )
+
+
+def _criterion_labels(db):
+    return [
+        tuple(row)
+        for row in db.execute(
+            """SELECT story_id, number, criterion, matched, origin FROM criterion_labels
+            ORDER BY criterion"""
+        )
+    ]
+
+
+def _criterion_question(db, *matched):
+    from gleanerd.export.bot import submit_keyboard
+    from gleanerd.export.labeling import send_summary
+
+    _ignore_story(db, *matched)
+    sender = _Sender()
+    batch = publish_questionnaire(
+        db,
+        _CRITERIA_CONFIG,
+        sender,
+        _CHANNEL,
+        [QuestionnaireItem("question", "a", 1, "news.science", "Research.")],
+        now=_NOW,
+    )
+    assert send_summary(db, sender, _CHANNEL, batch, keyboard=submit_keyboard()) == 3
+    return batch, sender
+
+
+def _submit_criterion_question(db, batch, *, reaction=None, reply=None):
+    from typing import cast
+
+    from telethon import TelegramClient
+
+    from gleanerd.sources.telegram_read import submit_questionnaire
+
+    messages = [_message(1), _message(2, reaction=reaction, reply_to=1), _message(3)]
+    if reply is not None:
+        messages.append(_message(4, reply_to=2, text=reply))
+    channel = _Channel(messages)
+    note = asyncio.run(
+        submit_questionnaire(cast(TelegramClient, channel), db, _CHANNEL, batch, 3)
+    )
+    return note, channel
+
+
+def test_ignore_question_displays_recorded_criterion_and_numbered_choices(db):
+    _, sender = _criterion_question(db, "promo")
+
+    question = sender.sent[1][2]
+    assert "promo" in question
+    assert "routine" in question
+    assert json.loads(_rows(db)[0]["options"]) == [
+        "news.games",
+        "news.science",
+        "ignore",
+        "ignore:promo",
+        "ignore:routine",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("matched", "reaction", "reply", "answer", "criteria"),
+    [
+        (("promo", "routine"), "👍", None, "ignore", [("promo", 1), ("routine", 1)]),
+        (("promo",), "👍", "4 5", "ignore", [("promo", 1), ("routine", 1)]),
+        (("promo",), "👍", "5", "ignore", [("promo", 0), ("routine", 1)]),
+        (("promo",), "👎", None, "news.science", [("promo", 0)]),
+    ],
+)
+def test_submitting_criterion_question_stores_topic_and_criterion_labels(
+    db, matched, reaction, reply, answer, criteria
+):
+    batch, _ = _criterion_question(db, *matched)
+
+    note, channel = _submit_criterion_question(
+        db, batch, reaction=reaction, reply=reply
+    )
+
+    assert note == "Labels saved: 1. Questionnaire deleted."
+    assert _labels(db) == [("a", answer, "owner")]
+    assert _criterion_labels(db) == [
+        ("a", 1, criterion, value, "owner") for criterion, value in criteria
+    ]
+    assert channel.deleted[-1] == (3,)
+
+
+def test_mixed_topic_and_criterion_numbers_require_correction(db):
+    batch, _ = _criterion_question(db, "promo")
+
+    note, channel = _submit_criterion_question(db, batch, reply="1 4")
+
+    assert note.startswith("Not submitted:")
+    assert _labels(db) == []
+    assert _criterion_labels(db) == []
+    assert channel.deleted == []
+
+
+def test_criteria_confirmation_uses_the_published_matches(db):
+    batch, _ = _criterion_question(db, "promo")
+    db.execute(
+        "UPDATE publication_criteria SET matched = ?",
+        (json.dumps(["routine"]),),
+    )
+
+    note, _ = _submit_criterion_question(db, batch, reaction="👍")
+
+    assert note == "Labels saved: 1. Questionnaire deleted."
+    assert _criterion_labels(db) == [("a", 1, "promo", 1, "owner")]
+
+
+def test_published_criteria_come_from_the_original_selection(db):
+    _ignore_story(db, "promo")
+    db.execute(
+        "UPDATE publication_criteria SET matched = ?", (json.dumps(["routine"]),)
+    )
+    sender = _Sender()
+    publish_questionnaire(
+        db,
+        _CRITERIA_CONFIG,
+        sender,
+        _CHANNEL,
+        [QuestionnaireItem("question", "a", 1, "news.science", "Research.")],
+        now=_NOW,
+    )
+
+    assert "Matched ignore criteria. (promo)" in sender.sent[1][2]
+
+
+def test_ignore_alternative_names_and_records_its_criterion(db):
+    from gleanerd.export.bot import submit_keyboard
+    from gleanerd.export.labeling import send_summary
+
+    sender = _Sender()
+    batch = publish_questionnaire(
+        db,
+        _CRITERIA_CONFIG,
+        sender,
+        _CHANNEL,
+        [QuestionnaireItem("question", "a", 1, "ignore", "Advertising.", ("promo",))],
+        now=_NOW,
+    )
+    assert "promo" in sender.sent[1][2]
+    send_summary(db, sender, _CHANNEL, batch, keyboard=submit_keyboard())
+
+    note, _ = _submit_criterion_question(db, batch, reaction="👎")
+
+    assert note == "Labels saved: 1. Questionnaire deleted."
+    assert _labels(db) == [("a", "ignore", "owner")]
+    assert _criterion_labels(db) == [("a", 1, "promo", 1, "owner")]
+
+
+def test_assistant_ignore_with_criteria_file_records_confirmed_criterion(db, tmp_path):
+    from typing import cast
+
+    from telethon import TelegramClient
+
+    from gleanerd.export.bot import submit_keyboard
+    from gleanerd.export.labeling import send_summary
+    from gleanerd.sources.telegram_read import submit_questionnaire
+
+    path = tmp_path / "q.json"
+    path.write_text(
+        json.dumps(
+            [
+                {
+                    "kind": "assistant",
+                    "story_id": "a",
+                    "number": 1,
+                    "answer": "ignore",
+                    "reason": "Advertising.",
+                    "criteria": ["promo"],
+                }
+            ]
+        )
+    )
+    sender = _Sender()
+    batch = publish_questionnaire(
+        db, _CRITERIA_CONFIG, sender, _CHANNEL, read_questionnaire(path), now=_NOW
+    )
+    assert "promo" in sender.sent[0][2]
+    assert send_summary(db, sender, _CHANNEL, batch, keyboard=submit_keyboard()) == 2
+    channel = _Channel([_message(1), _message(2)])
+
+    note = asyncio.run(
+        submit_questionnaire(cast(TelegramClient, channel), db, _CHANNEL, batch, 2)
+    )
+
+    assert note == "Labels saved: 1. Questionnaire deleted."
+    assert _labels(db) == [("a", "ignore", "assistant_confirmed")]
+    assert _criterion_labels(db) == [("a", 1, "promo", 1, "assistant_confirmed")]
 
 
 def test_an_invalid_reply_keeps_the_questionnaire(db):

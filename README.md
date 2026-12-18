@@ -224,7 +224,16 @@ The assistant prepares a questionnaire from `scripts/label-candidates.py` and
 publishes it with `--label-export FILE`: a JSON list of items with `kind`
 (`question` or `assistant`), `story_id`, `number`, `answer` and `reason`. A
 question's answer is the alternative to the current decision; an assistant
-item's answer is the assistant's own decision. At most 10 questions and 20
+item's answer is the assistant's own decision. An `ignore` answer can also
+specify a `criteria` array of matched ignore names. When either answer is
+`ignore`, the questionnaire shows the recorded or proposed matches and lists
+the source's applicable ignore criteria as separate numbered answers. Selecting
+the shown decision confirms its matches. A reply with one criterion number,
+or several criterion numbers separated by spaces, replaces the proposed
+matches. A plain `ignore` number records an ignore without criterion labels.
+Choosing a topic rejects the displayed ignore matches. Only explicitly
+assessed criteria go into `criterion_labels`; other criteria remain unlabeled.
+At most 10 questions and 20
 assistant decisions are sent, and a new questionnaire waits until the open
 one is submitted. The bot's summary ends it with «📨 Submit»: after a
 confirmation the press reads the owner's reactions and numbered replies,

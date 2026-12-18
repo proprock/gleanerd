@@ -26,6 +26,7 @@ from gleanerd.export.test_selection import resolve_story_versions
 from gleanerd.storage import StoryUpdate, write_transaction
 
 IGNORE = "ignore"
+_CRITERION_PREFIX = "ignore:"
 MAX_QUESTIONS = 10
 MAX_ASSISTANT = 20
 # Reasons of decisions no model made: routes, keywords, markers, highlights.
@@ -53,7 +54,38 @@ def decision_path(reason: str) -> str | None:
     return "chat"
 
 
-def answer_options(config: Config, folder: str | None) -> list[str]:
+def criterion_options(
+    db: Connection, config: Config, publication_id: int, story_version: tuple[str, int]
+) -> tuple[list[str], list[str]]:
+    """Applicable ignore criteria and recorded matches for the displayed post."""
+    row = db.execute(
+        """SELECT p.source_id, d.criterion_decision, d.matched FROM publications p
+        LEFT JOIN decision_log d ON d.id = (
+            SELECT id FROM decision_log
+            WHERE publication_id = p.id AND story_id = ? AND story_version = ?
+              AND profile_key IS NOT NULL AND reason = ?
+            ORDER BY id DESC LIMIT 1
+        ) WHERE p.id = ?""",
+        (*story_version, IGNORE_REASON, publication_id),
+    ).fetchone()
+    if row is None:
+        return [], []
+    source_id, decision, matches = row
+    folder_name = source_folder(config, source_id)
+    folder = config.telegram_folders.get(folder_name) if folder_name else None
+    bindings = (
+        (folder.criteria if folder else {})
+        | config.criterion_overrides.get(source_id, {})
+        | config.source_criteria.get(source_id, {})
+    )
+    matched = sorted(json.loads(matches)) if decision == IGNORE else []
+    applicable = {name for name, action in bindings.items() if action == IGNORE}
+    return sorted(applicable | set(matched)), matched
+
+
+def answer_options(
+    config: Config, folder: str | None, criteria: Sequence[str] = ()
+) -> list[str]:
     """The numbered answers of a folder: its enabled topics, then ignore."""
     topics = sorted(
         key
@@ -61,7 +93,7 @@ def answer_options(config: Config, folder: str | None) -> list[str]:
         if config.topic_folders.get(key) == folder
         and not (isinstance(raw, dict) and raw.get("enabled") is False)
     )
-    return [*topics, IGNORE]
+    return [*topics, IGNORE, *(_CRITERION_PREFIX + name for name in criteria)]
 
 
 class LabelSender(Sender, Protocol):
@@ -75,6 +107,7 @@ class QuestionnaireItem:
     number: int
     answer: str
     reason: str
+    criteria: tuple[str, ...] | None = None
 
 
 def read_questionnaire(path: Path) -> list[QuestionnaireItem]:
@@ -104,6 +137,16 @@ def read_questionnaire(path: Path) -> list[QuestionnaireItem]:
                 f"Questionnaire item {index} needs kind, story_id, number, "
                 "answer and a reason."
             )
+        criteria = entry.get("criteria")
+        if criteria is not None and (
+            entry["answer"] != IGNORE
+            or not isinstance(criteria, list)
+            or any(not isinstance(name, str) or not name for name in criteria)
+            or len(set(criteria)) != len(criteria)
+        ):
+            raise ConfigError(
+                f"Questionnaire item {index} needs distinct ignore criteria."
+            )
         items.append(
             QuestionnaireItem(
                 entry["kind"],
@@ -111,6 +154,7 @@ def read_questionnaire(path: Path) -> list[QuestionnaireItem]:
                 entry["number"],
                 entry["answer"],
                 entry["reason"],
+                tuple(criteria) if criteria is not None else None,
             )
         )
     versions = [(item.story_id, item.number) for item in items]
@@ -135,6 +179,8 @@ class _Version:
     current_reason: str
     path: str | None
     options: list[str]
+    current_criteria: list[str]
+    item_criteria: list[str]
 
 
 def _version(db: Connection, config: Config, item: QuestionnaireItem) -> _Version:
@@ -159,18 +205,49 @@ def _version(db: Connection, config: Config, item: QuestionnaireItem) -> _Versio
     reason, topic, url, source = row
     path = decision_path(reason)
     folder = source_folder(config, update.source_id)
-    options = answer_options(config, folder)
+    current = IGNORE if path == "ignore" or not topic else topic
+    available, matched = criterion_options(
+        db, config, update.publication_id, (item.story_id, item.number)
+    )
+    current_criteria = matched if path == "ignore" else []
+    item_criteria = (
+        list(item.criteria)
+        if item.criteria is not None
+        else current_criteria
+        if item.answer == IGNORE
+        else []
+    )
+    if (item_criteria and item.answer != IGNORE) or not set(item_criteria) <= set(
+        available
+    ):
+        raise ConfigError(f"Invalid ignore criteria for story {item.story_id}.")
+    include_criteria = item.answer == IGNORE or current == IGNORE
+    options = answer_options(config, folder, available if include_criteria else [])
     if item.answer not in options:
         raise ConfigError(
             f"'{item.answer}' is not an answer for story {item.story_id}: "
             f"choose one of {', '.join(options)}."
         )
-    current = IGNORE if path == "ignore" or not topic else topic
-    if item.kind == "question" and item.answer == current:
+    if (
+        item.kind == "question"
+        and item.answer == current
+        and set(item_criteria) == set(current_criteria)
+    ):
         raise ConfigError(
             f"The alternative for story {item.story_id} equals its decision."
         )
-    return _Version(update, folder, source, url, current, reason, path, options)
+    return _Version(
+        update,
+        folder,
+        source,
+        url,
+        current,
+        reason,
+        path,
+        options,
+        current_criteria,
+        item_criteria,
+    )
 
 
 def _title(config: Config, answer: str) -> str:
@@ -187,6 +264,18 @@ def _numbered(config: Config, options: Sequence[str]) -> str:
     )
 
 
+def _criteria_html(criteria: Sequence[str]) -> str:
+    return f" ({escape(', '.join(criteria))})" if criteria else ""
+
+
+def _reply_instruction(options: Sequence[str]) -> str:
+    return (
+        "a number (separate multiple criterion numbers with spaces)"
+        if any(option.startswith(_CRITERION_PREFIX) for option in options)
+        else "a number"
+    )
+
+
 def question_html(
     config: Config, version: _Version, item: QuestionnaireItem, ordinal: str
 ) -> str:
@@ -196,13 +285,13 @@ def question_html(
             (
                 f"Now: <b>{escape(_title(config, version.current))}</b> "
                 f"({escape(version.path or 'rule')}) — "
-                f"{escape(version.current_reason)}"
+                f"{escape(version.current_reason)}{_criteria_html(version.current_criteria)}"
             ),
             (
                 f"Alternative: <b>{escape(_title(config, item.answer))}</b>"
-                f" — {escape(item.reason)}"
+                f" — {escape(item.reason)}{_criteria_html(version.item_criteria)}"
             ),
-            "👍 now is right · 👎 the alternative · 🤔 skip · or reply with a number:",
+            f"👍 now is right · 👎 the alternative · 🤔 skip · or reply with {_reply_instruction(version.options)}:",
             _numbered(config, version.options),
         ]
     )
@@ -219,8 +308,8 @@ def assistant_html(
     return "\n".join(
         [
             f"<b>{ordinal}</b> · {source}: {escape(preview)}",
-            f"→ <b>{escape(_title(config, item.answer))}</b> — {escape(item.reason)}",
-            "👎 wrong · or reply with a number:",
+            f"→ <b>{escape(_title(config, item.answer))}</b> — {escape(item.reason)}{_criteria_html(version.item_criteria)}",
+            f"👎 wrong · or reply with {_reply_instruction(version.options)}:",
             _numbered(config, version.options),
         ]
     )
@@ -260,8 +349,9 @@ def publish_questionnaire(
                 """
                 INSERT INTO label_questions (
                     batch, kind, story_id, number, shown_answer, shown_reason,
-                    alternative, alternative_reason, options, destination
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    alternative, alternative_reason, options, destination,
+                    shown_criteria, alternative_criteria
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     batch,
@@ -274,6 +364,14 @@ def publish_questionnaire(
                     item.reason if item.kind == "question" else None,
                     json.dumps(version.options),
                     destination,
+                    json.dumps(
+                        version.current_criteria
+                        if item.kind == "question"
+                        else version.item_criteria
+                    ),
+                    json.dumps(
+                        version.item_criteria if item.kind == "question" else []
+                    ),
                 ),
             ).lastrowid
         if item.kind == "question":
@@ -341,6 +439,7 @@ class Outcome:
     outcome: str
     answer: str | None
     origin: Literal["owner", "assistant_confirmed"] | None
+    criteria: tuple[str, ...] = ()
 
 
 def resolve_answer(
@@ -349,9 +448,11 @@ def resolve_answer(
     alternative: str | None,
     options: Sequence[str],
     reaction: str | None,
-    reply: int | None,
+    reply: int | tuple[int, ...] | None,
     *,
     seen: bool = True,
+    shown_criteria: Sequence[str] = (),
+    alternative_criteria: Sequence[str] = (),
 ) -> Outcome:
     """Turn the owner's reaction or numbered reply into an outcome and a label.
 
@@ -362,30 +463,53 @@ def resolve_answer(
     not be read (``seen`` false) is returned, never confirmed.
     """
     if reply is not None:
-        return Outcome("replied", options[reply - 1], "owner")
+        answers = [
+            options[index - 1]
+            for index in ((reply,) if isinstance(reply, int) else reply)
+        ]
+        if answers[0].startswith(_CRITERION_PREFIX):
+            return Outcome(
+                "replied",
+                IGNORE,
+                "owner",
+                tuple(answer.removeprefix(_CRITERION_PREFIX) for answer in answers),
+            )
+        return Outcome("replied", answers[0], "owner")
     if not seen:
         return Outcome("returned", None, None)
     if kind == "question":
         if reaction == "👍":
-            return Outcome("shown", shown, "owner")
+            return Outcome("shown", shown, "owner", tuple(shown_criteria))
         if reaction == "👎":
-            return Outcome("alternative", alternative, "owner")
+            return Outcome(
+                "alternative", alternative, "owner", tuple(alternative_criteria)
+            )
         if reaction == "🤔":
             return Outcome("skipped", None, None)
         return Outcome("returned", None, None)
     if reaction == "👎":
         return Outcome("returned", None, None)
-    return Outcome("shown", shown, "assistant_confirmed")
+    return Outcome("shown", shown, "assistant_confirmed", tuple(shown_criteria))
 
 
-def parse_reply(text: str, options: Sequence[str]) -> int:
+def parse_reply(text: str, options: Sequence[str]) -> int | tuple[int, ...]:
     """The answer number of a reply; ConfigError names what to fix."""
     value = text.strip()
-    if not value.isdecimal() or not 1 <= int(value) <= len(options):
+    parts = value.split()
+    if not parts or any(
+        not part.isdecimal() or not 1 <= int(part) <= len(options) for part in parts
+    ):
         raise ConfigError(
             f"Reply '{value[:20]}' is not a number from 1 to {len(options)}."
         )
-    return int(value)
+    numbers = tuple(int(part) for part in parts)
+    if len(numbers) == 1:
+        return numbers[0]
+    if len(set(numbers)) != len(numbers) or any(
+        not options[number - 1].startswith(_CRITERION_PREFIX) for number in numbers
+    ):
+        raise ConfigError("Multiple answers must be distinct ignore criterion numbers.")
+    return numbers
 
 
 @dataclass(frozen=True)
@@ -399,6 +523,8 @@ class OpenItem:
     options: list[str]
     message_id: int | None
     news_ids: list[int]
+    shown_criteria: list[str]
+    alternative_criteria: list[str]
 
 
 def batch_items(db: Connection, batch: str) -> list[OpenItem]:
@@ -413,6 +539,8 @@ def batch_items(db: Connection, batch: str) -> list[OpenItem]:
             json.loads(row["options"]),
             row["message_id"],
             json.loads(row["news_message_ids"] or "[]"),
+            json.loads(row["shown_criteria"]),
+            json.loads(row["alternative_criteria"]),
         )
         for row in db.execute(
             "SELECT * FROM label_questions WHERE batch = ? ORDER BY id", (batch,)
@@ -434,7 +562,7 @@ def record_answers(
     db: Connection,
     batch: str,
     reactions: dict[int, str | None],
-    replies: dict[int, int],
+    replies: dict[int, int | tuple[int, ...]],
     now: datetime,
 ) -> dict[str, int]:
     """Store outcomes and labels once; return counts by outcome.
@@ -454,6 +582,8 @@ def record_answers(
                 reactions.get(item.id),
                 replies.get(item.id),
                 seen=item.id in reactions,
+                shown_criteria=item.shown_criteria,
+                alternative_criteria=item.alternative_criteria,
             )
             counts[result.outcome] = counts.get(result.outcome, 0) + 1
             db.execute(
@@ -473,6 +603,33 @@ def record_answers(
                         item.id,
                         stamp,
                     ),
+                )
+                db.execute(
+                    "DELETE FROM criterion_labels WHERE story_id = ? AND number = ?",
+                    (item.story_id, item.number),
+                )
+                assessed = set(result.criteria)
+                if result.origin == "owner" and (
+                    result.answer != IGNORE or result.criteria
+                ):
+                    assessed.update(item.shown_criteria)
+                    assessed.update(item.alternative_criteria)
+                db.executemany(
+                    """INSERT INTO criterion_labels
+                    (story_id, number, criterion, matched, origin, question_id, labeled_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                    [
+                        (
+                            item.story_id,
+                            item.number,
+                            name,
+                            int(name in result.criteria),
+                            result.origin,
+                            item.id,
+                            stamp,
+                        )
+                        for name in sorted(assessed)
+                    ],
                 )
         db.execute(
             "UPDATE label_batches SET submitted_at = ? WHERE batch = ?", (stamp, batch)

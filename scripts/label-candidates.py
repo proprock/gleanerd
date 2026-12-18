@@ -9,8 +9,9 @@ unlabeled story version chosen by the model, a second decision is computed:
 - an ignore decision gets the topic choice without ignore criteria.
 
 Only disagreements are reported, with the owner's latest reaction on the
-delivered post where there is one. Run it on a database copy: the topic
-ranker caches example vectors in the database it reads.
+delivered post where there is one. Ignore answers include the recorded
+matched criteria, if any, and criterion-specific answer options. Run it on a
+database copy: the topic ranker caches example vectors in the database it reads.
 
 Usage: uv run python scripts/label-candidates.py DB [--scan N] > candidates.json
 """
@@ -24,7 +25,12 @@ from sqlite3 import Connection
 
 from gleanerd.config import Config, load_config, source_folder, source_processing
 from gleanerd.export.channels import apply_topic_channels
-from gleanerd.export.labeling import IGNORE, answer_options, decision_path
+from gleanerd.export.labeling import (
+    IGNORE,
+    answer_options,
+    criterion_options,
+    decision_path,
+)
 from gleanerd.model import ModelClient, ModelError, ModelSource, configured_model
 from gleanerd.preferences import (
     _EMBEDDING_PREFIX,
@@ -161,6 +167,21 @@ def label_candidates(
         second = _alternative(db, config, client, ranker, version, folder, path)
         if second is None or second[0] == current:
             continue
+        current_answer: dict[str, object] = {
+            "answer": current,
+            "reason": version["reason"],
+        }
+        alternative: dict[str, object] = {"answer": second[0], "reason": second[1]}
+        criteria = []
+        if IGNORE in (current, second[0]):
+            criteria, matched = criterion_options(
+                db, config, item.id, (version["story_id"], version["number"])
+            )
+            if current == IGNORE:
+                current_answer["criteria"] = matched if path == "ignore" else []
+            if second[0] == IGNORE:
+                # The alternative is a topic decision, not a criterion evaluation.
+                alternative["criteria"] = []
         title = db.execute("SELECT title FROM sources WHERE id = ?", (source_id,))
         candidates.append(
             {
@@ -171,13 +192,13 @@ def label_candidates(
                 "url": item.publication.original_url,
                 "text": version["excerpt"],
                 "path": path,
-                "current": {"answer": current, "reason": version["reason"]},
-                "alternative": {"answer": second[0], "reason": second[1]},
+                "current": current_answer,
+                "alternative": alternative,
                 "owner_reaction": _owner_reaction(
                     db, version["story_id"], version["number"]
                 ),
                 "returned": _returned(db, version["story_id"], version["number"]),
-                "options": answer_options(config, folder),
+                "options": answer_options(config, folder, criteria),
             }
         )
     return candidates

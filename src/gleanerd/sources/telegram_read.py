@@ -449,7 +449,7 @@ async def submit_questionnaire(
                 "Not submitted: Telegram did not return the questionnaire. "
                 "Press again later."
             )
-        replies: dict[int, int] = {}
+        replies: dict[int, int | tuple[int, ...]] = {}
         reply_ids = []
         for posted in sorted(
             (m for m in fetched if isinstance(m, Message)), key=lambda m: m.id

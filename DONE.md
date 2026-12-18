@@ -1,5 +1,18 @@
 # Completed tasks
 
+- [x] **L127 Terra | Name the matched criterion in labeling questions about ignore**
+
+  The labeling candidate report and questionnaires show the recorded ignore
+  matches from the representative publication's selection journal. An ignore
+  proposal can name its criteria explicitly. The owner can confirm a displayed
+  decision or reply with one criterion number or several space-separated
+  numbers. Schema 43 snapshots the criteria at publication and stores positive
+  and explicitly rejected criteria in `criterion_labels`, with the answer's
+  origin and question ID. Plain topic and ignore labels remain in `labels`.
+  Offline checks cover candidate reports, current and alternative ignore
+  answers, assistant decisions, multiple criteria, correction, and snapshot
+  stability. The full offline suite passed (685 passed, 3 skipped).
+
 - [x] **L123 Sol | Fix sampling for criteria and topic requests**
 
   Model requests set no temperature, and the pilot's Qwen 4B in Ollama

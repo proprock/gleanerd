@@ -2,20 +2,24 @@
 
 import runpy
 from contextlib import closing
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 
 from gleanerd.config import Config, TopicChoice
+from gleanerd.decisions import IGNORE_REASON
 from gleanerd.model import ModelClient, ModelSettings
 from gleanerd.publications import Publication
 from gleanerd.storage import (
+    CriterionEvaluation,
     Source,
     Story,
     StorySelection,
     open_database,
     pending_publications,
+    save_criterion_evaluation,
     save_processing_result,
     save_publication,
     save_source,
@@ -60,13 +64,17 @@ def db(tmp_path):
         yield db
 
 
-def _story(db, name, topic, reason):
+def _story(db, name, topic, reason, *, matched=()):
     save_publication(
         db, Publication("news", name, f"Text {name}", _NOW, f"https://n.org/{name}")
     )
     item = next(
         p for p in pending_publications(db, limit=10) if p.publication.native_id == name
     )
+    if matched:
+        save_criterion_evaluation(
+            db, item, "fixture", CriterionEvaluation("ignore", matched)
+        )
     save_processing_result(
         db,
         item,
@@ -79,9 +87,19 @@ def _story(db, name, topic, reason):
     )
 
 
-def _candidates(db, choice):
+def _candidates(db, choice, config=_CONFIG):
     script = runpy.run_path(str(_SCRIPT))
-    return script["label_candidates"](db, _CONFIG, _Model(choice), scan=10)
+    return script["label_candidates"](db, config, _Model(choice), scan=10)
+
+
+_CRITERIA_CONFIG = replace(
+    _CONFIG,
+    criteria={"commercial": "Ads", "routine": "Routine news", "priority": "Important"},
+    source_criteria={
+        "news": {"commercial": "ignore", "routine": "ignore", "priority": "highlight"}
+    },
+    criteria_mode="apply",
+)
 
 
 def test_an_embedding_decision_the_chat_model_disputes_is_listed(db):
@@ -102,6 +120,44 @@ def test_an_agreeing_second_decision_is_left_out(db):
     _story(db, "a", "news.games", "Closest topic 'news.games' by 0.20.")
 
     assert _candidates(db, "news.games") == []
+
+
+def test_an_ignore_disagreement_includes_the_recorded_criterion(db):
+    _story(db, "a", None, IGNORE_REASON, matched=("commercial",))
+
+    (candidate,) = _candidates(db, "news.games", _CRITERIA_CONFIG)
+
+    assert candidate["current"] == {
+        "answer": "ignore",
+        "reason": IGNORE_REASON,
+        "criteria": ["commercial"],
+    }
+    assert candidate["alternative"]["answer"] == "news.games"
+    assert candidate["options"] == [
+        "news.games",
+        "news.misc",
+        "news.science",
+        "ignore",
+        "ignore:commercial",
+        "ignore:routine",
+    ]
+
+
+def test_an_ignore_alternative_does_not_invent_a_criterion(db):
+    config = replace(
+        _CRITERIA_CONFIG,
+        topics={k: v for k, v in _TOPICS.items() if k != "news.misc"},
+    )
+    _story(db, "a", "news.games", "Closest topic 'news.games' by 0.20.")
+
+    (candidate,) = _candidates(db, None, config)
+
+    assert candidate["alternative"] == {
+        "answer": "ignore",
+        "reason": "Fixture reason.",
+        "criteria": [],
+    }
+    assert candidate["options"][-2:] == ["ignore:commercial", "ignore:routine"]
 
 
 def test_a_chat_decision_is_checked_against_the_closest_embedding_topic(db):

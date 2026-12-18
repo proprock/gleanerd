@@ -115,16 +115,6 @@ Proposed decision order for each bounded batch:
 
   Batch only applicable questions. Cache by revision, effective rules and evaluator version. Measure cold load, warm throughput, memory, model swaps and total cycle cost including fallback. Calibrate per-language decisions on separate examples. Report misses, false ignores, false highlights and abstentions per criterion on held-out RU/EN items, including negative statements and truncated text. Uncertain results stay eligible. Adopt only with a net gain and no lost labeled eligible entry.
 
-- [ ] **L127 Terra | Name the matched criterion in labeling questions about ignore**
-
-  The L117 questionnaire labels the topic or `ignore`, not which criterion
-  justified an ignore, so its labels cannot train a per-criterion classifier
-  (L112). For a question or assistant decision whose shown or alternative
-  answer is `ignore`, show the criteria that matched and store the owner's
-  answer per criterion: the label confirms the shown criteria unless the
-  owner replies with another criterion number. Decide the reply format with
-  the owner before implementing.
-
 - [ ] **L112 Terra | Research a fine-tuned RuModernBERT criteria classifier — WAITING FOR LABELS**
 
   Stable criteria such as `commercial_promotion` and `routine_front` may be
@@ -136,7 +126,8 @@ Proposed decision order for each bounded batch:
 
   Collect several hundred labeled posts per criterion from the owner's marks
   in the trash and topic channels and from the criteria comparisons on pilot
-  copies. Fine-tune locally on a held-out split. Compare with the configured
+  copies, including the per-criterion questionnaire labels from L127.
+  Fine-tune locally on a held-out split. Compare with the configured
   chat model on the same held-out posts: misses, false ignores, latency and
   memory alongside the main model. Get agreement before adding training or
   inference dependencies. Keep private inputs and labels out of git. Adopt
