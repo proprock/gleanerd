@@ -404,6 +404,59 @@ def test_a_wait_while_deleting_keeps_the_button_for_another_press(db):
     assert summary_export(db, _CHANNEL, 21) is None
 
 
+def test_news_control_anchor_is_deleted_last_with_problem_notice(db):
+    _three_exports(db)
+    db.execute(
+        "UPDATE channel_exports SET summary_message_id = 14, problem_message_id = 21 WHERE export_key = 'e2'"
+    )
+    reader = _Reader(reactions={14: "👍"})
+
+    _serve(db, reader, [14], delete=True)
+
+    assert reader.deleted == [(_CHANNEL, (12, 13, 21)), (_CHANNEL, (14,))]
+    assert tuple(
+        db.execute(
+            """SELECT o.message_id, o.reaction, t.active FROM telegram_reaction_observations o
+        JOIN telegram_reaction_targets t USING (destination, message_id)"""
+        ).fetchone()
+    ) == (14, "👍", 0)
+    assert summary_export(db, _CHANNEL, 14) is None
+
+
+def test_failed_anchor_delete_preserves_the_button_and_retries_last(db):
+    _three_exports(db)
+    db.execute(
+        "UPDATE channel_exports SET summary_message_id = 14 WHERE export_key = 'e2'"
+    )
+
+    class Limited(_Reader):
+        limited = True
+
+        async def delete_messages(self, channel, ids):
+            if self.limited and 14 in ids:
+                self.limited = False
+                raise FloodWaitError(request=None, capture=120)
+            await super().delete_messages(channel, ids)
+
+    reader = Limited(reactions={14: "👍"})
+    first = _serve(db, reader, [14], delete=True)
+
+    assert _results(first) == [
+        "Sources marked read: 1. Not deleted: press again later."
+    ]
+    assert reader.deleted == [(_CHANNEL, (12, 13))]
+    assert summary_export(db, _CHANNEL, 14) == "e2"
+
+    _serve(db, reader, [14], delete=True)
+
+    assert reader.deleted == [
+        (_CHANNEL, (12, 13)),
+        (_CHANNEL, (12, 13)),
+        (_CHANNEL, (14,)),
+    ]
+    assert summary_export(db, _CHANNEL, 14) is None
+
+
 def test_a_short_wait_while_deleting_is_waited_out(db):
     _three_exports(db)
     reader = _Reader(flood_deletes=1, wait=20)
@@ -608,6 +661,21 @@ def test_all_reads_and_deletes_every_export_up_to_the_pressed_one(db):
     ]
     assert summary_export(db, _CHANNEL, 31) == "e3"
     assert summary_export(db, -100888, 5) == "e0"
+
+
+def test_test_export_buttons_on_last_news_delete_the_entire_test_sample(db):
+    _export(db, "test:fixture", 13)
+    db.executemany(
+        "INSERT INTO telegram_test_parts (part_number, destination, message_ids) VALUES (?, ?, ?)",
+        [(1, _CHANNEL, json.dumps([11, 12])), (2, _CHANNEL, json.dumps([13]))],
+    )
+    reader = _Reader()
+
+    _delete_all(db, reader, 13)
+
+    assert reader.deleted == [(_CHANNEL, (11, 12)), (_CHANNEL, (13,))]
+    assert db.execute("SELECT count(*) FROM telegram_test_parts").fetchone()[0] == 0
+    assert summary_export(db, _CHANNEL, 13) is None
 
 
 def test_all_stops_at_a_long_wait_and_keeps_the_rest(db):

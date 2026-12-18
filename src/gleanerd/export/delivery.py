@@ -271,7 +271,7 @@ def _next_delivery(
                     SELECT 1 FROM channel_exports AS closed
                     WHERE closed.destination = earlier.destination
                       AND closed.export_key = earlier.edition_key
-                      AND closed.summary_status != 'pending'
+                      AND (closed.summary_status != 'pending' OR closed.deleted_at IS NOT NULL)
                 )
           ))
         ORDER BY part.rowid LIMIT 1

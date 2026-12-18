@@ -16,7 +16,7 @@ from gleanerd.publications import Publication
 
 # Bump when the schema changes. During development an older database is
 # recreated rather than migrated (see AGENTS.md).
-SCHEMA_VERSION = 44
+SCHEMA_VERSION = 45
 DATABASE_BUSY_TIMEOUT = 5.0
 
 _TABLES = """
@@ -227,6 +227,10 @@ CREATE TABLE IF NOT EXISTS channel_exports (
     summary_status TEXT NOT NULL
         CHECK (summary_status IN ('disabled', 'pending', 'sent', 'uncertain', 'rejected')),
     summary_message_id INTEGER,
+    -- A problem-only notice is separate when controls are attached to news.
+    problem_html TEXT,
+    problem_status TEXT CHECK (problem_status IN ('pending', 'sent', 'uncertain', 'rejected')),
+    problem_message_id INTEGER,
     unread_at TEXT,
     -- Set when the reader's button marked this export read.
     read_at TEXT,
@@ -1579,6 +1583,20 @@ def export_message_ids(
     db: sqlite3.Connection, destination: int, export_key: str
 ) -> tuple[int, ...]:
     """The output messages of one export, album members included."""
+    if export_key.startswith("test:"):
+        return tuple(
+            sorted(
+                {
+                    message_id
+                    for (message_ids,) in db.execute(
+                        """SELECT message_ids FROM telegram_test_parts
+                WHERE destination = ? AND message_ids IS NOT NULL""",
+                        (str(destination),),
+                    )
+                    for message_id in json.loads(message_ids)
+                }
+            )
+        )
     ids: set[int] = set()
     for message_ids, message_id in db.execute(
         """SELECT message_ids, message_id FROM deliveries
@@ -1610,6 +1628,15 @@ def mark_export_deleted(
             WHERE destination = ? AND message_id = ?""",
             ((str(destination), mid) for mid in message_ids),
         )
+        if export_key.startswith("test:"):
+            db.execute(
+                "DELETE FROM telegram_test_parts WHERE destination = ?",
+                (str(destination),),
+            )
+            db.execute(
+                "DELETE FROM channel_exports WHERE destination = ? AND export_key = ?",
+                (str(destination), export_key),
+            )
 
 
 def record_problem(

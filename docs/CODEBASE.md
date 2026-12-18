@@ -188,6 +188,7 @@ and the Telethon session are managed by their libraries.
 | `publication_criteria` | Cached criteria evaluation per revision |
 | `comparison_failures` | Counted comparison failures per revision |
 | `delivery_editions`, `deliveries`, `delivery_updates`, `delivery_albums` | Staged editions, rendered parts, covered versions and media |
+| `channel_exports` | Export statistics or last-news control anchor, optional separate problem notice, unread/read/delete status |
 | `telegram_test_parts` | Test-run journal |
 | `telegram_reaction_targets`, `telegram_reaction_observations` | Reaction mapping and history |
 | `trash_agreements` | Unmarked trash deletions; ignored when the publication has a completed questionnaire label or the revision has an explicit trash reaction |

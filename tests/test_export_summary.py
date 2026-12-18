@@ -6,13 +6,19 @@ import pytest
 from gleanerd.app import export_digest
 from gleanerd.config import load_config
 from gleanerd.export.delivery import stage_edition
-from gleanerd.export.telegram import DigestPart, RejectDelivery, RetryDelivery
+from gleanerd.export.telegram import (
+    DigestPart,
+    RejectDelivery,
+    RetryDelivery,
+    UncertainDelivery,
+)
 from gleanerd.publications import Publication
 from gleanerd.storage import (
     Source,
     Story,
     open_database,
     pending_publications,
+    record_problem,
     record_processing_time,
     save_processing_result,
     save_publication,
@@ -81,9 +87,16 @@ class Reader:
 
 
 class Bot:
-    def __init__(self, failures=()):
+    def __init__(self, failures=(), keyboard_failures=()):
         self.sent = []
+        self.keyboards = []
         self.failures = list(failures)
+        self.keyboard_failures = list(keyboard_failures)
+
+    def set_keyboard(self, destination, message_id, keyboard):
+        if self.keyboard_failures:
+            raise self.keyboard_failures.pop(0)
+        self.keyboards.append((destination, message_id, keyboard))
 
     def send(self, destination, html):
         if self.failures:
@@ -177,12 +190,74 @@ def test_next_summary_counts_only_since_the_previous_export(tmp_path):
 
 def test_disabled_summary_still_marks_channel_unread(tmp_path):
     config = _config(tmp_path, "summary = false")
-    _stage(tmp_path, "first", ["one"])
+    _stage(tmp_path, "first", ["one", "two"])
     reader, bot = Reader(), Bot()
 
     _export(tmp_path, config, reader, bot)
     assert bot.sent == []
+    from gleanerd.export.bot import summary_keyboard
+    from gleanerd.export.summary import top_link
+
+    assert bot.keyboards == [
+        (DESTINATION, 102, summary_keyboard(top_link(DESTINATION)))
+    ]
     assert reader.marked == [DESTINATION]
+    with closing(open_database(tmp_path / "gleanerd.sqlite3")) as db:
+        row = db.execute(
+            "SELECT summary_html, summary_message_id, summary_status FROM channel_exports"
+        ).fetchone()
+        assert tuple(row) == (None, 102, "sent")
+    _export(tmp_path, config, reader, bot)
+    assert len(bot.keyboards) == 1
+
+
+def test_problem_notice_not_duplicated_when_buttons_retry(tmp_path):
+    config = _config(tmp_path, "summary = false\nreport_problems = true")
+    _stage(tmp_path, "first", ["one"])
+    with closing(open_database(tmp_path / "gleanerd.sqlite3")) as db:
+        record_problem(
+            db,
+            "send_backoff",
+            "Fixture issue",
+            occurred_at=NOW,
+            destination=DESTINATION,
+        )
+    reader, bot = Reader(), Bot(keyboard_failures=[UncertainDelivery("fixture")])
+    _export(tmp_path, config, reader, bot)
+    assert len(bot.sent) == 1
+    assert bot.sent[0][1].startswith("<b>Problems</b>")
+    assert "Export summary" not in bot.sent[0][1]
+    assert bot.keyboards == []
+    with closing(open_database(tmp_path / "gleanerd.sqlite3")) as db:
+        row = db.execute(
+            "SELECT summary_status, problem_status, problem_message_id FROM channel_exports"
+        ).fetchone()
+        assert tuple(row) == ("pending", "sent", 901)
+    _export(tmp_path, config, reader, bot)
+    assert len(bot.sent) == 1
+    assert bot.keyboards[0][:2] == (DESTINATION, 101)
+
+
+def test_rejected_problem_notice_still_attaches_buttons(tmp_path):
+    config = _config(tmp_path, "summary = false\nreport_problems = true")
+    _stage(tmp_path, "first", ["one"])
+    with closing(open_database(tmp_path / "gleanerd.sqlite3")) as db:
+        record_problem(
+            db,
+            "send_backoff",
+            "Fixture issue",
+            occurred_at=NOW,
+            destination=DESTINATION,
+        )
+    reader, bot = Reader(), Bot(failures=[RejectDelivery("fixture")])
+    _export(tmp_path, config, reader, bot)
+    assert bot.sent == []
+    assert bot.keyboards[0][:2] == (DESTINATION, 101)
+    with closing(open_database(tmp_path / "gleanerd.sqlite3")) as db:
+        row = db.execute(
+            "SELECT summary_status, problem_status FROM channel_exports"
+        ).fetchone()
+        assert tuple(row) == ("sent", "rejected")
 
 
 def test_failed_summary_is_retried_once_without_delaying_unread_mark(tmp_path):
@@ -374,3 +449,31 @@ def test_problems_stay_out_of_summaries_by_default(tmp_path):
 
     ((_, html),) = bot.sent
     assert "Problems" not in html
+
+
+def test_controls_use_last_confirmed_album_member(tmp_path):
+    from gleanerd.export.summary import close_exports, record_finished_editions
+
+    _stage(tmp_path, "first", ["one", "two"])
+    reader, bot = Reader(), Bot()
+    with closing(open_database(tmp_path / "gleanerd.sqlite3")) as db:
+        db.execute(
+            "UPDATE deliveries SET status='sent', message_id=103, message_ids='[103,104,105]' WHERE rowid=(SELECT max(rowid) FROM deliveries)"
+        )
+        db.execute(
+            "UPDATE deliveries SET status='sent', message_id=101, message_ids='[101,102]' WHERE rowid=(SELECT min(rowid) FROM deliveries)"
+        )
+        record_finished_editions(db, {"news.tech": DESTINATION}, now=NOW, summary=False)
+        assert close_exports(db, reader, bot) == ()
+    assert bot.sent == []
+    assert bot.keyboards[0][:2] == (DESTINATION, 105)
+
+
+def test_editing_identical_buttons_is_idempotent(monkeypatch):
+    from gleanerd.export.bot import BotSender
+
+    def unchanged(*args, **kwargs):
+        raise RejectDelivery("Bad Request: message is not modified")
+
+    monkeypatch.setattr(BotSender, "_request", unchanged)
+    BotSender("123:test").set_keyboard(DESTINATION, 101, {})

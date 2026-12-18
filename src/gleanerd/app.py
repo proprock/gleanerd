@@ -723,12 +723,14 @@ def _close_test_export(
     now: datetime,
 ) -> None:
     """Summarize a test export like a regular one and journal the summary."""
-    first = db.execute(
-        """SELECT message_ids FROM telegram_test_parts
-        WHERE message_ids IS NOT NULL ORDER BY part_number LIMIT 1"""
-    ).fetchone()
-    if first is None:
+    last = db.execute(
+        """SELECT max(ids.value) FROM telegram_test_parts p
+        JOIN json_each(p.message_ids) ids WHERE p.destination = ?""",
+        (destination,),
+    ).fetchone()[0]
+    if last is None:
         return
+    export_key = f"test:{now.isoformat()}"
     exported = db.execute(
         """SELECT count(DISTINCT story_id || '/' || number)
         FROM telegram_reaction_targets WHERE is_test = 1 AND active = 1"""
@@ -737,19 +739,37 @@ def _close_test_export(
         record_export(
             db,
             destination,
-            f"test:{now.isoformat()}",
+            export_key,
             None,
             now=now,
             exported=exported,
             summary=config.export_summary,
+            last_message_id=last,
         )
-    for message_id in _close_exports(db, config, sender, None):
-        db.execute(
-            """INSERT INTO telegram_test_parts (part_number, destination, message_ids)
-            VALUES ((SELECT coalesce(max(part_number), 0) + 1 FROM telegram_test_parts),
-                    ?, ?)""",
-            (destination, json.dumps([message_id])),
-        )
+    _close_exports(db, config, sender, None)
+    _journal_test_summaries(db)
+
+
+def _journal_test_summaries(db: Connection) -> None:
+    """Add only separate, confirmed test summaries missing from the undo journal."""
+    with write_transaction(db):
+        for destination, message_id in db.execute(
+            """SELECT c.destination, c.summary_message_id FROM channel_exports c
+            WHERE c.export_key LIKE 'test:%' AND c.summary_html IS NOT NULL
+            AND c.summary_status = 'sent' AND c.deleted_at IS NULL
+            AND c.summary_message_id IS NOT NULL
+            AND NOT EXISTS (
+                SELECT 1 FROM telegram_test_parts p JOIN json_each(p.message_ids) ids
+                WHERE p.destination = CAST(c.destination AS INTEGER)
+                AND ids.value = c.summary_message_id
+            )"""
+        ):
+            db.execute(
+                """INSERT INTO telegram_test_parts (part_number, destination, message_ids)
+                VALUES ((SELECT coalesce(max(part_number), 0) + 1 FROM telegram_test_parts),
+                        ?, ?)""",
+                (int(destination), json.dumps([message_id])),
+            )
 
 
 def undo_test_digest(
@@ -766,6 +786,7 @@ def undo_test_digest(
         closing(open_database(database)) as db,
         ExitStack() as stack,
     ):
+        _journal_test_summaries(db)
         if confirmed_removed:
             with write_transaction(db):
                 for row in db.execute(
@@ -928,11 +949,9 @@ def _run_export(
                         db, slot or _manual_edition_key(parts), parts, now=now
                     )
         result = DispatchResult()
-        # With a bot to send summaries, a new export to a channel waits for the
-        # previous summary; held parts go in the second round, once it is sent.
-        held = config.export_summary and (
-            bot is not None or bool(os.environ.get("GLEANERD_TELEGRAM_BOT_TOKEN"))
-        )
+        # With a bot, a new export waits for the previous export's controls.
+        # Held parts go in the second round once the controls are available.
+        held = bot is not None or bool(os.environ.get("GLEANERD_TELEGRAM_BOT_TOKEN"))
         for round_number in range(2):
             ready = ready_to_send(db, clock(), after_summaries=held)
             handled = result.sent + result.retried + result.uncertain + result.rejected
@@ -977,7 +996,7 @@ def _close_exports(
 ) -> tuple[int, ...]:
     if not isinstance(reader, UnreadMarker):
         raise ConfigError("The Telegram sender cannot mark a channel unread.")
-    if bot is None and config.export_summary:
+    if bot is None:
         token = os.environ.get("GLEANERD_TELEGRAM_BOT_TOKEN")
         bot = BotSender(token) if token else None
     return close_exports(

@@ -187,10 +187,18 @@ class BotSender:
     def set_keyboard(
         self, chat_id: int, message_id: int, keyboard: dict[str, object]
     ) -> None:
-        self._request(
-            "editMessageReplyMarkup",
-            {"chat_id": chat_id, "message_id": message_id, "reply_markup": keyboard},
-        )
+        try:
+            self._request(
+                "editMessageReplyMarkup",
+                {
+                    "chat_id": chat_id,
+                    "message_id": message_id,
+                    "reply_markup": keyboard,
+                },
+            )
+        except RejectDelivery as error:
+            if "message is not modified" not in str(error).casefold():
+                raise
 
     def _request(
         self,

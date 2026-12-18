@@ -23,12 +23,19 @@ from gleanerd.export.telegram import (
     TelegramAuthenticationError,
     UncertainDelivery,
 )
-from gleanerd.storage import claim_problems, write_transaction
+from gleanerd.storage import claim_problems, export_message_ids, write_transaction
 
 
 @runtime_checkable
 class UnreadMarker(Protocol):
     def mark_unread(self, destination: Destination, /) -> None: ...
+
+
+@runtime_checkable
+class KeyboardSetter(Protocol):
+    def set_keyboard(
+        self, chat_id: int, message_id: int, keyboard: dict[str, object]
+    ) -> None: ...
 
 
 def _timestamp(moment: datetime) -> str:
@@ -115,19 +122,26 @@ def summary_html(
             f"{_duration(total_ms / processed)} each, longest {_duration(longest_ms)}"
         )
     text = "\n".join(lines)
-    if problems and (found := claim_problems(db, int(destination), reported_at=now)):
-        text += "\n\n<b>Problems</b>\n" + "\n".join(
-            escape(
-                f"{_PROBLEMS.get(kind, kind)} ×{count}. Last: {message}", quote=False
-            )
-            for kind, count, message in found
-        )
+    if problems and (notice := _problem_html(db, destination, now)):
+        text += "\n\n" + notice
     if topics is not None:
         text += "\n\n" + _unread_line(db, destination)
     return text
 
 
 _PROBLEMS = {"send_backoff": "Sending retried with a growing pause"}
+
+
+def _problem_html(
+    db: Connection, destination: Destination, now: datetime
+) -> str | None:
+    found = claim_problems(db, int(destination), reported_at=now)
+    if not found:
+        return None
+    return "<b>Problems</b>\n" + "\n".join(
+        escape(f"{_PROBLEMS.get(kind, kind)} ×{count}. Last: {message}", quote=False)
+        for kind, count, message in found
+    )
 
 
 def _unread_line(db: Connection, destination: Destination) -> str:
@@ -176,6 +190,7 @@ def record_export(
     exported: int,
     summary: bool,
     problems: bool = False,
+    last_message_id: int | None = None,
 ) -> None:
     """Journal a finished export once, before any summary or mark is sent."""
     html = (
@@ -185,16 +200,29 @@ def record_export(
         if summary
         else None
     )
+    if not summary and last_message_id is None:
+        last_message_id = max(
+            export_message_ids(db, int(destination), export_key), default=None
+        )
+    problem = (
+        _problem_html(db, destination, now)
+        if problems and not summary and last_message_id is not None
+        else None
+    )
     db.execute(
         """INSERT OR IGNORE INTO channel_exports
-        (destination, export_key, finished_at, summary_html, summary_status)
-        VALUES (?, ?, ?, ?, ?)""",
+        (destination, export_key, finished_at, summary_html, summary_status,
+         summary_message_id, problem_html, problem_status)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
         (
             str(destination),
             export_key,
             _timestamp(now),
             html,
-            "pending" if summary else "disabled",
+            "pending" if summary or last_message_id is not None else "disabled",
+            last_message_id if not summary else None,
+            problem,
+            "pending" if problem else None,
         ),
     )
 
@@ -259,23 +287,99 @@ def close_exports(
 
     The unread mark does not wait for a summary: news in a channel is enough.
 
-    Returns the message IDs of summaries sent now.
+    Returns the message IDs of standalone summaries sent now.
     """
     sent: list[int] = []
     pending = db.execute(
-        """SELECT destination, export_key, summary_html
+        """SELECT destination, export_key, summary_html, summary_message_id,
+               problem_html, problem_status
         FROM channel_exports
-        WHERE summary_status = 'pending' ORDER BY finished_at"""
+        WHERE summary_status = 'pending' AND deleted_at IS NULL ORDER BY finished_at"""
     ).fetchall()
-    for destination, export_key, html in pending:
+    for destination, export_key, html, anchor, problem, problem_status in pending:
         if bot is None:
             log(
                 "export_summary",
-                f"{len(pending)} export summaries are waiting: set "
-                "GLEANERD_TELEGRAM_BOT_TOKEN or disable export.telegram.summary.",
+                f"{len(pending)} export controls are waiting: set "
+                "GLEANERD_TELEGRAM_BOT_TOKEN.",
                 level="WARN",
             )
             break
+        if html is None:
+            # A notice is sent before the buttons so it can be journaled and
+            # deleted with the export before an owner can press those buttons.
+            if problem_status == "pending":
+                try:
+                    notice_id = bot.send(int(destination), problem)
+                except (RetryDelivery, TelegramAuthenticationError) as error:
+                    log(
+                        "export_summary",
+                        f"Problem notice for export '{export_key}' will be retried. {error}",
+                        level="WARN",
+                        source_id=destination,
+                        source_title=title_for(destination) if title_for else None,
+                    )
+                    break
+                except (RejectDelivery, UncertainDelivery) as error:
+                    status = (
+                        "rejected" if isinstance(error, RejectDelivery) else "uncertain"
+                    )
+                    _set(db, destination, export_key, problem_status=status)
+                    log(
+                        "export_summary",
+                        f"Problem notice for export '{export_key}' {status}. {error}",
+                        level="ERROR",
+                        source_id=destination,
+                        source_title=title_for(destination) if title_for else None,
+                    )
+                else:
+                    _set(
+                        db,
+                        destination,
+                        export_key,
+                        problem_status="sent",
+                        problem_message_id=notice_id,
+                    )
+            if not isinstance(bot, KeyboardSetter):
+                log(
+                    "export_summary",
+                    f"Export '{export_key}' requires a bot capable of attaching buttons.",
+                    level="WARN",
+                    source_id=destination,
+                    source_title=title_for(destination) if title_for else None,
+                )
+                break
+            try:
+                bot.set_keyboard(
+                    int(destination),
+                    anchor,
+                    summary_keyboard(top_link(destination), delete=delete),
+                )
+            except (
+                RetryDelivery,
+                TelegramAuthenticationError,
+                UncertainDelivery,
+            ) as error:
+                log(
+                    "export_summary",
+                    f"Buttons for export '{export_key}' will be retried. {error}",
+                    level="WARN",
+                    source_id=destination,
+                    source_title=title_for(destination) if title_for else None,
+                )
+                break
+            except RejectDelivery as error:
+                log(
+                    "export_summary",
+                    f"Buttons for export '{export_key}' rejected. {error}",
+                    level="ERROR",
+                    source_id=destination,
+                    source_title=title_for(destination) if title_for else None,
+                )
+                _set(db, destination, export_key, summary_status="rejected")
+                continue
+            _set(db, destination, export_key, summary_status="sent")
+            continue
         try:
             message_id = (
                 bot.send(
@@ -319,7 +423,7 @@ def close_exports(
     unmarked = [
         row[0]
         for row in db.execute(
-            "SELECT DISTINCT destination FROM channel_exports WHERE unread_at IS NULL"
+            "SELECT DISTINCT destination FROM channel_exports WHERE unread_at IS NULL AND deleted_at IS NULL"
         )
     ]
     for destination in unmarked:
@@ -361,7 +465,7 @@ def has_open_exports(db: Connection) -> bool:
     return (
         db.execute(
             """SELECT 1 FROM channel_exports
-            WHERE summary_status = 'pending' OR unread_at IS NULL LIMIT 1"""
+            WHERE deleted_at IS NULL AND (summary_status = 'pending' OR unread_at IS NULL) LIMIT 1"""
         ).fetchone()
         is not None
     )

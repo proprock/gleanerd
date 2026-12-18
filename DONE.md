@@ -1,5 +1,19 @@
 # Completed tasks
 
+- [x] **L133 Terra | Attach export controls to the last news when statistics are disabled**
+
+  Owner request: `export.telegram.summary = false` suppresses statistics,
+  while the service bot attaches Top and the configured read/delete controls
+  to the last confirmed news message. With `report_problems`, an actual
+  problem gets a separately journaled notice without statistics. With
+  `summary = true` the existing statistics message carries the controls.
+  Schema 45 adds the problem notice journal; attachment retries are idempotent
+  and deletion retains the message with controls until last, saving all news
+  reactions. Test exports journal only their actual separate messages; their
+  controls remove the test sample. Tests cover both modes, albums, problem
+  notice retries, deletion order, and test undo. Full offline suite: 709 passed,
+  3 skipped.
+
 - [x] **L129 Terra | Give every log line a timestamp and one common format**
 
   Owner-approved operational format: ISO 8601 local timestamp with timezone,

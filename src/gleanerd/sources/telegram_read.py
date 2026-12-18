@@ -185,10 +185,18 @@ async def delete_export(
 ) -> bool:
     """Save the owner's reactions on an export, then delete it and its summary.
 
-    The summary with its button goes last, so after a Telegram limit the button
-    stays for another press. Returns whether the export is gone.
+    The message carrying the button goes last, so after a Telegram limit the
+    button stays for another press. Returns whether the export is gone.
     """
     ids = export_message_ids(db, destination, export_key)
+    problem = db.execute(
+        """SELECT problem_message_id FROM channel_exports
+        WHERE destination = ? AND export_key = ?""",
+        (str(destination), export_key),
+    ).fetchone()
+    delete_ids = ids
+    if problem is not None and problem[0] is not None:
+        delete_ids = (*ids, problem[0])
     now = datetime.now(UTC).isoformat()
     readings: dict[int, str | None] = {}
     try:
@@ -221,7 +229,12 @@ async def delete_export(
             }
             record_reactions(db, destination, followed, readings, now)
         await _delete_all(
-            client, channel, ids, summary_message_id, sleep, destination=destination
+            client,
+            channel,
+            delete_ids,
+            summary_message_id,
+            sleep,
+            destination=destination,
         )
     except (FloodWaitError, RPCError, ValueError) as error:
         log(
@@ -591,9 +604,10 @@ async def _delete_all(
     destination: int,
     stage: str = "telegram_read",
 ) -> None:
-    """Delete messages in chunks, then the summary with its button last."""
-    for start in range(0, len(ids), _DELETE_CHUNK):
-        chunk = list(ids[start : start + _DELETE_CHUNK])
+    """Delete messages in chunks, then the message carrying the button last."""
+    other_ids = list(dict.fromkeys(mid for mid in ids if mid != summary_message_id))
+    for start in range(0, len(other_ids), _DELETE_CHUNK):
+        chunk = other_ids[start : start + _DELETE_CHUNK]
         await _patiently(
             f"deleting {len(chunk)} messages",
             lambda chunk=chunk: client.delete_messages(channel, chunk),

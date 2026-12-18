@@ -312,7 +312,7 @@ of that channel lists the problems not yet shown under «Problems», grouped by
 kind with the latest message; a problem without a channel goes to the next
 summary of any channel.
 
-`summary` (true by default) makes the bot post a short summary below each
+`summary` (true by default) makes the bot post a short statistics message below each
 nonempty export in every channel: publications decided, duplicates and
 rejections in the channel's topics since the previous export to that channel
 (a test export counts every topic) and news exported to it, each line only
@@ -324,13 +324,18 @@ not yet marked read, this one included, of all sent to the channel. A new
 export to a channel waits until the previous export's summary is posted, so
 each summary stays below its own news. A publication counts once it has a decision, so a
 received publication still waiting for processing appears in a later summary. It needs
-`GLEANERD_TELEGRAM_BOT_TOKEN` and the bot as a channel admin; without the token
-the summary waits and is retried. Independently of this option, the reader
-session marks each channel with new news as unread, because posts sent through
-the reader's own account do not raise its unread counter. The test export does
-the same, and `--undo-test-digest` also removes its summary.
+`GLEANERD_TELEGRAM_BOT_TOKEN` and the bot as a channel admin.
+With `summary = false`, the bot attaches the same controls to the last
+confirmed news message of the export instead of posting statistics. If
+`report_problems = true` and there are problems, the bot posts a separate
+problem-only notice and journals it for deletion with that export. The
+controls require the service bot in either mode and wait if it is unavailable.
+The reader session independently marks each channel with new news as unread,
+because posts sent through the reader's own account do not raise its unread
+counter. Test exports use the same controls; `--undo-test-digest` also removes
+any separate summary.
 
-Below the summary are two buttons: «⏫ Top» opens the top of the channel (its
+The export controls have two buttons: «⏫ Top» opens the top of the channel (its
 first message, the channel-creation notice that exports never delete), and
 «✅ Mark read». The listener answers it (it
 holds the reader session, so it must be running): the reader's press marks
@@ -349,8 +354,8 @@ channel not yet deleted that finished no later than this one, oldest first
 and this one last. Its confirmation, «⚠️ Delete N exports», names their
 number and expires after 30 seconds. «Cancel» or an expired confirmation
 restores the buttons. For each export it marks the sources read, saves the
-owner's reactions, deletes the messages and albums, then the summary with
-its button. Saved reactions still count as topic examples and in the rule
+owner's reactions, deletes the other messages, albums and any problem notice,
+then the message carrying the buttons last. Saved reactions still count as topic examples and in the rule
 review. If Telegram does not return the messages of an export, it is left
 in place and its saved reactions are retained. A Telegram limit or error stops it, the summary of
 the pressed export keeps its buttons, and the reply states how many exports

@@ -737,3 +737,71 @@ def test_test_export_sends_every_selected_story_in_its_own_message(
     shown = [[name for name in names if name in html] for html in sent]
     assert all(len(found) == 1 for found in shown)
     assert sorted(found for (found,) in shown) == names
+
+
+@pytest.mark.export_close
+@pytest.mark.parametrize("summary", [False, True])
+def test_test_export_undo_only_journals_its_own_messages(
+    tmp_path, monkeypatch, summary
+):
+    import json
+
+    from gleanerd.app import _close_test_export
+    from gleanerd.config import Config
+    from gleanerd.export.bot import BotSender
+
+    calls = []
+
+    def request(self, method, data, **kwargs):
+        calls.append((method, data))
+        return {"message_id": 900 + len(calls)}
+
+    monkeypatch.setattr(BotSender, "_request", request)
+    monkeypatch.setenv("GLEANERD_TELEGRAM_BOT_TOKEN", "123:fixture")
+
+    class Sender:
+        def __init__(self):
+            self.deleted = []
+
+        def send(self, destination, html):
+            raise AssertionError("Unexpected reader message")
+
+        def mark_unread(self, destination):
+            pass
+
+        def delete_messages(self, destination, ids):
+            self.deleted.extend(ids)
+
+    sender = Sender()
+    with closing(open_database(tmp_path / "gleanerd.sqlite3")) as db:
+        db.execute(
+            """INSERT INTO channel_exports
+            (destination, export_key, finished_at, summary_status, summary_html)
+            VALUES ('-100999', 'real:previous', ?, 'pending', 'Other summary')""",
+            (NOW.isoformat(),),
+        )
+        db.executemany(
+            "INSERT INTO telegram_test_parts VALUES (?, ?, ?)",
+            [
+                (1, DESTINATION, json.dumps([101])),
+                (2, DESTINATION, json.dumps([102, 103])),
+            ],
+        )
+        _close_test_export(
+            db, Config(export_summary=summary), sender, DESTINATION, now=NOW
+        )
+        journal = [
+            json.loads(row[0])
+            for row in db.execute(
+                "SELECT message_ids FROM telegram_test_parts ORDER BY part_number"
+            )
+        ]
+    assert journal == ([[101], [102, 103], [902]] if summary else [[101], [102, 103]])
+    assert calls[0][0] == "sendMessage" and calls[0][1]["chat_id"] == -100999
+    if summary:
+        assert calls[1][0] == "sendMessage"
+    else:
+        assert calls[1][0] == "editMessageReplyMarkup"
+        assert calls[1][1]["message_id"] == 103
+    assert undo_test_digest(data_dir=tmp_path, sender=sender) == (4 if summary else 3)
+    assert sender.deleted == ([902, 102, 103, 101] if summary else [102, 103, 101])
