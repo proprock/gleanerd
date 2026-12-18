@@ -1,5 +1,12 @@
 # Completed tasks
 
+- [x] **2026-12-18 | Audit the project and prepare the next implementation queue**
+
+  [Audit of `87185e4`](report-20261218.md) with synthetic reproductions,
+  offline baseline, performance checks and proposed contributor rules.
+  [A01–A23](TODO.md#audit-20261218) are open. No runtime, configuration,
+  database, deployment or contributor-policy change was made.
+
 - [x] **L133 Terra | Attach export controls to the last news when statistics are disabled**
 
   Owner request: `export.telegram.summary = false` suppresses statistics,
