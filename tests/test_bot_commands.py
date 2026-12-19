@@ -2,6 +2,7 @@ import asyncio
 import json
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import cast
 
 import pytest
@@ -130,59 +131,81 @@ def test_info_marks_a_channel_whose_telegram_count_differs(db):
 
 
 class _Reader:
-    """Telegram holds every message ID not listed in ``gone``."""
+    """The dialog list reports ``unread`` per channel; ``held`` is each channel's total."""
 
-    def __init__(self, gone=(), flood_on=None, flood_seconds=30, floods=None):
-        self.gone = set(gone)
+    def __init__(self, unread=None, held=None, flood_on=None, flood_seconds=30):
+        self.unread = unread or {}
+        self.held = held or {}
         self.flood_on = flood_on
         self.flood_seconds = flood_seconds
-        # Floods raised before the channel answers; None means every request.
-        self.floods = floods
-        self.requests = []
+        self.floods = None
+        self.dialog_requests = 0
+        self.held_requests = []
+
+    async def iter_dialogs(self):
+        self.dialog_requests += 1
+        yield SimpleNamespace(id=-1009, unread_count=77)
+        for destination, count in self.unread.items():
+            yield SimpleNamespace(id=destination, unread_count=count)
 
     async def get_input_entity(self, destination):
         return destination
 
-    async def get_messages(self, channel, *, ids):
+    async def get_messages(self, channel, *, limit):
+        assert limit == 0
         if channel == self.flood_on and self.floods != 0:
             if self.floods is not None:
                 self.floods -= 1
             raise FloodWaitError(None, self.flood_seconds)
-        self.requests.append((channel, len(ids)))
-        return [None if item in self.gone else object() for item in ids]
+        self.held_requests.append(channel)
+        return SimpleNamespace(total=self.held[channel])
 
 
 async def _no_sleep(_):
     return None
 
 
-def test_telegram_check_asks_once_per_hundred_messages_and_counts_survivors(db):
+def test_unread_counts_come_from_the_dialog_list_without_asking_each_channel(db):
     _send(db, _POLITICS, "e1", list(range(1, 251)))
     _send(db, _SOCIETY, "e1", [1000, 1001])
-    stocks = channel_stocks(db, [_POLITICS, _SOCIETY])
-    reader = _Reader(gone={5, 6, 1001})
+    stocks = channel_stocks(db, [_POLITICS, _SOCIETY, _SPAM])
+    reader = _Reader(unread={_POLITICS: 248, _SOCIETY: 2, _SPAM: 0})
 
     live = asyncio.run(count_in_telegram(reader, stocks, sleep=_no_sleep))
 
-    assert live == {_POLITICS: 248, _SOCIETY: 1}
-    assert reader.requests == [
-        (_POLITICS, 100),
-        (_POLITICS, 100),
-        (_POLITICS, 50),
-        (_SOCIETY, 2),
-    ]
+    assert live == {_POLITICS: 248, _SOCIETY: 2, _SPAM: 0}
+    assert reader.dialog_requests == 1 and reader.held_requests == []
 
 
-def test_flood_wait_leaves_the_rest_unchecked_instead_of_retrying(db):
+def test_a_zero_or_missing_dialog_count_falls_back_to_the_messages_a_channel_holds(
+    db,
+):
+    _send(db, _POLITICS, "e1", [1, 2, 3])
+    _send(db, _SOCIETY, "e1", [10, 11])
+    stocks = channel_stocks(db, [_POLITICS, _SOCIETY, _SPAM])
+    reader = _Reader(unread={_POLITICS: 0, _SPAM: 0}, held={_POLITICS: 3, _SOCIETY: 1})
+
+    live = asyncio.run(count_in_telegram(reader, stocks, sleep=_no_sleep))
+
+    # The empty trash channel needs no second question.
+    assert live == {_POLITICS: 3, _SOCIETY: 1, _SPAM: 0}
+    assert reader.held_requests == [_POLITICS, _SOCIETY]
+
+
+def test_an_unreadable_dialog_list_leaves_every_channel_unchecked(db):
     _send(db, _POLITICS, "e1", [1])
-    _send(db, _SOCIETY, "e1", [2])
-    stocks = channel_stocks(db, [_POLITICS, _SOCIETY])
-    reader = _Reader(flood_on=_POLITICS)
+    stocks = channel_stocks(db, [_POLITICS])
+    reader = _Reader()
+
+    async def failing():
+        raise FloodWaitError(None, 30)
+        yield
+
+    reader.iter_dialogs = failing
 
     live = asyncio.run(count_in_telegram(reader, stocks, sleep=_no_sleep))
 
-    assert live == {_POLITICS: None, _SOCIETY: None}
-    assert reader.requests == []
+    assert live == {_POLITICS: None}
 
 
 def _log(directory, name, lines):
@@ -361,7 +384,7 @@ def test_commands_repeat_no_faster_than_the_gap_and_reuse_a_fresh_telegram_check
     db, tmp_path
 ):
     _send(db, _POLITICS, "e1", [1, 2])
-    reader = _Reader()
+    reader = _Reader(unread={_POLITICS: 2})
     clock = _Clock()
     commands = OwnerCommands(
         reader, db, _CONFIG, tmp_path, clock=clock, now=lambda: _NOW, sleep=_no_sleep
@@ -378,9 +401,9 @@ def test_commands_repeat_no_faster_than_the_gap_and_reuse_a_fresh_telegram_check
     assert first and "Политота.Политика  2 (1)" in first
     assert again is None
     assert cached == first
-    assert fresh and "3 (2)" in fresh
+    assert fresh and "3 (2)" in fresh and "⚠ Telegram: 2" in fresh
     # two checks: the first, and the one after a new export changed the stock
-    assert [count for _, count in reader.requests] == [2, 3]
+    assert reader.dialog_requests == 2
 
 
 def test_info_leaves_out_empty_channels_unless_telegram_still_holds_messages(db):
@@ -411,32 +434,40 @@ def test_a_short_flood_wait_is_waited_out_once_and_the_check_goes_on(db):
     _send(db, _POLITICS, "e1", [1, 2])
     _send(db, _SOCIETY, "e1", [3])
     stocks = channel_stocks(db, [_POLITICS, _SOCIETY])
-    reader = _Reader(flood_on=_POLITICS, floods=1)
+    reader = _Reader(held={_POLITICS: 2, _SOCIETY: 1}, flood_on=_POLITICS)
+    reader.floods = 1
     waits, sleep = _sleeps()
 
     live = asyncio.run(count_in_telegram(reader, stocks, sleep=sleep))
 
     assert live == {_POLITICS: 2, _SOCIETY: 1}
-    assert waits[0] == 31 and set(waits[1:]) == {1.0}
+    assert waits == [31]
 
 
-def test_a_second_or_long_flood_wait_ends_the_check_without_waiting_again(db):
+def test_a_second_or_long_flood_wait_ends_the_fallback_but_keeps_dialog_counts(db):
     _send(db, _POLITICS, "e1", [1])
     _send(db, _SOCIETY, "e1", [3])
-    stocks = channel_stocks(db, [_POLITICS, _SOCIETY])
+    _send(db, _SPAM, "e1", [5])
+    stocks = channel_stocks(db, [_POLITICS, _SOCIETY, _SPAM])
+    unread = {_POLITICS: 0, _SPAM: 1}
 
     again = _sleeps()
     twice = asyncio.run(
-        count_in_telegram(_Reader(flood_on=_POLITICS), stocks, sleep=again[1])
+        count_in_telegram(
+            _Reader(unread=unread, flood_on=_POLITICS), stocks, sleep=again[1]
+        )
     )
     long = _sleeps()
     over = asyncio.run(
         count_in_telegram(
-            _Reader(flood_on=_POLITICS, flood_seconds=300), stocks, sleep=long[1]
+            _Reader(unread=unread, flood_on=_POLITICS, flood_seconds=300),
+            stocks,
+            sleep=long[1],
         )
     )
 
-    assert twice == over == {_POLITICS: None, _SOCIETY: None}
+    expected = {_POLITICS: None, _SOCIETY: None, _SPAM: 1}
+    assert twice == over == expected
     assert again[0] == [31] and long[0] == []
 
 

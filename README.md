@@ -372,13 +372,15 @@ the owner only; other senders and other commands get no reply. Set
   undeleted, with the number of exports (batches) they come from, empty
   channels left out and the trash
   channel last: `Политота.Политика  750 (15)`. The count comes from the
-  database. It is checked against Telegram by asking for the recorded messages
-  by ID (one request per 100 messages, a second apart). A channel where
-  Telegram holds a different number is marked `⚠ Telegram: N`. A flood wait of
-  up to a minute is waited out once per check; after a longer or second one the
-  remaining channels are answered from the database and marked `· DB only`. A
-  check is reused for 60 s while nothing changed, and the same command is
-  answered at most every 5 s.
+  database. It is checked against Telegram with the unread count of each
+  channel in the reader's dialog list (one to three requests for all
+  channels). Where that count is zero but the database holds messages, the
+  channel is asked for the number of messages it holds instead. A channel where
+  Telegram's number differs is marked `⚠ Telegram: N`. A flood wait of up to a
+  minute is waited out once; after a longer or second one the channels not yet
+  counted are answered from the database and marked `· DB only`. A check is
+  reused for 60 s while nothing changed, and the same command is answered at
+  most every 5 s.
 - `/status` shows the listener, the last scheduled cycle (`⚠` after one
   hour), the model endpoint, failing sources, the delivery queue, problems not
   yet reported, and the warnings and errors of the last 24 hours counted by

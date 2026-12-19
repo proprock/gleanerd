@@ -28,10 +28,6 @@ from gleanerd.diagnostics import describe, log
 from gleanerd.export.delivery import delivery_status
 from gleanerd.storage import source_health
 
-# Telegram returns at most this many messages for one request by IDs.
-_ID_CHUNK = 100
-# Pause between Telegram requests of one check, against flood limits.
-_REQUEST_PAUSE = 1.0
 # A check waits out one flood wait up to this long, then goes on.
 _MAX_FLOOD_WAIT = 60
 # A Telegram check is reused for this long, and a command is answered at most
@@ -110,29 +106,45 @@ async def count_in_telegram(
     *,
     sleep: Sleep = asyncio.sleep,
 ) -> dict[int, int | None]:
-    """How many of each channel's recorded messages Telegram still has.
+    """Each channel's unread messages as Telegram counts them.
 
-    One request per 100 messages, a second apart. A flood wait of up to a
-    minute is waited out once per check. After a longer or second one, or
-    another Telegram error, the remaining channels are left unchecked
-    (``None``): their numbers come from the database and the owner is told so.
+    The dialog list gives every channel's unread count in one to three
+    requests. Where it says nothing is unread but the database holds
+    messages, or lists no such channel, the channel is asked for the number
+    of messages it holds: with deleted-on-read exports that is the same
+    figure, and it does not depend on how Telegram counts the reader's own
+    posts. A flood wait of up to a minute is waited out once per check; after
+    a longer or second one, or another Telegram error, the channels not yet
+    counted stay ``None`` and their numbers come from the database.
     """
+    wanted = set(stocks)
     found: dict[int, int | None] = {}
-    failed = False
+    try:
+        async for dialog in client.iter_dialogs():
+            if dialog.id in wanted and dialog.id not in found:
+                found[dialog.id] = int(dialog.unread_count)
+                if len(found) == len(wanted):
+                    break
+    except (FloodWaitError, RPCError, ConnectionError) as error:
+        log(
+            "bot_commands",
+            f"The dialog list was not read; the counts come from the database. "
+            f"{describe(error)}",
+            level="WARN",
+        )
+        return dict.fromkeys(stocks)
     waited = False
+    failed = False
     for destination, stock in stocks.items():
-        if failed:
+        if not stock.message_ids or found.get(destination):
+            found.setdefault(destination, None)
+        elif failed:
             found[destination] = None
-            continue
-        alive = 0
-        try:
-            if stock.message_ids:
-                channel = await client.get_input_entity(destination)
-            for start in range(0, len(stock.message_ids), _ID_CHUNK):
-                chunk = list(stock.message_ids[start : start + _ID_CHUNK])
+        else:
+            try:
                 while True:
                     try:
-                        fetched = await client.get_messages(channel, ids=chunk)
+                        found[destination] = await _held_messages(client, destination)
                         break
                     except FloodWaitError as error:
                         if waited or error.seconds > _MAX_FLOOD_WAIT:
@@ -140,29 +152,31 @@ async def count_in_telegram(
                         waited = True
                         log(
                             "bot_commands",
-                            f"Telegram asked to wait {error.seconds} s checking "
+                            f"Telegram asked to wait {error.seconds} s counting "
                             f"channel {destination}; the check goes on after it.",
                             level="WARN",
                             source_id=destination,
                         )
                         await sleep(error.seconds + 1)
-                if not isinstance(fetched, list):
-                    raise TypeError("Telegram returned no list of messages")
-                alive += sum(1 for message in fetched if message is not None)
-                await sleep(_REQUEST_PAUSE)
-        except (FloodWaitError, RPCError, ConnectionError, TypeError) as error:
-            log(
-                "bot_commands",
-                f"Telegram check of channel {destination} stopped; the counts "
-                f"come from the database. {describe(error)}",
-                level="WARN",
-                source_id=destination,
-            )
-            failed = True
-            found[destination] = None
-        else:
-            found[destination] = alive
+            except (FloodWaitError, RPCError, ConnectionError, TypeError) as error:
+                log(
+                    "bot_commands",
+                    f"Telegram count of channel {destination} stopped; the counts "
+                    f"come from the database. {describe(error)}",
+                    level="WARN",
+                    source_id=destination,
+                )
+                failed = True
+                found[destination] = None
     return found
+
+
+async def _held_messages(client: Any, destination: int) -> int:
+    channel = await client.get_input_entity(destination)
+    held = (await client.get_messages(channel, limit=0)).total
+    if type(held) is not int:
+        raise TypeError("Telegram returned no message count")
+    return held
 
 
 def channel_names(config: Config) -> dict[int, str]:

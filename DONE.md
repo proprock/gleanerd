@@ -11,7 +11,7 @@
 
   Owner request: the bot answers the owner's private `/info` with the unread
   messages and batches of each output channel, counted from the database and
-  checked in Telegram by message ID, and `/status` with the services and the
+  checked in Telegram by the dialog list's unread counts, and `/status` with the services and the
   warnings and errors of the last 24 hours read from the log files. Offline
   tests cover parsing, ordering, the Telegram check, flood waits and the
   log counts. The live check
