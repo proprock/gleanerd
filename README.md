@@ -374,8 +374,9 @@ the owner only; other senders and other commands get no reply. Set
   channel last: `Политота.Политика  750 (15)`. The count comes from the
   database. It is checked against Telegram with the unread count of each
   channel in the reader's dialog list (one to three requests for all
-  channels). Where that count is zero but the database holds messages, the
-  channel is asked for the number of messages it holds instead. A channel where
+  channels), less the «Channel created» service message that Telegram counts as
+  unread until the channel is opened. Where that count is zero but the database holds messages, the
+  channel is asked for the number of messages it holds, less that service message, instead. A channel where
   Telegram's number differs is marked `⚠ Telegram: N`. A flood wait of up to a
   minute is waited out once; after a longer or second one the channels not yet
   counted are answered from the database and marked `· DB only`. A check is

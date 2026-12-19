@@ -111,8 +111,8 @@ async def count_in_telegram(
     The dialog list gives every channel's unread count in one to three
     requests. Where it says nothing is unread but the database holds
     messages, or lists no such channel, the channel is asked for the number
-    of messages it holds: with deleted-on-read exports that is the same
-    figure, and it does not depend on how Telegram counts the reader's own
+    of messages it holds, less the service message: with deleted-on-read
+    exports that is the same figure, and it does not depend on how Telegram counts the reader's own
     posts. A flood wait of up to a minute is waited out once per check; after
     a longer or second one, or another Telegram error, the channels not yet
     counted stay ``None`` and their numbers come from the database.
@@ -122,7 +122,14 @@ async def count_in_telegram(
     try:
         async for dialog in client.iter_dialogs():
             if dialog.id in wanted and dialog.id not in found:
-                found[dialog.id] = int(dialog.unread_count)
+                unread = int(dialog.unread_count)
+                read = getattr(
+                    getattr(dialog, "dialog", None), "read_inbox_max_id", None
+                )
+                # Until the channel is opened Telegram counts its «Channel
+                # created» service message (ID 1) as unread; the database never
+                # holds it.
+                found[dialog.id] = unread - 1 if read == 0 and unread else unread
                 if len(found) == len(wanted):
                     break
     except (FloodWaitError, RPCError, ConnectionError) as error:
@@ -176,7 +183,8 @@ async def _held_messages(client: Any, destination: int) -> int:
     held = (await client.get_messages(channel, limit=0)).total
     if type(held) is not int:
         raise TypeError("Telegram returned no message count")
-    return held
+    # The total includes the «Channel created» service message.
+    return max(held - 1, 0)
 
 
 def channel_names(config: Config) -> dict[int, str]:

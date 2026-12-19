@@ -133,8 +133,11 @@ def test_info_marks_a_channel_whose_telegram_count_differs(db):
 class _Reader:
     """The dialog list reports ``unread`` per channel; ``held`` is each channel's total."""
 
-    def __init__(self, unread=None, held=None, flood_on=None, flood_seconds=30):
+    def __init__(
+        self, unread=None, held=None, flood_on=None, flood_seconds=30, read=None
+    ):
         self.unread = unread or {}
+        self.read = read or {}
         self.held = held or {}
         self.flood_on = flood_on
         self.flood_seconds = flood_seconds
@@ -146,7 +149,11 @@ class _Reader:
         self.dialog_requests += 1
         yield SimpleNamespace(id=-1009, unread_count=77)
         for destination, count in self.unread.items():
-            yield SimpleNamespace(id=destination, unread_count=count)
+            yield SimpleNamespace(
+                id=destination,
+                unread_count=count,
+                dialog=SimpleNamespace(read_inbox_max_id=self.read.get(destination)),
+            )
 
     async def get_input_entity(self, destination):
         return destination
@@ -183,7 +190,7 @@ def test_a_zero_or_missing_dialog_count_falls_back_to_the_messages_a_channel_hol
     _send(db, _POLITICS, "e1", [1, 2, 3])
     _send(db, _SOCIETY, "e1", [10, 11])
     stocks = channel_stocks(db, [_POLITICS, _SOCIETY, _SPAM])
-    reader = _Reader(unread={_POLITICS: 0, _SPAM: 0}, held={_POLITICS: 3, _SOCIETY: 1})
+    reader = _Reader(unread={_POLITICS: 0, _SPAM: 0}, held={_POLITICS: 4, _SOCIETY: 2})
 
     live = asyncio.run(count_in_telegram(reader, stocks, sleep=_no_sleep))
 
@@ -434,7 +441,7 @@ def test_a_short_flood_wait_is_waited_out_once_and_the_check_goes_on(db):
     _send(db, _POLITICS, "e1", [1, 2])
     _send(db, _SOCIETY, "e1", [3])
     stocks = channel_stocks(db, [_POLITICS, _SOCIETY])
-    reader = _Reader(held={_POLITICS: 2, _SOCIETY: 1}, flood_on=_POLITICS)
+    reader = _Reader(held={_POLITICS: 3, _SOCIETY: 2}, flood_on=_POLITICS)
     reader.floods = 1
     waits, sleep = _sleeps()
 
@@ -480,3 +487,20 @@ def test_info_marks_each_channel_that_was_not_checked(db):
 
     assert "Политота.Политика  1 (1)</pre>" in text
     assert "Политота.Общество  1 (1)  · DB only" in text
+
+
+def test_the_unread_channel_created_service_message_is_not_counted(db):
+    _send(db, _POLITICS, "e1", [5])
+    _send(db, _SOCIETY, "e1", [6])
+    _send(db, _SPAM, "e1", [7])
+    stocks = channel_stocks(db, [_POLITICS, _SOCIETY, _SPAM])
+    # Never opened: Telegram counts the service message too. Opened: it does not.
+    reader = _Reader(
+        unread={_POLITICS: 2, _SOCIETY: 1, _SPAM: 0},
+        read={_POLITICS: 0, _SOCIETY: 9},
+        held={_SPAM: 2},
+    )
+
+    live = asyncio.run(count_in_telegram(reader, stocks, sleep=_no_sleep))
+
+    assert live == {_POLITICS: 1, _SOCIETY: 1, _SPAM: 1}
