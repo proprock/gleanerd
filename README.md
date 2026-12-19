@@ -369,7 +369,8 @@ the owner only; other senders and other commands get no reply. Set
 `GLEANERD_TELEGRAM_BOT_TOKEN` and write to the bot once.
 
 - `/info` lists the output channels by the news messages still unread and
-  undeleted, with the number of exports (batches) they come from, the trash
+  undeleted, with the number of exports (batches) they come from, empty
+  channels left out and the trash
   channel last: `Политота.Политика  750 (15)`. The count comes from the
   database. It is checked against Telegram by asking for the recorded messages
   by ID (one request per 100 messages); a channel where Telegram holds a

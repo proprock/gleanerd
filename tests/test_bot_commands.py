@@ -374,3 +374,18 @@ def test_commands_repeat_no_faster_than_the_gap_and_reuse_a_fresh_telegram_check
     assert fresh and "3 (2)" in fresh
     # two checks: the first, and the one after a new export changed the stock
     assert [count for _, count in reader.requests] == [2, 3]
+
+
+def test_info_leaves_out_empty_channels_unless_telegram_still_holds_messages(db):
+    _send(db, _POLITICS, "e1", [1])
+    stocks = channel_stocks(db, [_POLITICS, _SOCIETY, _SPAM])
+
+    quiet = render_info(_CONFIG, stocks, {_POLITICS: 1, _SOCIETY: 0, _SPAM: 0})
+    stray = render_info(_CONFIG, stocks, {_POLITICS: 1, _SOCIETY: 4, _SPAM: 0})
+    nothing = render_info(_CONFIG, channel_stocks(db, [_SOCIETY, _SPAM]), None)
+
+    assert "Политота.Общество" not in quiet and "SPAM" not in quiet
+    assert "Политота.Общество  4 (0)" not in stray
+    assert "Политота.Общество" in stray and "⚠ Telegram: 4" in stray
+    assert "SPAM" not in stray
+    assert nothing.startswith("Nothing unread")

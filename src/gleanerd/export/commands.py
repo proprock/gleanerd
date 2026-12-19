@@ -170,17 +170,27 @@ def render_info(
     """
     names = channel_names(config)
     trash = config.destinations.get(TRASH_TOPIC)
+
+    def shown(destination: int) -> bool:
+        # An empty channel is left out, unless Telegram still holds messages.
+        found = live.get(destination) if live is not None else None
+        return bool(stocks[destination].message_ids or found)
+
     rows = sorted(
-        (destination for destination in stocks if destination != trash),
+        (
+            destination
+            for destination in stocks
+            if destination != trash and shown(destination)
+        ),
         key=lambda destination: (
             -len(stocks[destination].message_ids),
             names[destination],
         ),
     )
-    if trash in stocks:
+    if trash in stocks and shown(trash):
         rows.append(trash)
     if not rows:
-        return "No output channels."
+        return "Nothing unread in any output channel."
     width = max(len(names[destination]) for destination in rows)
     digits = max(len(str(len(stocks[destination].message_ids))) for destination in rows)
     lines = []
