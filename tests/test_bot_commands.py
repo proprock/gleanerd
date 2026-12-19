@@ -104,7 +104,10 @@ def test_info_lists_channels_by_messages_with_trash_last_in_columns(db):
     _send(db, _POLITICS, "e2", [4])
     _send(db, _SPAM, "e1", list(range(200, 230)))
 
-    text = render_info(_CONFIG, channel_stocks(db, [_POLITICS, _SOCIETY, _SPAM]), None)
+    stocks = channel_stocks(db, [_POLITICS, _SOCIETY, _SPAM])
+    live = {destination: len(item.message_ids) for destination, item in stocks.items()}
+
+    text = render_info(_CONFIG, stocks, live)
 
     lines = text.removeprefix("<pre>").split("</pre>")[0].splitlines()
     assert lines[:3] == [
@@ -112,7 +115,6 @@ def test_info_lists_channels_by_messages_with_trash_last_in_columns(db):
         "Политота.Политика   4 (2)",
         "SPAM               30 (1)",
     ]
-    assert "not checked" in lines[-1]
 
 
 def test_info_marks_a_channel_whose_telegram_count_differs(db):
@@ -124,23 +126,28 @@ def test_info_marks_a_channel_whose_telegram_count_differs(db):
 
     assert "Политота.Политика  3 (1)  ⚠ Telegram: 2" in text
     assert "Политота.Общество  1 (1)</pre>" in text
-    assert "not checked" not in text
+    assert "DB only" not in text
 
 
 class _Reader:
     """Telegram holds every message ID not listed in ``gone``."""
 
-    def __init__(self, gone=(), flood_on=None):
+    def __init__(self, gone=(), flood_on=None, flood_seconds=30, floods=None):
         self.gone = set(gone)
         self.flood_on = flood_on
+        self.flood_seconds = flood_seconds
+        # Floods raised before the channel answers; None means every request.
+        self.floods = floods
         self.requests = []
 
     async def get_input_entity(self, destination):
         return destination
 
     async def get_messages(self, channel, *, ids):
-        if channel == self.flood_on:
-            raise FloodWaitError(None, 30)
+        if channel == self.flood_on and self.floods != 0:
+            if self.floods is not None:
+                self.floods -= 1
+            raise FloodWaitError(None, self.flood_seconds)
         self.requests.append((channel, len(ids)))
         return [None if item in self.gone else object() for item in ids]
 
@@ -389,3 +396,56 @@ def test_info_leaves_out_empty_channels_unless_telegram_still_holds_messages(db)
     assert "Политота.Общество" in stray and "⚠ Telegram: 4" in stray
     assert "SPAM" not in stray
     assert nothing.startswith("Nothing unread")
+
+
+def _sleeps():
+    waits = []
+
+    async def sleep(seconds):
+        waits.append(seconds)
+
+    return waits, sleep
+
+
+def test_a_short_flood_wait_is_waited_out_once_and_the_check_goes_on(db):
+    _send(db, _POLITICS, "e1", [1, 2])
+    _send(db, _SOCIETY, "e1", [3])
+    stocks = channel_stocks(db, [_POLITICS, _SOCIETY])
+    reader = _Reader(flood_on=_POLITICS, floods=1)
+    waits, sleep = _sleeps()
+
+    live = asyncio.run(count_in_telegram(reader, stocks, sleep=sleep))
+
+    assert live == {_POLITICS: 2, _SOCIETY: 1}
+    assert waits[0] == 31 and set(waits[1:]) == {1.0}
+
+
+def test_a_second_or_long_flood_wait_ends_the_check_without_waiting_again(db):
+    _send(db, _POLITICS, "e1", [1])
+    _send(db, _SOCIETY, "e1", [3])
+    stocks = channel_stocks(db, [_POLITICS, _SOCIETY])
+
+    again = _sleeps()
+    twice = asyncio.run(
+        count_in_telegram(_Reader(flood_on=_POLITICS), stocks, sleep=again[1])
+    )
+    long = _sleeps()
+    over = asyncio.run(
+        count_in_telegram(
+            _Reader(flood_on=_POLITICS, flood_seconds=300), stocks, sleep=long[1]
+        )
+    )
+
+    assert twice == over == {_POLITICS: None, _SOCIETY: None}
+    assert again[0] == [31] and long[0] == []
+
+
+def test_info_marks_each_channel_that_was_not_checked(db):
+    _send(db, _POLITICS, "e1", [1])
+    _send(db, _SOCIETY, "e1", [3])
+    stocks = channel_stocks(db, [_POLITICS, _SOCIETY])
+
+    text = render_info(_CONFIG, stocks, {_POLITICS: 1, _SOCIETY: None})
+
+    assert "Политота.Политика  1 (1)</pre>" in text
+    assert "Политота.Общество  1 (1)  · DB only" in text

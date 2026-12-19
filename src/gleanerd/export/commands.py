@@ -31,7 +31,9 @@ from gleanerd.storage import source_health
 # Telegram returns at most this many messages for one request by IDs.
 _ID_CHUNK = 100
 # Pause between Telegram requests of one check, against flood limits.
-_REQUEST_PAUSE = 0.3
+_REQUEST_PAUSE = 1.0
+# A check waits out one flood wait up to this long, then goes on.
+_MAX_FLOOD_WAIT = 60
 # A Telegram check is reused for this long, and a command is answered at most
 # this often.
 _CHECK_TTL = 60.0
@@ -110,22 +112,40 @@ async def count_in_telegram(
 ) -> dict[int, int | None]:
     """How many of each channel's recorded messages Telegram still has.
 
-    One request per 100 messages. After a flood wait or another Telegram error
-    the remaining channels are left unchecked (``None``): the numbers come
-    from the database and the owner is told so.
+    One request per 100 messages, a second apart. A flood wait of up to a
+    minute is waited out once per check. After a longer or second one, or
+    another Telegram error, the remaining channels are left unchecked
+    (``None``): their numbers come from the database and the owner is told so.
     """
     found: dict[int, int | None] = {}
     failed = False
+    waited = False
     for destination, stock in stocks.items():
         if failed:
             found[destination] = None
             continue
         alive = 0
         try:
-            channel = await client.get_input_entity(destination)
+            if stock.message_ids:
+                channel = await client.get_input_entity(destination)
             for start in range(0, len(stock.message_ids), _ID_CHUNK):
                 chunk = list(stock.message_ids[start : start + _ID_CHUNK])
-                fetched = await client.get_messages(channel, ids=chunk)
+                while True:
+                    try:
+                        fetched = await client.get_messages(channel, ids=chunk)
+                        break
+                    except FloodWaitError as error:
+                        if waited or error.seconds > _MAX_FLOOD_WAIT:
+                            raise
+                        waited = True
+                        log(
+                            "bot_commands",
+                            f"Telegram asked to wait {error.seconds} s checking "
+                            f"channel {destination}; the check goes on after it.",
+                            level="WARN",
+                            source_id=destination,
+                        )
+                        await sleep(error.seconds + 1)
                 if not isinstance(fetched, list):
                     raise TypeError("Telegram returned no list of messages")
                 alive += sum(1 for message in fetched if message is not None)
@@ -201,12 +221,11 @@ def render_info(
             f"{len(stock.message_ids):>{digits}} ({stock.batches})"
         )
         count = live.get(destination) if live is not None else None
-        if count is not None and count != len(stock.message_ids):
+        if count is None:
+            line += "  · DB only"
+        elif count != len(stock.message_ids):
             line += f"  ⚠ Telegram: {count}"
         lines.append(line)
-    if live is None or any(live.get(destination) is None for destination in rows):
-        lines.append("")
-        lines.append("Telegram not checked for some channels: database counts.")
     return f"<pre>{escape(chr(10).join(lines), quote=False)}</pre>"
 
 
