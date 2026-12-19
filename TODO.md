@@ -368,6 +368,15 @@ live sends, new dependencies or private replays as part of routine acceptance.
 
 ## 5. Personal pilot
 
+- [ ] **L135 Terra | Verify `/info` and `/status` against the live channels**
+
+  Send both commands to the bot while the listener runs. Compare `/info` with
+  what the owner sees unread in each output channel, and confirm no `⚠ Telegram`
+  mark appears when nothing was deleted by hand. Check that `/status` shows the
+  listener, cycle and model, and that its log counts match `grep -cE " (WARN|ERROR) "`
+  over `.local/logs/*.log` for the last 24 hours. Part of L134, which has only
+  offline tests.
+
 - [ ] **5.4 Sol | Exercise outages and retention — BLOCKED**
 
   During the pilot, interrupt one source and the model endpoint separately. Observe continued ingestion, recovery of pending items and the status reported to the operator. Exercise retention against an aged temporary dataset and verify that cleanup preserves pending work and delivery keys still needed for replay. Check logs for session data, tokens and message bodies.

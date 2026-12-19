@@ -114,6 +114,16 @@ class ButtonPress:
     message_id: int | None
 
 
+@dataclass(frozen=True)
+class BotCommand:
+    """A slash command sent to the bot in a private chat."""
+
+    update_id: int
+    user_id: int
+    chat_id: int
+    name: str
+
+
 class BotSender:
     def __init__(self, token: str, *, timeout: float = 20) -> None:
         if not _TOKEN.fullmatch(token):
@@ -155,12 +165,12 @@ class BotSender:
             raise UncertainDelivery("Telegram did not report the bot's username.")
         return name
 
-    def button_presses(self, offset: int | None) -> list[ButtonPress]:
-        """Wait up to a long poll for button presses after ``offset``."""
+    def button_presses(self, offset: int | None) -> list[ButtonPress | BotCommand]:
+        """Wait up to a long poll for button presses and commands after ``offset``."""
         data: dict[str, object] = {
             "timeout": _POLL_SECONDS,
             "limit": _POLL_UPDATES,
-            "allowed_updates": ["callback_query"],
+            "allowed_updates": ["callback_query", "message"],
         }
         if offset is not None:
             data["offset"] = offset
@@ -170,9 +180,9 @@ class BotSender:
             timeout=_POLL_SECONDS + 10,
             max_reply=_MAX_POLL_REPLY,
         )
-        presses = []
+        presses: list[ButtonPress | BotCommand] = []
         for update in result if isinstance(result, list) else []:
-            press = _button_press(update)
+            press = _button_press(update) or _bot_command(update)
             if press is not None:
                 presses.append(press)
             elif isinstance(update, dict) and type(update.get("update_id")) is int:
@@ -263,6 +273,31 @@ def _button_press(update: object) -> ButtonPress | None:
         chat_id if type(chat_id) is int else None,
         message_id if type(message_id) is int else None,
     )
+
+
+def _bot_command(update: object) -> BotCommand | None:
+    """A ``/name`` or ``/name@bot`` message; a command's arguments are ignored."""
+    if not isinstance(update, dict) or type(update.get("update_id")) is not int:
+        return None
+    message = update.get("message")
+    if not isinstance(message, dict):
+        return None
+    sender = message.get("from")
+    chat = message.get("chat")
+    text = message.get("text")
+    user_id = sender.get("id") if isinstance(sender, dict) else None
+    chat_id = chat.get("id") if isinstance(chat, dict) else None
+    private = isinstance(chat, dict) and chat.get("type") == "private"
+    if (
+        not private
+        or type(user_id) is not int
+        or type(chat_id) is not int
+        or not isinstance(text, str)
+        or not text.startswith("/")
+    ):
+        return None
+    name = text.split(maxsplit=1)[0][1:].split("@", 1)[0].casefold()
+    return BotCommand(update["update_id"], user_id, chat_id, name)
 
 
 def _positive_message_id(result: object) -> int | None:

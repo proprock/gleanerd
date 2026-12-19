@@ -7,6 +7,16 @@
   [A01–A23](TODO.md#audit-20261218) are open. No runtime, configuration,
   database, deployment or contributor-policy change was made.
 
+- [x] **L134 Terra | Add `/status` and `/info` bot commands**
+
+  Owner request: the bot answers the owner's private `/info` with the unread
+  messages and batches of each output channel, counted from the database and
+  checked in Telegram by message ID, and `/status` with the services and the
+  warnings and errors of the last 24 hours read from the log files. Offline
+  tests cover parsing, ordering, the Telegram check, flood waits and the
+  log counts. The live check
+  against the owner's channels is open as L135.
+
 - [x] **L133 Terra | Attach export controls to the last news when statistics are disabled**
 
   Owner request: `export.telegram.summary = false` suppresses statistics,

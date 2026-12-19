@@ -1,0 +1,376 @@
+import asyncio
+import json
+from contextlib import closing
+from datetime import UTC, datetime, timedelta
+from typing import cast
+
+import pytest
+from telethon import TelegramClient
+from telethon.errors import FloodWaitError
+
+from gleanerd.config import Config
+from gleanerd.export.bot import BotCommand, BotSender, ButtonPress
+from gleanerd.export.commands import (
+    OwnerCommands,
+    channel_stocks,
+    count_in_telegram,
+    read_logs,
+    render_info,
+    render_status,
+)
+from gleanerd.sources.telegram_read import serve_read_button
+from gleanerd.storage import open_database
+
+_NOW = datetime(2026, 12, 19, 12, 0, tzinfo=UTC)
+_TOKEN = "123:fixture"
+_POLITICS, _SOCIETY, _SPAM = -1001, -1002, -1003
+_CONFIG = Config(
+    destinations={
+        "politics.politics": _POLITICS,
+        "politics.society": _SOCIETY,
+        "trash": _SPAM,
+    },
+    managed_topics={
+        "politics.politics": "Политота.Политика",
+        "politics.society": "Политота.Общество",
+        "trash": "SPAM",
+    },
+)
+
+
+@pytest.fixture
+def db(tmp_path):
+    with closing(open_database(tmp_path / "commands.db")) as db:
+        yield db
+
+
+def _send(db, destination, edition, ids, *, read=False, deleted=False, summary=None):
+    db.execute(
+        "INSERT OR IGNORE INTO delivery_editions VALUES (?, ?)",
+        (edition, _NOW.isoformat()),
+    )
+    part = db.execute(
+        "SELECT count(*) FROM deliveries WHERE edition_key = ?", (edition,)
+    ).fetchone()[0]
+    db.execute(
+        """INSERT INTO deliveries (destination, delivery_key, payload, status,
+            message_id, message_ids, edition_key, part_number)
+        VALUES (?, ?, '', 'sent', ?, ?, ?, ?)""",
+        (
+            str(destination),
+            f"{edition}-{destination}-{part}",
+            ids[0],
+            json.dumps(ids),
+            edition,
+            part,
+        ),
+    )
+    if read or deleted or summary:
+        db.execute(
+            """INSERT INTO channel_exports (destination, export_key, finished_at,
+                summary_status, summary_message_id, read_at, deleted_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)""",
+            (
+                str(destination),
+                edition,
+                _NOW.isoformat(),
+                "sent" if summary else "disabled",
+                summary,
+                _NOW.isoformat() if read else None,
+                _NOW.isoformat() if deleted else None,
+            ),
+        )
+
+
+def test_stock_counts_unread_messages_and_batches_per_channel(db):
+    _send(db, _POLITICS, "e1", [1, 2, 3])
+    _send(db, _POLITICS, "e1", [4, 5])
+    _send(db, _POLITICS, "e2", [6, 7], summary=8)
+    _send(db, _POLITICS, "old-read", [90, 91], read=True)
+    _send(db, _POLITICS, "old-deleted", [92], deleted=True)
+    _send(db, _SOCIETY, "e1", [10])
+
+    stocks = channel_stocks(db, [_POLITICS, _SOCIETY, _SPAM])
+
+    assert stocks[_POLITICS].message_ids == (1, 2, 3, 4, 5, 6, 7, 8)
+    assert stocks[_POLITICS].batches == 2
+    assert (stocks[_SOCIETY].message_ids, stocks[_SOCIETY].batches) == ((10,), 1)
+    assert stocks[_SPAM].message_ids == () and stocks[_SPAM].batches == 0
+
+
+def test_info_lists_channels_by_messages_with_trash_last_in_columns(db):
+    _send(db, _SOCIETY, "e1", list(range(100, 112)))
+    _send(db, _POLITICS, "e1", list(range(1, 4)))
+    _send(db, _POLITICS, "e2", [4])
+    _send(db, _SPAM, "e1", list(range(200, 230)))
+
+    text = render_info(_CONFIG, channel_stocks(db, [_POLITICS, _SOCIETY, _SPAM]), None)
+
+    lines = text.removeprefix("<pre>").split("</pre>")[0].splitlines()
+    assert lines[:3] == [
+        "Политота.Общество  12 (1)",
+        "Политота.Политика   4 (2)",
+        "SPAM               30 (1)",
+    ]
+    assert "not checked" in lines[-1]
+
+
+def test_info_marks_a_channel_whose_telegram_count_differs(db):
+    _send(db, _POLITICS, "e1", [1, 2, 3])
+    _send(db, _SOCIETY, "e1", [10])
+    stocks = channel_stocks(db, [_POLITICS, _SOCIETY])
+
+    text = render_info(_CONFIG, stocks, {_POLITICS: 2, _SOCIETY: 1})
+
+    assert "Политота.Политика  3 (1)  ⚠ Telegram: 2" in text
+    assert "Политота.Общество  1 (1)</pre>" in text
+    assert "not checked" not in text
+
+
+class _Reader:
+    """Telegram holds every message ID not listed in ``gone``."""
+
+    def __init__(self, gone=(), flood_on=None):
+        self.gone = set(gone)
+        self.flood_on = flood_on
+        self.requests = []
+
+    async def get_input_entity(self, destination):
+        return destination
+
+    async def get_messages(self, channel, *, ids):
+        if channel == self.flood_on:
+            raise FloodWaitError(None, 30)
+        self.requests.append((channel, len(ids)))
+        return [None if item in self.gone else object() for item in ids]
+
+
+async def _no_sleep(_):
+    return None
+
+
+def test_telegram_check_asks_once_per_hundred_messages_and_counts_survivors(db):
+    _send(db, _POLITICS, "e1", list(range(1, 251)))
+    _send(db, _SOCIETY, "e1", [1000, 1001])
+    stocks = channel_stocks(db, [_POLITICS, _SOCIETY])
+    reader = _Reader(gone={5, 6, 1001})
+
+    live = asyncio.run(count_in_telegram(reader, stocks, sleep=_no_sleep))
+
+    assert live == {_POLITICS: 248, _SOCIETY: 1}
+    assert reader.requests == [
+        (_POLITICS, 100),
+        (_POLITICS, 100),
+        (_POLITICS, 50),
+        (_SOCIETY, 2),
+    ]
+
+
+def test_flood_wait_leaves_the_rest_unchecked_instead_of_retrying(db):
+    _send(db, _POLITICS, "e1", [1])
+    _send(db, _SOCIETY, "e1", [2])
+    stocks = channel_stocks(db, [_POLITICS, _SOCIETY])
+    reader = _Reader(flood_on=_POLITICS)
+
+    live = asyncio.run(count_in_telegram(reader, stocks, sleep=_no_sleep))
+
+    assert live == {_POLITICS: None, _SOCIETY: None}
+    assert reader.requests == []
+
+
+def _log(directory, name, lines):
+    (directory / name).write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def _line(age, level, stage, message="x"):
+    stamp = (_NOW - age).astimezone().isoformat(timespec="seconds")
+    return f"{stamp} {level} {stage} [-] {message}"
+
+
+def test_log_digest_counts_warnings_and_errors_of_the_last_day_by_stage(tmp_path):
+    _log(
+        tmp_path,
+        "a.log",
+        [
+            _line(timedelta(hours=30), "ERROR", "model_comparison"),
+            _line(timedelta(hours=23), "ERROR", "model_comparison", "secret text"),
+            _line(timedelta(hours=2), "ERROR", "model_comparison"),
+            _line(timedelta(hours=1), "WARN", "telegram_history"),
+            _line(timedelta(hours=1), "INFO", "cycle"),
+            "a continuation without a timestamp",
+        ],
+    )
+    _log(tmp_path, "b.log", [_line(timedelta(minutes=5), "WARN", "telegram_history")])
+
+    digest = read_logs(tmp_path, _NOW)
+
+    assert digest.problems == {
+        ("ERROR", "model_comparison"): 2,
+        ("WARN", "telegram_history"): 2,
+    }
+    assert digest.last_seen["cycle"] == (_NOW - timedelta(hours=1)).replace(
+        microsecond=0
+    )
+
+
+def test_status_reports_services_and_problem_counts_without_message_text(db, tmp_path):
+    _log(
+        tmp_path,
+        "a.log",
+        [
+            _line(timedelta(minutes=2), "INFO", "cycle"),
+            _line(timedelta(minutes=30), "INFO", "telegram_export"),
+            _line(timedelta(hours=1), "ERROR", "model_comparison", "private words"),
+        ],
+    )
+
+    text = render_status(db, _CONFIG, read_logs(tmp_path, _NOW), True, _NOW)
+
+    assert "cycle     last run 2 min ago" in text
+    assert "model     reachable" in text
+    assert "delivery  queue empty" in text
+    assert "1 warnings and errors" in text
+    assert "ERROR model_comparison  1" in text
+    assert "private words" not in text
+
+
+def test_status_flags_a_stalled_cycle_and_an_unreachable_model(db, tmp_path):
+    _log(tmp_path, "a.log", [_line(timedelta(hours=3), "INFO", "cycle")])
+
+    text = render_status(db, _CONFIG, read_logs(tmp_path, _NOW), False, _NOW)
+
+    assert "⚠ last run 3 h ago" in text
+    assert "⚠ not reachable" in text
+
+
+class _CommandBot(BotSender):
+    def __init__(self, updates):
+        super().__init__(_TOKEN)
+        self.updates = updates
+        self.sent = []
+
+    def button_presses(self, offset):
+        if not self.updates:
+            raise asyncio.CancelledError
+        return [self.updates.pop(0)]
+
+    def send(self, destination, html, /, *, reply_markup=None):
+        self.sent.append((destination, html))
+        return 1
+
+
+def _serve(updates, handler):
+    bot = _CommandBot(updates)
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(
+            serve_read_button(
+                cast(TelegramClient, object()), None, bot, 42, commands=handler
+            )  # type: ignore[arg-type]
+        )
+    return bot
+
+
+def test_only_the_owner_gets_replies_and_unknown_commands_get_none():
+    calls = []
+
+    async def handler(name):
+        calls.append(name)
+        return f"<pre>{name}</pre>" if name == "info" else None
+
+    bot = _serve(
+        [
+            BotCommand(1, 42, 42, "info"),
+            BotCommand(2, 99, 99, "info"),
+            BotCommand(3, 42, 42, "other"),
+            ButtonPress(4, "", 0, "", None, None),
+        ],
+        handler,
+    )
+
+    assert calls == ["info", "other"]
+    assert bot.sent == [(42, "<pre>info</pre>")]
+
+
+def test_a_failing_command_is_answered_and_does_not_stop_polling():
+    async def handler(name):
+        raise RuntimeError("boom")
+
+    bot = _serve(
+        [BotCommand(1, 42, 42, "status"), BotCommand(2, 42, 42, "status")], handler
+    )
+
+    assert [chat for chat, _ in bot.sent] == [42, 42]
+    assert "failed" in bot.sent[0][1]
+
+
+class _Updates(BotSender):
+    def __init__(self, updates):
+        super().__init__(_TOKEN)
+        self.updates = updates
+
+    def _request(self, method, data, **kwargs):
+        assert data["allowed_updates"] == ["callback_query", "message"]
+        return self.updates
+
+
+def _message(update_id, text, *, chat="private", user=42):
+    return {
+        "update_id": update_id,
+        "message": {
+            "from": {"id": user},
+            "chat": {"id": user, "type": chat},
+            "text": text,
+        },
+    }
+
+
+def test_bot_polling_reads_private_slash_commands_and_skips_other_messages():
+    updates = [
+        _message(1, "/Status@gleaner_bot now"),
+        _message(2, "/info"),
+        _message(3, "hello"),
+        _message(4, "/info", chat="group"),
+    ]
+
+    presses = _Updates(updates).button_presses(None)
+
+    assert presses[:2] == [
+        BotCommand(1, 42, 42, "status"),
+        BotCommand(2, 42, 42, "info"),
+    ]
+    assert [press.update_id for press in presses] == [1, 2, 3, 4]
+    assert all(isinstance(press, ButtonPress) for press in presses[2:])
+
+
+class _Clock:
+    def __init__(self):
+        self.now = 100.0
+
+    def __call__(self):
+        return self.now
+
+
+def test_commands_repeat_no_faster_than_the_gap_and_reuse_a_fresh_telegram_check(
+    db, tmp_path
+):
+    _send(db, _POLITICS, "e1", [1, 2])
+    reader = _Reader()
+    clock = _Clock()
+    commands = OwnerCommands(
+        reader, db, _CONFIG, tmp_path, clock=clock, now=lambda: _NOW, sleep=_no_sleep
+    )
+
+    first = asyncio.run(commands("info"))
+    again = asyncio.run(commands("info"))
+    clock.now += 10
+    cached = asyncio.run(commands("info"))
+    _send(db, _POLITICS, "e2", [3])
+    clock.now += 10
+    fresh = asyncio.run(commands("info"))
+
+    assert first and "Политота.Политика  2 (1)" in first
+    assert again is None
+    assert cached == first
+    assert fresh and "3 (2)" in fresh
+    # two checks: the first, and the one after a new export changed the stock
+    assert [count for _, count in reader.requests] == [2, 3]

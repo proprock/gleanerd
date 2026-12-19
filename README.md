@@ -362,6 +362,25 @@ the pressed export keeps its buttons, and the reply states how many exports
 were read and deleted and how many remain. Other channels and later exports
 are untouched.
 
+### Bot commands
+
+The listener answers two commands sent to the bot in its private chat, from
+the owner only; other senders and other commands get no reply. Set
+`GLEANERD_TELEGRAM_BOT_TOKEN` and write to the bot once.
+
+- `/info` lists the output channels by the news messages still unread and
+  undeleted, with the number of exports (batches) they come from, the trash
+  channel last: `Политота.Политика  750 (15)`. The count comes from the
+  database. It is checked against Telegram by asking for the recorded messages
+  by ID (one request per 100 messages); a channel where Telegram holds a
+  different number is marked `⚠ Telegram: N`. After a flood wait or error the
+  rest is answered from the database and says so. A check is reused for 60 s
+  while nothing changed, and the same command is answered at most every 5 s.
+- `/status` shows the listener, the last scheduled cycle (`⚠` after one
+  hour), the model endpoint, failing sources, the delivery queue, problems not
+  yet reported, and the warnings and errors of the last 24 hours counted by
+  stage from `.local/logs/*.log` (stages and counts only, no message text).
+
 Original albums and unprotected, non-expiring photos and documents are reused
 without downloading. The announcement and links become the caption (up to
 1,024 UTF-16 units). If the media is rejected, the text is sent alone.

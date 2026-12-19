@@ -50,6 +50,7 @@ from gleanerd.export.channels import (
     ensure_topic_channels,
     labeling_channel,
 )
+from gleanerd.export.commands import OwnerCommands
 from gleanerd.export.delivery import (
     DispatchResult,
     delivery_status,
@@ -1351,6 +1352,7 @@ async def _watch(
                     BotSender(token),
                     owner,
                     delete=config.delete_on_read,
+                    commands=OwnerCommands(client, db, config, data_dir / "logs"),
                 )
             )
         else:

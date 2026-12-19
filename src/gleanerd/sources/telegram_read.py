@@ -38,11 +38,13 @@ from gleanerd.export.bot import (
     SUBMIT_CALLBACK,
     SUBMIT_CANCEL_CALLBACK,
     SUBMIT_CONFIRM_PREFIX,
+    BotCommand,
     BotSender,
     ButtonPress,
     submit_keyboard,
     summary_keyboard,
 )
+from gleanerd.export.commands import Handler
 from gleanerd.export.labeling import (
     NumberedReply,
     batch_items,
@@ -259,10 +261,14 @@ async def serve_read_button(
     owner_id: int,
     *,
     delete: bool = False,
+    commands: Handler | None = None,
     clock: Callable[[], float] = time.time,
     sleep: Sleep = asyncio.sleep,
 ) -> None:
     """Answer the summary buttons until cancelled; only the reader may press them.
+
+    With ``commands`` the owner's slash commands in a private chat with the
+    bot are answered too.
 
     Without ``delete`` a press marks the export read. With it the press asks
     for confirmation first: «Confirm delete» within the confirmation window
@@ -283,12 +289,32 @@ async def serve_read_button(
             continue
         for press in presses:
             offset = press.update_id + 1
-            if press.callback_id and _is_summary_button(press.data):
+            if isinstance(press, BotCommand):
+                await _answer_command(bot, owner_id, press, commands)
+            elif press.callback_id and _is_summary_button(press.data):
                 await _answer_press(
                     client, db, bot, owner_id, press, delete, clock, sleep
                 )
             elif press.callback_id and _is_submit_button(press.data):
                 await _answer_submit(client, db, bot, owner_id, press, clock, sleep)
+
+
+async def _answer_command(
+    bot: BotSender, owner_id: int, command: BotCommand, handler: Handler | None
+) -> None:
+    if handler is None or command.user_id != owner_id:
+        return
+    try:
+        reply = await handler(command.name)
+    except Exception as error:  # noqa: BLE001 - one bad command must not stop the buttons
+        log(
+            "bot_commands",
+            f"Command /{command.name} failed: {describe(error)}",
+            level="ERROR",
+        )
+        reply = f"/{command.name} failed. See the listener log."
+    if reply:
+        await _quietly(bot.send, command.chat_id, reply)
 
 
 def _is_summary_button(data: str) -> bool:
