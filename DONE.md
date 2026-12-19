@@ -7,6 +7,16 @@
   [A01–A23](TODO.md#audit-20261218) are open. No runtime, configuration,
   database, deployment or contributor-policy change was made.
 
+- [x] **L135 Terra | Verify `/info` and `/status` against the live channels**
+
+  Live check with the running listener: `/status` matched the log counts by
+  stage, and `/info` matched Telegram in every channel. It found that
+  Telegram counts the «Channel created» service message as unread while the
+  channel's read position is 0, and that per-ID checks hit Telegram flood
+  limits; `/info` now takes the unread count from the dialog list (one to
+  three requests) and falls back to a channel's message total when it reports
+  zero.
+
 - [x] **L134 Terra | Add `/status` and `/info` bot commands**
 
   Owner request: the bot answers the owner's private `/info` with the unread
@@ -14,8 +24,7 @@
   checked in Telegram by the dialog list's unread counts, and `/status` with the services and the
   warnings and errors of the last 24 hours read from the log files. Offline
   tests cover parsing, ordering, the Telegram check, flood waits and the
-  log counts. The live check
-  against the owner's channels is open as L135.
+  log counts.
 
 - [x] **L133 Terra | Attach export controls to the last news when statistics are disabled**
 
