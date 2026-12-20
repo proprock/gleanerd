@@ -268,6 +268,22 @@ def render_info(
     return f"<pre>{escape(chr(10).join(lines), quote=False)}</pre>"
 
 
+FORMER = "Former channels"
+
+
+def _reaction_cells(
+    tally: Counter[str | None], known: list[str], other: bool, agreed: int
+) -> list[int]:
+    """One row of counts: the known reactions, ``other`` if shown, then none."""
+    unknown = sum(
+        number
+        for symbol, number in tally.items()
+        if symbol is not None and symbol not in known
+    )
+    silent = max(tally[None] - agreed, 0)
+    return [*(tally[symbol] for symbol in known), *([unknown] if other else []), silent]
+
+
 def render_reactions(
     config: Config,
     counts: Mapping[str, Counter[str | None]],
@@ -288,20 +304,34 @@ def render_reactions(
         for symbol in tally
     )
     heads = [*known, *(["other"] if other else []), "none"]
-    rows = []
+    # Channels that are no longer configured are one row: their reactions
+    # still count.
+    former: Counter[str | None] = Counter()
+    tallies: dict[str, Counter[str | None]] = {}
     for destination, tally in counts.items():
-        cells = [tally[symbol] for symbol in known]
-        unknown = sum(
-            number
-            for symbol, number in tally.items()
-            if symbol is not None and symbol not in known
+        if destination in names or destination == trash:
+            tallies[destination] = tally
+        else:
+            former.update(tally)
+    rows = []
+    for destination, tally in tallies.items():
+        rows.append(
+            (
+                destination == trash,
+                names.get(destination, destination),
+                _reaction_cells(
+                    tally, known, other, agreed if destination == trash else 0
+                ),
+            )
         )
-        silent = tally[None] - (agreed if destination == trash else 0)
-        cells += [*([unknown] if other else []), max(silent, 0)]
-        rows.append((destination == trash, names.get(destination, destination), cells))
+    rows.sort(key=lambda row: (row[0], row[1]))
+    if former:
+        rows.insert(
+            -1 if trash in tallies else len(rows),
+            (False, FORMER, _reaction_cells(former, known, other, 0)),
+        )
     if not rows:
         return "No reactions are recorded yet."
-    rows.sort(key=lambda row: (row[0], row[1]))
     total = [sum(row[2][i] for row in rows) for i in range(len(heads))]
     rows.append((False, "Total", total))
     width = max(len(name) for _, name, _ in rows)

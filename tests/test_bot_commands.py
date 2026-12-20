@@ -628,6 +628,7 @@ def _reactions_fixture(db):
     post(_POLITICS, 4)
     post(_POLITICS, 5, "👍", test=1, checked="2026-12-21T00:00:00+00:00")
     post(_SOCIETY, 6, "✍")
+    post(-1009, 10, "👍")
     post(_SPAM, 7, "👎", trash=1)
     post(_SPAM, 8, None, trash=2)
     post(_SPAM, 9, None, trash=3)
@@ -652,13 +653,15 @@ def test_reactions_reply_lists_channels_with_totals_and_trash_agreements(db):
     reply = asyncio.run(commands("reactions"))
 
     assert reply and reply.startswith("<pre>") and "Политота.Политика" in reply
-    rows = {line.split("  ")[0]: line.split() for line in reply[5:-6].splitlines()}
+    rows = {line.split("  ")[0]: line.split()[-6:] for line in reply[5:-6].splitlines()}
     # 👍 👎 🤔 ✍ 🥱 none, in that order
-    assert rows["Политота.Политика"][1:] == ["0", "1", "0", "0", "1", "2"]
-    assert rows["Политота.Общество"][1:] == ["0", "0", "0", "1", "0", "0"]
+    assert rows["Политота.Политика"] == ["0", "1", "0", "0", "1", "2"]
+    assert rows["Политота.Общество"] == ["0", "0", "0", "1", "0", "0"]
     # one unmarked deletion is a right rejection, not a silent post
-    assert rows["SPAM"][1:] == ["0", "1", "0", "0", "0", "1"]
-    assert rows["Total"] == ["Total", "0", "2", "0", "1", "1", "3"]
+    assert rows["SPAM"] == ["0", "1", "0", "0", "0", "1"]
+    # a channel that is no longer configured still counts, in one row
+    assert rows["Former channels"] == ["1", "0", "0", "0", "0", "0"]
+    assert rows["Total"] == ["1", "2", "0", "1", "1", "3"]
     assert "deleted unmarked 1" in reply
     assert "Last read: 2026-12-20T11:00:00+00:00" in reply
 
