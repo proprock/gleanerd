@@ -7,6 +7,16 @@
   [A01–A23](TODO.md#audit-20261218) are open. No runtime, configuration,
   database, deployment or contributor-policy change was made.
 
+- [x] **L136 Terra | Add a 🥱 "routine" reaction to topic channels**
+
+  Topic channels allow a fifth reaction, 🥱: right topic, but a routine post
+  not worth reading. The listener applies it once to channels set up earlier
+  (the applied set is kept in `.local/telegram-channels.json`); the trash
+  channel does not get it. `evaluate-reactions.py` counts it and prints a
+  routine report: how many 🥱 stories the `routine_front` criterion matched
+  and how many 👎 rejected posts it rejected. Nothing is filtered by the
+  reaction itself.
+
 - [x] **L135 Terra | Verify `/info` and `/status` against the live channels**
 
   Live check with the running listener: `/status` matched the log counts by

@@ -1,4 +1,5 @@
 import asyncio
+import json
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import cast
@@ -105,6 +106,7 @@ def test_missing_channel_is_created_set_up_and_routed(tmp_path):
         "👎",
         "🤔",
         "✍",
+        "🥱",
     ]
     assert admin.user_id.user_id == 900
     assert admin.admin_rights.post_messages and admin.admin_rights.delete_messages
@@ -114,6 +116,44 @@ def test_missing_channel_is_created_set_up_and_routed(tmp_path):
     routed = apply_topic_channels(_CONFIG, tmp_path)
     assert routed.destinations == {"opensource": -1000000000500}
     assert -1000000000500 in routed.export_channels
+
+
+def test_a_channel_set_up_before_a_reaction_existed_gets_it_once(tmp_path):
+    client = FakeTelegram()
+    _ensure(client, tmp_path)
+    state_path = tmp_path / "telegram-channels.json"
+    state = json.loads(state_path.read_text())
+    state["opensource"]["reactions"] = ["👍", "👎", "🤔", "✍"]
+    state_path.write_text(json.dumps(state))
+    client.requests.clear()
+
+    _ensure(client, tmp_path)
+
+    assert client.kinds() == [
+        "GetChannelsRequest",
+        "SetChatAvailableReactionsRequest",
+        "GetDialogFiltersRequest",
+    ]
+    reactions = client.requests[1]
+    assert reactions.available_reactions.reactions[-1].emoticon == "🥱"
+    client.requests.clear()
+    _ensure(client, tmp_path)
+    assert client.kinds() == ["GetChannelsRequest", "GetDialogFiltersRequest"]
+
+
+def test_the_trash_channel_does_not_allow_the_routine_reaction(tmp_path):
+    client = FakeTelegram()
+    config = Config(managed_topics={"trash": "SPAM"}, output_folder="GleanerD")
+
+    _ensure(client, tmp_path, config=config)
+
+    reactions = cast(list, client.requests)[1]
+    assert [r.emoticon for r in reactions.available_reactions.reactions] == [
+        "👍",
+        "👎",
+        "🤔",
+        "✍",
+    ]
 
 
 def test_a_second_start_creates_nothing(tmp_path):

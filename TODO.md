@@ -435,6 +435,15 @@ Earlier proposal for reducing work (not the current contract; see [CODEBASE](doc
 
   Batch only applicable questions. Cache by revision, effective rules and evaluator version. Measure cold load, warm throughput, memory, model swaps and total cycle cost including fallback. Calibrate per-language decisions on separate examples. Report misses, false ignores, false highlights and abstentions per criterion on held-out RU/EN items, including negative statements and truncated text. Uncertain results stay eligible. Adopt only with a net gain and no lost labeled eligible entry.
 
+- [ ] **L137 Terra | Tune `routine_front` with the owner's 🥱 marks — WAITING FOR LABELS**
+
+  L136 collects the marks. Once about 30–50 Front stories carry 🥱 and the
+  trash channel has 👎 on false `routine_front` rejections, run
+  `scripts/evaluate-reactions.py` on a database copy. The 4B model matched
+  about 20% of Front posts on 2026-12-20 and a rewording changed nothing, so
+  try examples in the criterion prompt or L112 only if the marks show a net
+  gain without losing labeled eligible entries.
+
 - [ ] **L112 Terra | Research a fine-tuned RuModernBERT criteria classifier — WAITING FOR LABELS**
 
   Stable criteria such as `commercial_promotion` and `routine_front` may be

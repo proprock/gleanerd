@@ -9,7 +9,12 @@ With --labels FILE (a JSON object: original post URL -> expected topic key, or
 "reject"), it also lists where a reaction disagrees with the explicit label:
 👍 on a story whose topic is not the label, or 👎 on one whose topic is.
 
-The reactions mean: 👍 right, 👎 wrong, 🤔 not sure, ✍ to discuss.
+The reactions mean: 👍 right, 👎 wrong, 🤔 not sure, ✍ to discuss, 🥱 routine (right topic, not worth reading).
+
+The routine report counts, for stories marked 🥱, how often the `routine_front`
+criterion matched one of their publications, and how many rejected posts
+marked 👎 were rejected by it. Stories without a recorded decision were not
+evaluated.
 """
 
 import argparse
@@ -21,7 +26,9 @@ from pathlib import Path
 
 from gleanerd.decisions import IGNORE_REASON
 
-REACTIONS = ("👍", "👎", "🤔", "✍")
+REACTIONS = ("👍", "👎", "🤔", "✍", "🥱")
+ROUTINE = "🥱"
+ROUTINE_CRITERION = "routine_front"
 
 # Selection reasons the product stores, by the rule that produced them.
 _RULES = (
@@ -153,6 +160,34 @@ def disagreements(items: list[Item], labels: dict[str, str]) -> list[tuple[Item,
     return found
 
 
+def routine_report(db: sqlite3.Connection, items: list[Item]) -> dict[str, int]:
+    """How the routine criterion agrees with the owner's 🥱 and 👎 marks."""
+    report = {"marked": 0, "evaluated": 0, "matched": 0, "false_rejections": 0}
+    for item in items:
+        if item.test or item.reaction not in (ROUTINE, "👎"):
+            continue
+        if item.key.startswith("story:"):
+            rows = db.execute(
+                """SELECT c.matched FROM story_sources s
+                JOIN publication_criteria c ON c.publication_id = s.publication_id
+                WHERE s.story_id = ?""",
+                (item.key.removeprefix("story:"),),
+            ).fetchall()
+        else:
+            rows = db.execute(
+                "SELECT matched FROM publication_criteria WHERE publication_id = ?",
+                (item.key.removeprefix("publication:"),),
+            ).fetchall()
+        hit = any(ROUTINE_CRITERION in json.loads(row[0]) for row in rows)
+        if item.reaction == ROUTINE:
+            report["marked"] += 1
+            report["evaluated"] += bool(rows)
+            report["matched"] += hit
+        else:
+            report["false_rejections"] += hit and item.topic == "(trash)"
+    return report
+
+
 def _table(title: str, counts: dict[str, Counter[str]]) -> None:
     print(f"\n{title}")
     print(f"  {'':40} {'n':>4} " + " ".join(f"{r:>3}" for r in REACTIONS) + "  other")
@@ -177,6 +212,13 @@ def main() -> None:
     _table("By topic", slices(items, "topic"))
     _table("By selection rule", slices(items, "rule"))
     _table("By source", slices(items, "source"))
+    routine = routine_report(db, items)
+    print(
+        f"\nRoutine report: {routine['marked']} marked {ROUTINE}, "
+        f"{routine['evaluated']} evaluated, {routine['matched']} matched "
+        f"{ROUTINE_CRITERION}; {routine['false_rejections']} rejected posts marked 👎 "
+        f"were rejected by it"
+    )
     if args.labels:
         labels = json.loads(args.labels.read_text())
         found = disagreements(items, labels)

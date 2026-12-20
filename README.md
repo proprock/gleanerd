@@ -211,8 +211,9 @@ A topic without a channel needs a `title`. On each start the listener creates
 what is missing for it: a private broadcast channel named by the title, the
 Telegram folder `[telegram] output_folder` (`GleanerD` by default) holding
 it, the service bot as administrator (from `GLEANERD_TELEGRAM_BOT_TOKEN`) and
-one reaction per post from 👍 (yes), 👎 (no), 🤔 (unsure) and ✍ (to
-discuss). Created channel IDs are kept in `.local/telegram-channels.json`, so
+one reaction per post from 👍 (yes), 👎 (no), 🤔 (unsure), ✍ (to
+discuss) and 🥱 (routine: the right topic, not worth reading; the trash channel
+lacks it). Created channel IDs are kept in `.local/telegram-channels.json`, so
 a renamed title keeps its channel. Stories of a topic wait until its channel
 exists. A removed topic's channel is left alone; delete it by hand.
 

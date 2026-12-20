@@ -1,5 +1,6 @@
 """The reaction review script counts each story once and keeps tests apart."""
 
+import json
 import runpy
 import sqlite3
 from contextlib import closing
@@ -96,3 +97,36 @@ def test_reactions_count_each_story_once_by_the_latest_and_keep_tests_apart(tmp_
     assert sorted((item.key, expected) for item, expected in found) == [
         ("story:a", "news.games")
     ]
+
+
+def test_routine_report_counts_marks_the_criterion_matched(tmp_path):
+    report = runpy.run_path(str(_SCRIPT))
+    path = tmp_path / "pilot.sqlite3"
+    with closing(open_database(path)) as db:
+        save_source(db, Source("news", "rss", "https://news.example.org/feed"))
+        for name in ("a", "b", "c"):
+            _story(db, name, "news.front", "Closest topic 'news.front' by 0.10.")
+        publications = {
+            row[0]: row[1]
+            for row in db.execute("SELECT native_id, id FROM publications")
+        }
+        for name, matched in (("a", ["routine_front"]), ("b", [])):
+            db.execute(
+                "INSERT INTO publication_criteria VALUES (?, 1, 'k', 'normal', ?)",
+                (publications[name], json.dumps(matched)),
+            )
+        _post(db, 1, "🥱", story="a")
+        _post(db, 2, "🥱", story="b")
+        _post(db, 3, "🥱", story="c")
+        db.commit()
+
+    with closing(sqlite3.connect(path)) as db:
+        items = report["collect"](db)
+        counts = report["routine_report"](db, items)
+
+    assert counts == {
+        "marked": 3,
+        "evaluated": 2,
+        "matched": 1,
+        "false_rejections": 0,
+    }

@@ -17,7 +17,14 @@ from gleanerd.export.telegram import (
 )
 from gleanerd.storage import write_transaction
 
-REACTION_MEANINGS = {"👍": "yes", "👎": "no", "🤔": "unsure", "✍": "discuss"}
+ROUTINE_REACTION = "🥱"
+REACTION_MEANINGS = {
+    "👍": "yes",
+    "👎": "no",
+    "🤔": "unsure",
+    "✍": "discuss",
+    ROUTINE_REACTION: "routine",
+}
 """The reactions an output channel allows, by stored symbol."""
 
 _QUESTIONNAIRE_PUBLICATIONS = """

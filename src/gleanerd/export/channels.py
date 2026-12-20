@@ -43,8 +43,8 @@ from telethon.tl.types import (
     TextWithEntities,
 )
 
-from gleanerd.config import Config, ConfigError
-from gleanerd.reactions import REACTION_MEANINGS
+from gleanerd.config import TRASH_TOPIC, Config, ConfigError
+from gleanerd.reactions import REACTION_MEANINGS, ROUTINE_REACTION
 
 _STATE = "telegram-channels.json"
 # Topic keys contain a dot, so this key cannot collide with a topic.
@@ -52,6 +52,8 @@ _LABELING = "labeling"
 LABELING_TITLE = "Labeling"
 # 👍 the shown decision is right, 👎 it is wrong, 🤔 skip a hard case.
 LABELING_REACTIONS = ("👍", "👎", "🤔")
+_TRASH_REACTIONS = tuple(r for r in REACTION_MEANINGS if r != ROUTINE_REACTION)
+"""A rejected post cannot be routine: it was never delivered."""
 # Telegram allows at most this many chats in a folder.
 _FOLDER_LIMIT = 100
 # Filter IDs 0 and 1 are reserved for the main list and the archive.
@@ -155,8 +157,8 @@ async def _create_channel(client: TelegramClient, title: str) -> Channel:
     return channel
 
 
-async def _set_up(
-    client: TelegramClient, channel: Channel, bot: str, reactions: tuple[str, ...]
+async def _set_reactions(
+    client: TelegramClient, channel: Channel, reactions: tuple[str, ...]
 ) -> None:
     try:
         await client(
@@ -170,6 +172,12 @@ async def _set_up(
         )
     except ChatNotModifiedError:
         pass
+
+
+async def _set_up(
+    client: TelegramClient, channel: Channel, bot: str, reactions: tuple[str, ...]
+) -> None:
+    await _set_reactions(client, channel, reactions)
     user = utils.get_input_user(await client.get_input_entity(bot))
     await client(
         EditAdminRequest(
@@ -253,7 +261,9 @@ async def ensure_topic_channels(
             state,
             key=topic,
             title=title,
-            reactions=tuple(REACTION_MEANINGS),
+            reactions=(
+                _TRASH_REACTIONS if topic == TRASH_TOPIC else tuple(REACTION_MEANINGS)
+            ),
             bot=bot,
             notes=notes,
         )
@@ -323,5 +333,11 @@ async def _ensure_channel(
             return channel
         await _set_up(client, channel, bot, reactions)
         entry["ready"] = True
+        entry["reactions"] = list(reactions)
+        _save_state(data_dir, state)
+    elif entry.get("reactions") != list(reactions):
+        # A reaction added to the product reaches channels set up earlier.
+        await _set_reactions(client, channel, reactions)
+        entry["reactions"] = list(reactions)
         _save_state(data_dir, state)
     return channel
