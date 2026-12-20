@@ -33,6 +33,7 @@ from gleanerd.reactions import (
     last_reaction_check,
     reaction_counts,
     trash_agreements,
+    trash_outcomes,
 )
 from gleanerd.storage import source_health
 
@@ -276,8 +277,11 @@ def render_reactions(
     counts: Mapping[str, Counter[str | None]],
     agreed: int,
     checked: str | None,
+    reasons: Mapping[str, Counter[str]] | None = None,
 ) -> str:
     """The owner's reactions per output channel, the trash channel last.
+
+    ``reasons`` breaks the trash channel's verdicts down by rejection reason.
 
     Only reactions are counted: a column or a row without any is left out, and
     so are posts without a reaction. ``agreed`` counts rejected posts deleted
@@ -336,6 +340,25 @@ def render_reactions(
         lines += [
             f"{names.get(trash, trash)}: 👍 right, 👎 false rejection",
             f"Deleted unmarked: {agreed} (right)",
+        ]
+    if reasons:
+        verdicts = [
+            verdict
+            for verdict in ("wrong", "right", "other")
+            if any(tally[verdict] for tally in reasons.values())
+        ]
+        ordered = sorted(reasons.items(), key=lambda item: (-item[1]["wrong"], item[0]))
+        label = "SPAM by reason"
+        reason_width = max(len(label), *(len(reason) for reason in reasons))
+        lines += [
+            "",
+            f"{label:<{reason_width}}  "
+            + "  ".join(f"{verdict:>5}" for verdict in verdicts),
+            *(
+                f"{reason:<{reason_width}}  "
+                + "  ".join(f"{tally[verdict]:>5}" for verdict in verdicts)
+                for reason, tally in ordered
+            ),
         ]
     lines += ["", f"Last read: {checked or 'never'}"]
     return f"<pre>{escape(chr(10).join(lines), quote=False)}</pre>"
@@ -502,6 +525,9 @@ class OwnerCommands:
                 reaction_counts(self._db),
                 len(trash_agreements(self._db)),
                 last_reaction_check(self._db),
+                trash_outcomes(
+                    self._db, str(self._config.destinations.get(TRASH_TOPIC))
+                ),
             )
         if name == "status":
             now = self._now()

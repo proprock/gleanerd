@@ -633,6 +633,15 @@ def _reactions_fixture(db):
     post(_SPAM, 7, "👎", trash=1)
     post(_SPAM, 8, None, trash=2)
     post(_SPAM, 9, None, trash=3)
+    for number, reason in (
+        (1, "No enabled topic."),
+        (2, "No enabled topic."),
+        (3, "Matched ignore criteria."),
+    ):
+        db.execute(
+            "UPDATE publications SET processing_state = 'processed', skip_reason = ? WHERE id = ?",
+            (reason, publications[number]),
+        )
     db.execute("INSERT INTO trash_agreements VALUES (?, 8, 't')", (str(_SPAM),))
 
 

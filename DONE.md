@@ -1,5 +1,12 @@
 # Completed tasks
 
+- [x] **L142 Sol | Break the `/reactions` trash verdicts down by reason**
+
+  Under the trash channel's row `/reactions` adds a table of the owner's
+  verdicts by rejection reason (`wrong`, `right`, `other`), so a rule that
+  rejects wrongly stands out. A post deleted without a reaction counts as
+  right; a post not yet judged is left out.
+
 - [x] **L141 Sol | Add a `/reactions` bot command**
 
   `/reactions` shows the owner's reactions per output channel from the

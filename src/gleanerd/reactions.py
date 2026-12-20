@@ -1,5 +1,6 @@
 """Collect owner reactions on messages with a known article version."""
 
+import re
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -138,6 +139,45 @@ def reaction_counts(db: Connection) -> dict[str, Counter[str | None]]:
     ):
         counts.setdefault(destination, Counter())[reaction] += 1
     return counts
+
+
+def trash_outcomes(db: Connection, destination: str) -> dict[str, Counter[str]]:
+    """The owner's verdicts on rejected posts of the trash channel, by reason.
+
+    The reason is the first sentence of the decision's reason, without its
+    figures and quoted markers. A verdict is ``wrong`` (👎, a false
+    rejection), ``right`` (👍, or deleted without a reaction) or ``other``
+    (any other reaction). A post not yet judged is left out.
+    """
+    agreed = trash_agreements(db)
+    outcomes: dict[str, Counter[str]] = {}
+    for publication, revision, reaction, reason in db.execute(
+        """
+        SELECT t.publication_id, t.revision, o.reaction, c.reason
+        FROM telegram_reaction_targets t
+        LEFT JOIN telegram_reaction_observations o ON o.id = (
+            SELECT max(id) FROM telegram_reaction_observations
+            WHERE destination = t.destination AND message_id = t.message_id
+        )
+        LEFT JOIN current_decisions c
+            ON c.publication_id = t.publication_id AND c.revision = t.revision
+        WHERE t.destination = ? AND t.publication_id IS NOT NULL AND t.is_test = 0
+        """,
+        (destination,),
+    ):
+        if reaction == "👎":
+            verdict = "wrong"
+        elif reaction == "👍":
+            verdict = "right"
+        elif reaction is not None:
+            verdict = "other"
+        elif (publication, revision) in agreed:
+            verdict = "right"
+        else:
+            continue
+        label = re.split(r"[.']", reason or "")[0].strip()[:24] or "unknown"
+        outcomes.setdefault(label, Counter())[verdict] += 1
+    return outcomes
 
 
 def last_reaction_check(db: Connection) -> str | None:
