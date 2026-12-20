@@ -435,6 +435,22 @@ Earlier proposal for reducing work (not the current contract; see [CODEBASE](doc
 
   Batch only applicable questions. Cache by revision, effective rules and evaluator version. Measure cold load, warm throughput, memory, model swaps and total cycle cost including fallback. Calibrate per-language decisions on separate examples. Report misses, false ignores, false highlights and abstentions per criterion on held-out RU/EN items, including negative statements and truncated text. Uncertain results stay eligible. Adopt only with a net gain and no lost labeled eligible entry.
 
+- [ ] **L139 Terra | Keep hidden Telegram link addresses for candidate retrieval**
+
+  Evidence 2026-12-20: «Эксплойт» posted «Новая революция в пиратстве на
+  айфонах…» (publication 31161) with the repository link behind the words
+  «Забираем полезное — здесь». The reader stores `message.message` only, so
+  the address (`github.com/khanhduytran0/3uFPSync`) was never saved, and the
+  same news from another channel, which names the same repository, was not
+  shortlisted as a repeat. Save the target of each text-link entity
+  (`MessageEntityTextUrl`) with the publication (schema 46, column `links`, a
+  JSON list; `scripts/migrate-45-46.py`), add it to the link signals of
+  candidate retrieval and show it nowhere else: the text, comparison keys and
+  published excerpts stay unchanged. A same-text re-read fills the column
+  without a new revision. Albums keep no hidden links. Check:
+  `tests/test_telegram_sources.py`, `tests/test_storage.py`,
+  `tests/test_candidates.py` and a migration test on synthetic data.
+
 - [ ] **L138 Sol | Retry channel setup after a Telegram flood wait**
 
   On 2026-12-20 applying the 🥱 reaction to 29 existing channels stopped at
