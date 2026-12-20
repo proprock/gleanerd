@@ -1,5 +1,6 @@
 """Collect owner reactions on messages with a known article version."""
 
+from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -114,6 +115,37 @@ def rejection_reactions(db: Connection) -> dict[tuple[int, int], str]:
     return {
         (publication, revision): reaction for publication, revision, reaction in rows
     }
+
+
+def reaction_counts(db: Connection) -> dict[str, Counter[str | None]]:
+    """Each output channel's posts by the owner's latest reaction on them.
+
+    The key is the channel ID as stored; ``None`` counts the posts without a
+    reaction. Posts of removed exports count too, their reactions were read
+    before the deletion. Test posts are left out.
+    """
+    counts: dict[str, Counter[str | None]] = {}
+    for destination, reaction in db.execute(
+        """
+        SELECT t.destination, o.reaction
+        FROM telegram_reaction_targets t
+        LEFT JOIN telegram_reaction_observations o ON o.id = (
+            SELECT max(id) FROM telegram_reaction_observations
+            WHERE destination = t.destination AND message_id = t.message_id
+        )
+        WHERE t.is_test = 0
+        """
+    ):
+        counts.setdefault(destination, Counter())[reaction] += 1
+    return counts
+
+
+def last_reaction_check(db: Connection) -> str | None:
+    """When the newest reaction read happened, or ``None`` if there was none."""
+    row = db.execute(
+        "SELECT max(checked_at) FROM telegram_reaction_targets WHERE is_test = 0"
+    ).fetchone()
+    return row[0] if row else None
 
 
 def record_trash_agreements(

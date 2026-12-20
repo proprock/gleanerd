@@ -366,7 +366,7 @@ are untouched.
 
 ### Bot commands
 
-The listener answers three commands sent to the bot in its private chat, from
+The listener answers four commands sent to the bot in its private chat, from
 the owner only; other senders and other commands get no reply. Set
 `GLEANERD_TELEGRAM_BOT_TOKEN` and write to the bot once.
 
@@ -388,6 +388,15 @@ the owner only; other senders and other commands get no reply. Set
   hour), the model endpoint, failing sources, the delivery queue, problems not
   yet reported, and the warnings and errors of the last 24 hours counted by
   stage from `.local/logs/*.log` (stages and counts only, no message text).
+- `/reactions` counts your reactions on the posts of each output channel, from
+  the database and over all time: one row per channel, one column per reaction
+  (👍 👎 🤔 ✍ 🥱), `other` if any, and `none` for posts without one, then a
+  total. Only the latest reaction on a post counts, test posts are left out, and
+  posts of deleted exports count too: their reactions were read before the
+  deletion. The trash channel adds a line with the posts deleted without a
+  reaction, which count as right rejections. Nothing is requested from
+  Telegram; the last line shows when reactions were last read (an export or
+  `--sync-reactions`).
 - `/help` (and `/start`, which Telegram sends when the chat is first opened)
   lists the commands in English.
 

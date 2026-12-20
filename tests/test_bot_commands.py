@@ -2,6 +2,7 @@ import asyncio
 import json
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from sqlite3 import Connection
 from types import SimpleNamespace
 from typing import cast
@@ -20,11 +21,22 @@ from gleanerd.export.commands import (
     count_in_telegram,
     read_logs,
     render_info,
+    render_reactions,
     render_status,
 )
 from gleanerd.export.telegram import RejectDelivery
+from gleanerd.publications import Publication
+from gleanerd.reactions import last_reaction_check, reaction_counts
 from gleanerd.sources.telegram_read import serve_read_button
-from gleanerd.storage import open_database
+from gleanerd.storage import (
+    Source,
+    Story,
+    open_database,
+    pending_publications,
+    save_processing_result,
+    save_publication,
+    save_source,
+)
 
 _NOW = datetime(2026, 12, 19, 12, 0, tzinfo=UTC)
 _TOKEN = "123:fixture"
@@ -517,7 +529,7 @@ def test_help_and_start_answer_with_every_menu_command(db, tmp_path):
     assert asyncio.run(commands()("help")) == HELP_TEXT
     assert asyncio.run(commands()("start")) == HELP_TEXT
     assert all(f"/{name} " in HELP_TEXT for name, _ in MENU)
-    assert {"info", "status", "help"} == {name for name, _ in MENU}
+    assert {"info", "status", "reactions", "help"} == {name for name, _ in MENU}
 
 
 def test_the_command_menu_is_set_before_polling_and_a_refusal_is_not_fatal():
@@ -570,3 +582,86 @@ def test_set_commands_sends_the_menu_for_private_chats(monkeypatch):
             },
         )
     ]
+
+
+def _reactions_fixture(db):
+    """Story posts in two channels and trash posts, with their reactions."""
+    save_source(db, Source("news", "rss", "https://example.test/"))
+    save_publication(db, Publication("news", "a", "a", _NOW))
+    (pending,) = pending_publications(db, limit=1)
+    save_processing_result(
+        db,
+        pending,
+        Story("s", "s", "politics.politics", 1, 1),
+        contribution="original",
+        record_update=True,
+    )
+    for name in "bcd":
+        save_publication(db, Publication("news", name, name, _NOW))
+    publications = [row[0] for row in db.execute("SELECT id FROM publications")]
+
+    def post(destination, message_id, *readings, test=0, trash=0, checked=None):
+        db.execute(
+            """INSERT INTO telegram_reaction_targets (destination, message_id,
+                story_id, number, publication_id, revision, is_test, active,
+                checked_at) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)""",
+            (
+                str(destination),
+                message_id,
+                None if trash else "s",
+                None if trash else 1,
+                publications[trash] if trash else None,
+                1 if trash else None,
+                test,
+                checked,
+            ),
+        )
+        db.executemany(
+            """INSERT INTO telegram_reaction_observations
+            (destination, message_id, observed_at, reaction) VALUES (?, ?, 't', ?)""",
+            [(str(destination), message_id, reaction) for reaction in readings],
+        )
+
+    post(_POLITICS, 1, "👍", "👎", checked="2026-12-20T10:00:00+00:00")
+    post(_POLITICS, 2, "🥱", checked="2026-12-20T11:00:00+00:00")
+    post(_POLITICS, 3, "👍", None)
+    post(_POLITICS, 4)
+    post(_POLITICS, 5, "👍", test=1, checked="2026-12-21T00:00:00+00:00")
+    post(_SOCIETY, 6, "✍")
+    post(_SPAM, 7, "👎", trash=1)
+    post(_SPAM, 8, None, trash=2)
+    post(_SPAM, 9, None, trash=3)
+    db.execute("INSERT INTO trash_agreements VALUES (?, 8, 't')", (str(_SPAM),))
+
+
+def test_reaction_counts_use_the_latest_reading_of_real_posts_in_each_channel(db):
+    _reactions_fixture(db)
+
+    counts = reaction_counts(db)
+
+    assert counts[str(_POLITICS)] == {"👎": 1, "🥱": 1, None: 2}
+    assert counts[str(_SOCIETY)] == {"✍": 1}
+    assert counts[str(_SPAM)] == {"👎": 1, None: 2}
+    assert last_reaction_check(db) == "2026-12-20T11:00:00+00:00"
+
+
+def test_reactions_reply_lists_channels_with_totals_and_trash_agreements(db):
+    _reactions_fixture(db)
+    commands = OwnerCommands(object(), db, _CONFIG, Path("."), now=lambda: _NOW)
+
+    reply = asyncio.run(commands("reactions"))
+
+    assert reply and reply.startswith("<pre>") and "Политота.Политика" in reply
+    rows = {line.split("  ")[0]: line.split() for line in reply[5:-6].splitlines()}
+    # 👍 👎 🤔 ✍ 🥱 none, in that order
+    assert rows["Политота.Политика"][1:] == ["0", "1", "0", "0", "1", "2"]
+    assert rows["Политота.Общество"][1:] == ["0", "0", "0", "1", "0", "0"]
+    # one unmarked deletion is a right rejection, not a silent post
+    assert rows["SPAM"][1:] == ["0", "1", "0", "0", "0", "1"]
+    assert rows["Total"] == ["Total", "0", "2", "0", "1", "1", "3"]
+    assert "deleted unmarked 1" in reply
+    assert "Last read: 2026-12-20T11:00:00+00:00" in reply
+
+
+def test_reactions_reply_without_any_reaction_says_so(db):
+    assert render_reactions(_CONFIG, {}, 0, None) == "No reactions are recorded yet."

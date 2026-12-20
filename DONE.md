@@ -1,5 +1,13 @@
 # Completed tasks
 
+- [x] **L141 Sol | Add a `/reactions` bot command**
+
+  `/reactions` shows the owner's reactions per output channel from the
+  database, over all time: the latest reaction on each post, test posts left
+  out, posts of deleted exports included. The trash channel adds the posts
+  deleted without a reaction, and the reply ends with the time of the last
+  reaction read.
+
 - [x] **L140 Sol | Add `/help` and a command menu to the bot**
 
   `/help` (and `/start`) answer the owner with the list of commands in

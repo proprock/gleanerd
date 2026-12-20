@@ -1,9 +1,10 @@
-"""Owner commands of the bot: ``/info``, ``/status`` and ``/help``.
+"""Owner commands of the bot: ``/info``, ``/status``, ``/reactions`` and ``/help``.
 
 ``/info`` shows what still lies unread in each output channel, counted from
 the database and checked against Telegram. ``/status`` shows the services and
 the warnings and errors of the last day, counted from the log files.
-``/help`` (also ``/start``) lists the commands.
+``/reactions`` counts the owner's reactions on the posts of each output
+channel, from the database. ``/help`` (also ``/start``) lists the commands.
 Replies are monospace HTML so that columns line up.
 """
 
@@ -27,6 +28,12 @@ from telethon.errors import FloodWaitError, RPCError
 from gleanerd.config import TRASH_TOPIC, Config
 from gleanerd.diagnostics import describe, log
 from gleanerd.export.delivery import delivery_status
+from gleanerd.reactions import (
+    REACTION_MEANINGS,
+    last_reaction_check,
+    reaction_counts,
+    trash_agreements,
+)
 from gleanerd.storage import source_health
 
 # A check waits out one flood wait up to this long, then goes on.
@@ -48,6 +55,7 @@ _LOG_LINE = re.compile(
 MENU: tuple[tuple[str, str], ...] = (
     ("info", "Unread messages per channel"),
     ("status", "Listener, model, delivery and recent problems"),
+    ("reactions", "Your reactions per output channel"),
     ("help", "List the commands"),
 )
 HELP_TEXT = "Commands:\n" + "\n".join(f"/{name} - {text}" for name, text in MENU)
@@ -260,6 +268,56 @@ def render_info(
     return f"<pre>{escape(chr(10).join(lines), quote=False)}</pre>"
 
 
+def render_reactions(
+    config: Config,
+    counts: Mapping[str, Counter[str | None]],
+    agreed: int,
+    checked: str | None,
+) -> str:
+    """The owner's reactions per output channel, the trash channel last.
+
+    ``agreed`` counts rejected posts deleted without a reaction; Telegram
+    reactions are read at an export or ``--sync-reactions``, at ``checked``.
+    """
+    names = {str(key): name for key, name in channel_names(config).items()}
+    trash = str(config.destinations.get(TRASH_TOPIC))
+    known = list(REACTION_MEANINGS)
+    other = any(
+        symbol is not None and symbol not in known
+        for tally in counts.values()
+        for symbol in tally
+    )
+    heads = [*known, *(["other"] if other else []), "none"]
+    rows = []
+    for destination, tally in counts.items():
+        cells = [tally[symbol] for symbol in known]
+        unknown = sum(
+            number
+            for symbol, number in tally.items()
+            if symbol is not None and symbol not in known
+        )
+        silent = tally[None] - (agreed if destination == trash else 0)
+        cells += [*([unknown] if other else []), max(silent, 0)]
+        rows.append((destination == trash, names.get(destination, destination), cells))
+    if not rows:
+        return "No reactions are recorded yet."
+    rows.sort(key=lambda row: (row[0], row[1]))
+    total = [sum(row[2][i] for row in rows) for i in range(len(heads))]
+    rows.append((False, "Total", total))
+    width = max(len(name) for _, name, _ in rows)
+    digits = max(3, max(len(str(number)) for _, _, cells in rows for number in cells))
+    lines = [f"{'':<{width}}  " + "  ".join(f"{head:>{digits}}" for head in heads)]
+    for _, name, cells in rows:
+        lines.append(f"{name:<{width}}  " + "  ".join(f"{n:>{digits}}" for n in cells))
+    if trash in counts:
+        lines.append(
+            f"{names.get(trash, trash)}: 👍 right, 👎 false rejection, "
+            f"deleted unmarked {agreed} (right)"
+        )
+    lines.append(f"Last read: {checked or 'never'}")
+    return f"<pre>{escape(chr(10).join(lines), quote=False)}</pre>"
+
+
 @dataclass(frozen=True)
 class LogDigest:
     """Warnings and errors of the window, and when each stage last wrote."""
@@ -407,7 +465,7 @@ class OwnerCommands:
     async def __call__(self, name: str) -> str | None:
         if name == "start":
             name = "help"
-        if name not in {"info", "status", "help"}:
+        if name not in {"info", "status", "reactions", "help"}:
             return None
         moment = self._clock()
         if moment - self._answered.get(name, -_COMMAND_GAP) < _COMMAND_GAP:
@@ -415,6 +473,13 @@ class OwnerCommands:
         self._answered[name] = moment
         if name == "help":
             return HELP_TEXT
+        if name == "reactions":
+            return render_reactions(
+                self._config,
+                reaction_counts(self._db),
+                len(trash_agreements(self._db)),
+                last_reaction_check(self._db),
+            )
         if name == "status":
             now = self._now()
             digest = await asyncio.to_thread(read_logs, self._log_dir, now)
