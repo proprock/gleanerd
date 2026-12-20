@@ -230,13 +230,82 @@ def test_an_unreachable_telegram_never_creates_a_duplicate(tmp_path):
     class Down(FakeTelegram):
         async def __call__(self, request):
             self.requests.append(request)
-            raise FloodWaitError(request, capture=30)
+            raise FloodWaitError(request, capture=600)
 
     down = Down()
     down.channels = client.channels
     with pytest.raises(FloodWaitError):
         _ensure(down, tmp_path)
     assert down.kinds() == ["GetChannelsRequest"]
+
+
+class _Flooded(FakeTelegram):
+    """Asks for a wait before the first ``times`` requests of one kind."""
+
+    def __init__(self, kind, seconds, times):
+        super().__init__()
+        self.kind, self.seconds, self.left = kind, seconds, times
+
+    async def __call__(self, request):
+        if type(request).__name__ == self.kind and self.left:
+            self.left -= 1
+            self.requests.append(request)
+            raise FloodWaitError(request, capture=self.seconds)
+        return await super().__call__(request)
+
+
+def test_a_short_flood_wait_is_waited_out_and_the_request_repeated(
+    tmp_path, monkeypatch
+):
+    from gleanerd.export import channels
+
+    slept = []
+
+    async def fake_sleep(seconds):
+        slept.append(seconds)
+
+    monkeypatch.setattr(channels, "sleep", fake_sleep)
+    client = _Flooded("SetChatAvailableReactionsRequest", 6, 1)
+
+    _ensure(client, tmp_path)
+
+    assert slept == [7]
+    assert client.kinds().count("SetChatAvailableReactionsRequest") == 2
+    assert apply_topic_channels(_CONFIG, tmp_path).destinations
+
+
+def test_a_flood_wait_that_keeps_coming_is_raised_after_three_attempts(
+    tmp_path, monkeypatch
+):
+    from gleanerd.export import channels
+
+    async def no_sleep(seconds):
+        pass
+
+    monkeypatch.setattr(channels, "sleep", no_sleep)
+    client = _Flooded("SetChatAvailableReactionsRequest", 6, 99)
+
+    with pytest.raises(FloodWaitError):
+        _ensure(client, tmp_path)
+
+    assert client.kinds().count("SetChatAvailableReactionsRequest") == 3
+
+
+def test_a_long_flood_wait_is_raised_at_once_and_setup_continues_later(
+    tmp_path, monkeypatch
+):
+    client = _Flooded("SetChatAvailableReactionsRequest", 600, 1)
+
+    with pytest.raises(FloodWaitError) as raised:
+        _ensure(client, tmp_path)
+    assert raised.value.seconds == 600
+    assert client.kinds().count("SetChatAvailableReactionsRequest") == 1
+
+    _ensure(client, tmp_path)
+
+    assert json.loads((tmp_path / "telegram-channels.json").read_text())["opensource"][
+        "ready"
+    ]
 
 
 def _ensure_labeling(client, tmp_path, *, bot="gleaner_bot", config=_CONFIG):
@@ -280,3 +349,49 @@ def test_labeling_channel_is_kept_beside_the_topic_channels(tmp_path):
     assert apply_topic_channels(_CONFIG, tmp_path).destinations == {
         "opensource": -1000000000500
     }
+
+
+def test_listener_resumes_setup_after_the_wait_without_a_restart(tmp_path, monkeypatch):
+    from gleanerd import app
+
+    slept, attempts = [], []
+
+    async def fake_sleep(seconds):
+        slept.append(seconds)
+
+    async def fake_ensure(client, config, data_dir, bot):
+        attempts.append(bot)
+        if len(attempts) == 1:
+            raise FloodWaitError(None, capture=120)
+        return ["Created Telegram channel 'IT.OpenSource' for 'opensource'."]
+
+    monkeypatch.setattr(app.asyncio, "sleep", fake_sleep)
+    monkeypatch.setattr(app, "_ensure_outputs", fake_ensure)
+
+    asyncio.run(app._resume_outputs(object(), _CONFIG, tmp_path, "gleaner_bot", 600))
+
+    assert slept == [601, 121]
+    assert len(attempts) == 2
+
+
+def test_listener_stops_resuming_after_an_error_that_a_wait_cannot_fix(
+    tmp_path, monkeypatch
+):
+    from gleanerd import app
+    from gleanerd.config import ConfigError
+
+    attempts = []
+
+    async def fake_sleep(seconds):
+        pass
+
+    async def fake_ensure(client, config, data_dir, bot):
+        attempts.append(1)
+        raise ConfigError("broken state")
+
+    monkeypatch.setattr(app.asyncio, "sleep", fake_sleep)
+    monkeypatch.setattr(app, "_ensure_outputs", fake_ensure)
+
+    asyncio.run(app._resume_outputs(object(), _CONFIG, tmp_path, "gleaner_bot", 5))
+
+    assert attempts == [1]

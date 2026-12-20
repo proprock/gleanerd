@@ -7,6 +7,14 @@
   [A01–A23](TODO.md#audit-20261218) are open. No runtime, configuration,
   database, deployment or contributor-policy change was made.
 
+- [x] **L138 Sol | Retry channel setup after a Telegram flood wait**
+
+  Channel requests wait out a flood wait of up to 60 s and repeat (three
+  attempts in all). A longer wait stops the setup; the listener keeps reading,
+  logs the wait, and repeats the setup after it (up to 12 times), continuing
+  with the channels the state file does not yet list as finished. Channels
+  created that way start receiving stories after the next listener start.
+
 - [x] **L139 Terra | Keep hidden Telegram link addresses for candidate retrieval**
 
   Evidence 2026-12-20: a news post from «Эксплойт» hid its repository link

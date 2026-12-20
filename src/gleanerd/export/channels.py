@@ -11,6 +11,7 @@ state key.
 """
 
 import json
+from asyncio import sleep
 from dataclasses import replace
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -20,6 +21,7 @@ from telethon.errors import (
     ChannelInvalidError,
     ChannelPrivateError,
     ChatNotModifiedError,
+    FloodWaitError,
 )
 from telethon.tl.functions.channels import (
     CreateChannelRequest,
@@ -31,6 +33,7 @@ from telethon.tl.functions.messages import (
     SetChatAvailableReactionsRequest,
     UpdateDialogFilterRequest,
 )
+from telethon.tl.tlobject import TLRequest
 from telethon.tl.types import (
     Channel,
     ChannelForbidden,
@@ -44,7 +47,13 @@ from telethon.tl.types import (
 )
 
 from gleanerd.config import TRASH_TOPIC, Config, ConfigError
+from gleanerd.diagnostics import log
 from gleanerd.reactions import REACTION_MEANINGS, ROUTINE_REACTION
+
+# A flood wait of up to this many seconds is waited out inside the request.
+# A longer one is raised for the listener to retry after it.
+MAX_FLOOD_WAIT = 60
+_FLOOD_ATTEMPTS = 3
 
 _STATE = "telegram-channels.json"
 # Topic keys contain a dot, so this key cannot collide with a topic.
@@ -119,6 +128,25 @@ def apply_topic_channels(config: Config, data_dir: Path) -> Config:
     )
 
 
+async def _send(client: TelegramClient, request: TLRequest):
+    """Send a request, waiting out short Telegram flood waits.
+
+    A wait longer than MAX_FLOOD_WAIT, or a third one in a row, is raised.
+    """
+    for attempt in range(1, _FLOOD_ATTEMPTS + 1):
+        try:
+            return await client(request)
+        except FloodWaitError as error:
+            if error.seconds > MAX_FLOOD_WAIT or attempt == _FLOOD_ATTEMPTS:
+                raise
+            log(
+                "telegram_channels",
+                f"Telegram asked to wait {error.seconds} s; waiting.",
+                level="WARN",
+            )
+            await sleep(error.seconds + 1)
+
+
 async def _existing_channel(
     client: TelegramClient, entry: dict[str, object]
 ) -> Channel | None:
@@ -132,8 +160,8 @@ async def _existing_channel(
         return None
     channel_id, _ = utils.resolve_id(peer_id)
     try:
-        result = await client(
-            GetChannelsRequest([InputChannel(channel_id, access_hash)])
+        result = await _send(
+            client, GetChannelsRequest([InputChannel(channel_id, access_hash)])
         )
     except ChannelInvalidError, ChannelPrivateError:
         return None
@@ -149,7 +177,9 @@ async def _existing_channel(
 
 
 async def _create_channel(client: TelegramClient, title: str) -> Channel:
-    result = await client(CreateChannelRequest(title=title, about="", broadcast=True))
+    result = await _send(
+        client, CreateChannelRequest(title=title, about="", broadcast=True)
+    )
     chats = getattr(result, "chats", ())
     channel = next((chat for chat in chats if isinstance(chat, Channel)), None)
     if channel is None:
@@ -161,14 +191,15 @@ async def _set_reactions(
     client: TelegramClient, channel: Channel, reactions: tuple[str, ...]
 ) -> None:
     try:
-        await client(
+        await _send(
+            client,
             SetChatAvailableReactionsRequest(
                 peer=utils.get_input_peer(channel),
                 available_reactions=ChatReactionsSome(
                     [ReactionEmoji(emoticon) for emoticon in reactions]
                 ),
                 reactions_limit=1,
-            )
+            ),
         )
     except ChatNotModifiedError:
         pass
@@ -179,7 +210,8 @@ async def _set_up(
 ) -> None:
     await _set_reactions(client, channel, reactions)
     user = utils.get_input_user(await client.get_input_entity(bot))
-    await client(
+    await _send(
+        client,
         EditAdminRequest(
             channel=utils.get_input_channel(channel),
             user_id=user,
@@ -187,7 +219,7 @@ async def _set_up(
                 post_messages=True, edit_messages=True, delete_messages=True
             ),
             rank="",
-        )
+        ),
     )
 
 
@@ -195,7 +227,7 @@ async def _add_to_folder(
     client: TelegramClient, title: str, channels: list[Channel]
 ) -> bool:
     """Put the channels in the folder, creating it; report a change."""
-    response = await client(GetDialogFiltersRequest())
+    response = await _send(client, GetDialogFiltersRequest())
     filters = list(getattr(response, "filters", ()))
     matches = [
         folder
@@ -238,7 +270,7 @@ async def _add_to_folder(
         raise ConfigError(
             f"The Telegram folder '{title}' would exceed {_FOLDER_LIMIT} chats."
         )
-    await client(UpdateDialogFilterRequest(id=folder.id, filter=folder))
+    await _send(client, UpdateDialogFilterRequest(id=folder.id, filter=folder))
     return True
 
 

@@ -4,7 +4,7 @@ import json
 import os
 import time
 from collections import Counter
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Coroutine, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from contextlib import ExitStack, closing
 from dataclasses import dataclass, replace
@@ -15,7 +15,7 @@ from sqlite3 import Connection
 from typing import NoReturn
 
 from telethon import TelegramClient
-from telethon.errors import RPCError
+from telethon.errors import FloodWaitError, RPCError
 
 from gleanerd.albums import attachments
 from gleanerd.config import (
@@ -1255,14 +1255,81 @@ async def listen_telegram(config: Config, *, data_dir: Path = Path(".local")) ->
         await _listen(config, inputs, data_dir)
 
 
+_SETUP_RETRIES = 12
+
+
+async def _ensure_outputs(
+    client: TelegramClient, config: Config, data_dir: Path, bot: str | None
+) -> list[str]:
+    notes = await ensure_topic_channels(client, config, data_dir, bot=bot)
+    return notes + await ensure_labeling_channel(client, config, data_dir, bot=bot)
+
+
+async def _resume_outputs(
+    client: TelegramClient,
+    config: Config,
+    data_dir: Path,
+    bot: str | None,
+    wait: int,
+) -> None:
+    """Finish channel setup after the flood wait that stopped it, without a restart.
+
+    Channels finished before the stop are kept in the state file, so each
+    attempt continues where the last one ended.
+    """
+    for _ in range(_SETUP_RETRIES):
+        await asyncio.sleep(wait + 1)
+        try:
+            notes = await _ensure_outputs(client, config, data_dir, bot)
+        except FloodWaitError as error:
+            wait = error.seconds
+            log(
+                "telegram_channels",
+                f"Telegram asks to wait {wait} s again; setup resumes then.",
+                level="WARN",
+            )
+        except (ConfigError, ValueError, RPCError, OSError) as error:
+            log(
+                "telegram_channels",
+                "Output channel setup stopped; it resumes on a later start. "
+                f"{describe(error)}",
+                level="WARN",
+            )
+            return
+        else:
+            for note in notes:
+                log("telegram_channels", note)
+            log("telegram_channels", "Output channel setup finished.")
+            if any(note.startswith("Created") for note in notes):
+                log(
+                    "telegram_channels",
+                    "New channels receive stories after the next listener start.",
+                )
+            return
+    log(
+        "telegram_channels",
+        "Output channel setup did not finish; it resumes on a later start.",
+        level="WARN",
+    )
+
+
 async def _listen(
     config: Config, inputs: dict[str, Destination], data_dir: Path
 ) -> None:
     async with open_user_client(data_dir / "telegram.session") as client:
+        bot = _bot_username()
+        setup_config = config
+        setup_wait: int | None = None
         try:
-            bot = _bot_username()
-            notes = await ensure_topic_channels(client, config, data_dir, bot=bot)
-            notes += await ensure_labeling_channel(client, config, data_dir, bot=bot)
+            notes = await _ensure_outputs(client, config, data_dir, bot)
+        except FloodWaitError as error:
+            setup_wait = error.seconds
+            log(
+                "telegram_channels",
+                f"Output channels are not fully set up: Telegram asks to wait "
+                f"{error.seconds} s. Reading goes on and setup resumes then.",
+                level="WARN",
+            )
         except (ConfigError, ValueError, RPCError, OSError) as error:
             # Reading news goes on; channels are created on a later start.
             log(
@@ -1328,6 +1395,13 @@ async def _listen(
                     claimed_channels,
                     data_dir,
                     dialogs,
+                    (
+                        None
+                        if setup_wait is None
+                        else _resume_outputs(
+                            client, setup_config, data_dir, bot, setup_wait
+                        )
+                    ),
                 )
 
 
@@ -1340,9 +1414,11 @@ async def _watch(
     claimed_channels: set[int],
     data_dir: Path,
     dialogs: Mapping[int, DialogState],
+    resume_setup: Coroutine[object, object, None] | None = None,
 ) -> None:
     async with asyncio.TaskGroup() as tasks:
         requests = tasks.create_task(_serve_telegram_requests(config, data_dir))
+        setup = tasks.create_task(resume_setup) if resume_setup else None
         if token := os.environ.get("GLEANERD_TELEGRAM_BOT_TOKEN"):
             owner = await client.get_peer_id("me")
             button = tasks.create_task(
@@ -1381,6 +1457,8 @@ async def _watch(
             if button is not None:
                 button.cancel()
             requests.cancel()
+            if setup is not None:
+                setup.cancel()
     if not disconnected_cleanly:
         raise TelegramSourceError(
             "The Telegram listener lost its connection. Restart it to recover history."

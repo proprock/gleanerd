@@ -435,20 +435,6 @@ Earlier proposal for reducing work (not the current contract; see [CODEBASE](doc
 
   Batch only applicable questions. Cache by revision, effective rules and evaluator version. Measure cold load, warm throughput, memory, model swaps and total cycle cost including fallback. Calibrate per-language decisions on separate examples. Report misses, false ignores, false highlights and abstentions per criterion on held-out RU/EN items, including negative statements and truncated text. Uncertain results stay eligible. Adopt only with a net gain and no lost labeled eligible entry.
 
-- [ ] **L138 Sol | Retry channel setup after a Telegram flood wait**
-
-  On 2026-12-20 applying the 🥱 reaction to 29 existing channels stopped at
-  `FloodWaitError` after about ten `SetChatAvailableReactionsRequest` calls,
-  with waits of 6 s and then about 10 minutes. The listener logged "Output
-  channels were not set up" and only the next restart continued, so the owner
-  restarted it six times. Make `ensure_topic_channels` wait out a short flood
-  wait (up to a bounded limit, for example 60 s) and continue; for a longer
-  one, log the wait time, keep the finished channels in
-  `telegram-channels.json` and retry the rest after it, without a restart and
-  without blocking reading. Check: `tests/test_topic_channels.py` with a fake
-  client that raises `FloodWaitError` once, then succeeds, and one that
-  demands a long wait.
-
 - [ ] **L137 Terra | Tune `routine_front` with the owner's 🥱 marks — WAITING FOR LABELS**
 
   L136 collects the marks. Once about 30–50 Front stories carry 🥱 and the

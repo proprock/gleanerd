@@ -214,7 +214,8 @@ it, the service bot as administrator (from `GLEANERD_TELEGRAM_BOT_TOKEN`) and
 one reaction per post from 👍 (yes), 👎 (no), 🤔 (unsure), ✍ (to
 discuss) and 🥱 (routine: the right topic, not worth reading; the trash channel
 lacks it). Created channel IDs are kept in `.local/telegram-channels.json`, so
-a renamed title keeps its channel. Stories of a topic wait until its channel
+a renamed title keeps its channel. When Telegram asks to wait, a short wait is
+waited out and a long one is logged and retried after it without a restart. Stories of a topic wait until its channel
 exists. A removed topic's channel is left alone; delete it by hand.
 
 In the same folder the listener also creates the labeling channel
