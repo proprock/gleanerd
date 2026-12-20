@@ -32,7 +32,6 @@ from gleanerd.reactions import (
     REACTION_MEANINGS,
     last_reaction_check,
     reaction_counts,
-    trash_agreements,
     trash_outcomes,
 )
 from gleanerd.storage import source_health
@@ -275,7 +274,6 @@ FORMER = "Former channels"
 def render_reactions(
     config: Config,
     counts: Mapping[str, Counter[str | None]],
-    agreed: int,
     checked: str | None,
     reasons: Mapping[str, Counter[str]] | None = None,
 ) -> str:
@@ -284,8 +282,7 @@ def render_reactions(
     ``reasons`` breaks the trash channel's verdicts down by rejection reason.
 
     Only reactions are counted: a column or a row without any is left out, and
-    so are posts without a reaction. ``agreed`` counts rejected posts deleted
-    without a reaction; Telegram reactions are read at an export or
+    so are posts without a reaction. Telegram reactions are read at an export or
     ``--sync-reactions``, at ``checked``.
     """
     names = {str(key): name for key, name in channel_names(config).items()}
@@ -336,11 +333,6 @@ def render_reactions(
     lines = [f"{'':<{width}}  " + "  ".join(f"{s:>{digits}}" for s in symbols)]
     for name, cells in rows:
         lines.append(f"{name:<{width}}  " + "  ".join(f"{n:>{digits}}" for n in cells))
-    if trash in counts:
-        lines += [
-            f"{names.get(trash, trash)}: 👍 right, 👎 false rejection",
-            f"Deleted unmarked: {agreed} (right)",
-        ]
     if reasons:
         verdicts = [
             verdict
@@ -523,7 +515,6 @@ class OwnerCommands:
             return render_reactions(
                 self._config,
                 reaction_counts(self._db),
-                len(trash_agreements(self._db)),
                 last_reaction_check(self._db),
                 trash_outcomes(
                     self._db, str(self._config.destinations.get(TRASH_TOPIC))

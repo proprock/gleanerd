@@ -394,10 +394,10 @@ the owner only; other senders and other commands get no reply. Set
   (👍 👎 🤔 ✍ 🥱, `other` if any), then a total. Columns and rows without a
   reaction are left out, and so are posts without one. Only the latest reaction
   on a post counts, test posts are left out, and posts of deleted exports count
-  too: their reactions were read before the deletion. The trash channel adds
-  the number of posts deleted without a reaction, which count as right
-  rejections, and a second table of its verdicts by rejection reason: `wrong`
-  (👎), `right` (👍 or deleted without a reaction) and `other`, sorted by `wrong`. Nothing is requested from Telegram; the last line shows when
+  too: their reactions were read before the deletion. A second table gives the
+  trash channel's verdicts by rejection reason: `wrong` (👎, a false
+  rejection), `right` (👍, or deleted without a reaction) and `other`, sorted by
+  `wrong`. Nothing is requested from Telegram; the last line shows when
   reactions were last read (an export or `--sync-reactions`).
 - `/help` (and `/start`, which Telegram sends when the chat is first opened)
   lists the commands in English.

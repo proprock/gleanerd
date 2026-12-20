@@ -673,7 +673,7 @@ def test_reactions_reply_lists_channels_with_totals_and_trash_agreements(db):
     assert rows["Former channels"] == ["1", "0", "0", "0"]
     assert rows["SPAM"] == ["0", "1", "0", "0"]
     assert rows["Total"] == ["1", "2", "1", "1"]
-    assert "Deleted unmarked: 1 (right)" in reply
+    assert "Deleted unmarked" not in reply and "SPAM:" not in reply
     assert reply.endswith("\n\nLast read: 2026-12-20T11:00:00+00:00</pre>")
 
 
@@ -683,7 +683,7 @@ def test_reactions_reply_leaves_out_posts_without_reaction_and_empty_rows():
         str(_SOCIETY): Counter({"👍": 2, None: 1}),
     }
 
-    reply = render_reactions(_CONFIG, counts, 0, None)
+    reply = render_reactions(_CONFIG, counts, None)
 
     assert "Политота.Политика" not in reply and "none" not in reply
     assert "👎" not in reply
@@ -691,4 +691,4 @@ def test_reactions_reply_leaves_out_posts_without_reaction_and_empty_rows():
 
 
 def test_reactions_reply_without_any_reaction_says_so(db):
-    assert render_reactions(_CONFIG, {}, 0, None) == "No reactions are recorded yet."
+    assert render_reactions(_CONFIG, {}, None) == "No reactions are recorded yet."
