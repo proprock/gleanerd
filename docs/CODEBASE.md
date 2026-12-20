@@ -31,7 +31,7 @@ model endpoint. Scheduled and operator-initiated runs use the same functions.
 | `export/commands.py` | Owner bot commands `/info` (unread messages per channel, checked in Telegram), `/status`, `/reactions` (the owner's reactions per output channel) and `/help` (also `/start`), and the bot's command menu |
 | `listener_requests.py` | Listener lock and Telegram commands handed to the running listener |
 | `reactions.py` | Reader reactions on delivered posts |
-| `export/channels.py` | Creation of missing topic output channels and the labeling channel |
+| `export/channels.py` | Creation of missing topic output channels (one per title, shared by topics of different folders) and the labeling channel |
 | `export/labeling.py` | Labeling questionnaires: answer options, publication and journal |
 | `export/trash.py` | Rejected publications for the trash channel |
 | `metrics.py` | Per-cycle counters and timings |

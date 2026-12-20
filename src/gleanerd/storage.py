@@ -1736,7 +1736,6 @@ def refresh_reaction_examples(
 
     An example whose latest reaction is no longer 👍 is dropped.
     """
-    channel = {str(destination): topic for topic, destination in destinations.items()}
     rows = db.execute(
         """
         SELECT t.destination, t.story_id, t.number, u.excerpt,
@@ -1755,7 +1754,7 @@ def refresh_reaction_examples(
         (row["primary_topic"], row["story_id"], row["number"]): row["excerpt"]
         for row in rows
         if row["reaction"] == "👍"
-        and channel.get(row["destination"]) == row["primary_topic"]
+        and str(destinations.get(row["primary_topic"])) == row["destination"]
     }
     with write_transaction(db):
         for topic, story_id, number in [

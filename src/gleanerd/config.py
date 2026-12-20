@@ -711,12 +711,22 @@ def _folder_topics(
     destinations: dict[str, Destination] = {}
     export_channels: set[Destination] = set()
     managed: dict[str, str] = {}
+    without_output: list[str] = []
+
+    def has_output(folder: str, folder_topics: dict) -> bool:
+        return any(
+            topic_folders.get(f"{folder}.{name}") == folder
+            and not _table(folder_topics, name).get("uncertain", False)
+            for name in folder_topics
+        )
+
     folders = _table(_table(data, "telegram"), "folders")
     for folder in folders:
         settings = _table(folders, folder)
         if settings.get("enabled", True) is False:
             continue
         uncertain = None
+        folder_titles: set[str] = set()
         folder_topics = _table(settings, "topics")
         if settings.get("fixed", False) is True:
             if folder_topics:
@@ -730,11 +740,6 @@ def _folder_topics(
                     f"Telegram folder '{folder}' requires a nonempty channel_title."
                 )
             key = f"{folder}.all"
-            if title in managed.values():
-                raise ConfigError(
-                    f"Two topics would create a channel titled '{title}'; "
-                    "give them different titles."
-                )
             topics[key] = {"title": title, "fixed": True}
             topic_folders[key] = folder
             managed[key] = title
@@ -799,15 +804,24 @@ def _folder_topics(
                         f"{label} needs telegram.channel, or a title naming the "
                         "channel the listener creates."
                     )
-                if title in managed.values():
+                if title in folder_titles:
                     raise ConfigError(
-                        f"Two topics would create a channel titled '{title}'; "
-                        "give them different titles or one telegram.channel."
+                        f"{label}: folder '{folder}' already has a topic titled "
+                        f"'{title}'; give them different titles."
                     )
+                folder_titles.add(title)
                 managed[key] = title
             if enabled:
                 topics[key] = values
                 topic_folders[key] = folder
+        if not has_output(folder, folder_topics):
+            without_output.append(folder)
+    if topics and without_output:
+        raise ConfigError(
+            f"Telegram folder '{without_output[0]}' has no output topic, so its "
+            "posts would be rejected. Add an enabled topic with a description, "
+            "or set fixed = true to send the folder to one channel."
+        )
     return topics, topic_folders, destinations, export_channels, managed
 
 

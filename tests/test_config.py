@@ -185,6 +185,7 @@ def test_topics_may_share_a_channel_and_disabled_ones_stay_outputs(tmp_path):
                 "[telegram.folders.news]\ntitle = 'News'\n"
                 "[telegram.folders.news.topics.misc]\nuncertain = true\n"
                 "[telegram.folders.news.topics.misc.telegram]\nchannel = -1001234567890\n"
+                "[telegram.folders.news.topics.science.telegram]\nchannel = -1001234567891\n"
                 "[sources.feed]\nkind = 'rss'\nurl = 'https://a.test/rss'\n"
                 "folder = 'news'\ntopic = 'misc'\n"
             ),
@@ -211,6 +212,29 @@ def test_topics_may_share_a_channel_and_disabled_ones_stay_outputs(tmp_path):
                 "[telegram.folders.news.topics.b]\nuncertain = true\n"
             ),
             "keep one",
+        ),
+        (
+            (
+                "[telegram.folders.news]\ntitle = 'News'\n"
+                "[telegram.folders.news.topics.misc]\nuncertain = true\ntitle = 'misc'\n"
+            ),
+            "folder 'news' has no output topic",
+        ),
+        (
+            (
+                "[telegram.folders.news]\ntitle = 'News'\n"
+                "[telegram.folders.other]\ntitle = 'Other'\n"
+                "[telegram.folders.other.topics.x]\ntitle = 'X'\n"
+            ),
+            "folder 'news' has no output topic",
+        ),
+        (
+            (
+                "[telegram.folders.news]\ntitle = 'News'\n"
+                "[telegram.folders.news.topics.a]\ntitle = 'Same'\n"
+                "[telegram.folders.news.topics.b]\ntitle = 'Same'\n"
+            ),
+            "already has a topic titled 'Same'",
         ),
         ("[topics.science]\n", r"telegram\.folders\.<folder>\.topics"),
         (
@@ -298,18 +322,22 @@ def test_folders_may_reuse_topic_keys(tmp_path):
     path = tmp_path / "config.toml"
     path.write_text(
         "[telegram.folders.it]\ntitle = 'IT'\n"
+        "[telegram.folders.it.topics.ai]\ntitle = 'AI'\n"
         "[telegram.folders.it.topics.misc]\ntitle = 'IT.misc'\nuncertain = true\n"
         "[telegram.folders.politics]\ntitle = 'Politics'\n"
+        "[telegram.folders.politics.topics.ai]\ntitle = 'Politics.AI'\n"
         "[telegram.folders.politics.topics.misc]\ntitle = 'Politics.misc'\n"
         "uncertain = true\n"
     )
 
     config = load_config(path)
     assert config.managed_topics == {
+        "it.ai": "AI",
         "it.misc": "IT.misc",
+        "politics.ai": "Politics.AI",
         "politics.misc": "Politics.misc",
     }
-    assert config.topic_folders == {"it.misc": "it", "politics.misc": "politics"}
+    assert config.topic_folders["politics.misc"] == "politics"
 
 
 def test_fixed_folder_gets_one_topic_named_by_its_channel_title(tmp_path):
@@ -326,3 +354,24 @@ def test_fixed_folder_gets_one_topic_named_by_its_channel_title(tmp_path):
     assert config.managed_topics == {"humor.all": "Humor", "mirror.all": "Roundup"}
     assert config.topic_folders == {"humor.all": "humor", "mirror.all": "mirror"}
     assert config.telegram_folders["mirror"].require == ("Daily roundup",)
+
+
+def test_topics_of_different_folders_may_share_a_title_and_so_a_channel(tmp_path):
+    from gleanerd.config import load_config
+
+    path = tmp_path / "config.toml"
+    path.write_text(
+        "[telegram.folders.a]\ntitle = 'A'\n"
+        "[telegram.folders.a.topics.news]\ntitle = 'News'\n"
+        "[telegram.folders.a.topics.misc]\nuncertain = true\ntitle = 'misc'\n"
+        "[telegram.folders.b]\ntitle = 'B'\n"
+        "[telegram.folders.b.topics.news]\ntitle = 'News'\n"
+        "[telegram.folders.b.topics.misc]\nuncertain = true\ntitle = 'misc'\n"
+    )
+
+    assert load_config(path).managed_topics == {
+        "a.news": "News",
+        "a.misc": "misc",
+        "b.news": "News",
+        "b.misc": "misc",
+    }

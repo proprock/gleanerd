@@ -3,8 +3,9 @@
 On each listener start the reader session creates what is missing: a private
 broadcast channel named by the topic's title, the reactions it allows, the
 service bot as its administrator and the output Telegram folder holding it.
-Created channel IDs are kept in a private state file, written right after
-creation, so an interrupted start or a renamed title creates no duplicate.
+Topics that share a title share one channel. Created channel IDs are kept in
+a private state file, written right after creation, so an interrupted start or
+a renamed title creates no duplicate.
 A channel of a removed topic is left alone. The labeling channel («Labeling»),
 where the owner answers questionnaires, is kept the same way under its own
 state key.
@@ -109,15 +110,34 @@ def labeling_channel(data_dir: Path) -> int | None:
     return channel if type(channel) is int else None
 
 
+def _channel_owners(
+    managed: dict[str, str], state: dict[str, dict[str, object]]
+) -> dict[str, str]:
+    """Map each managed topic to the topic whose state entry holds its channel.
+
+    Topics with one title share one channel. It belongs to the first of them
+    that already has a state entry, else to the first of them.
+    """
+    groups: dict[str, list[str]] = {}
+    for topic, title in managed.items():
+        groups.setdefault(title, []).append(topic)
+    return {
+        topic: next((t for t in topics if t in state), topics[0])
+        for topics in groups.values()
+        for topic in topics
+    }
+
+
 def apply_topic_channels(config: Config, data_dir: Path) -> Config:
     """Route managed topics to the channels the listener created for them."""
     if not config.managed_topics:
         return config
     state = _load_state(data_dir)
+    owners = _channel_owners(config.managed_topics, state)
     created = {
-        topic: state[topic]["channel"]
-        for topic in config.managed_topics
-        if topic in state
+        topic: state[owner]["channel"]
+        for topic, owner in owners.items()
+        if owner in state
     }
     return replace(
         config,
@@ -285,6 +305,7 @@ async def ensure_topic_channels(
     if not config.managed_topics:
         return []
     state = _load_state(data_dir)
+    owners = _channel_owners(config.managed_topics, state)
     notes: list[str] = []
     channels = [
         await _ensure_channel(
@@ -300,6 +321,7 @@ async def ensure_topic_channels(
             notes=notes,
         )
         for topic, title in config.managed_topics.items()
+        if owners[topic] == topic
     ]
     if await _add_to_folder(client, config.output_folder, channels):
         notes.append(f"Updated the Telegram folder '{config.output_folder}'.")

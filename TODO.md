@@ -150,6 +150,7 @@ live sends, new dependencies or private replays as part of routine acceptance.
 
 - [ ] **A09 Terra | Attribute thumbs-up examples to the delivered topic** ([evidence](report-20261218.md#a09))
 
+  The inverted topic map is gone (L144); the delivered topic is still open.
   After A01, `storage.py:refresh_reaction_examples` and `reactions.py`. Resolve
   the confirmed delivery topic using destination, message and `(story_id,
   number)`; do not invert a many-to-one topic map or use a mutable latest topic.

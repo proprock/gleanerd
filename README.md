@@ -207,7 +207,14 @@ channel ID, a private `https://t.me/c/<channel>/<post>` link or a public
 `https://t.me/<username>` link. Invite links are rejected. Several topics may
 share one channel; an export then covers them in one summary.
 
-A topic without a channel needs a `title`. On each start the listener creates
+A topic without a channel needs a `title`. Topics of different folders with the
+same `title` share one channel (the folder `misc` can have a `society` topic that
+feeds the channel of `politics.society`); two topics of one folder may not share
+a title. The channel belongs to the first such topic in the configuration order
+that already has one, so list a fixed folder before a folder whose topic joins
+its channel. A folder of an enabled input must have an output topic (a regular
+one, or `fixed = true`); the configuration is refused otherwise, so no post is
+rejected for lack of an output. On each start the listener creates
 what is missing for it: a private broadcast channel named by the title, the
 Telegram folder `[telegram] output_folder` (`GleanerD` by default) holding
 it, the service bot as administrator (from `GLEANERD_TELEGRAM_BOT_TOKEN`) and

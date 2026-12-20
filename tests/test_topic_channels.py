@@ -395,3 +395,40 @@ def test_listener_stops_resuming_after_an_error_that_a_wait_cannot_fix(
     asyncio.run(app._resume_outputs(object(), _CONFIG, tmp_path, "gleaner_bot", 5))
 
     assert attempts == [1]
+
+
+def test_topics_with_one_title_share_one_channel(tmp_path):
+    config = Config(
+        managed_topics={"it.misc": "misc", "misc.misc": "misc", "it.ai": "AI"},
+        output_folder="GleanerD",
+    )
+    client = FakeTelegram()
+
+    _ensure(client, tmp_path, config=config)
+
+    assert [
+        r.title for r in client.requests if isinstance(r, CreateChannelRequest)
+    ] == [
+        "misc",
+        "AI",
+    ]
+    routed = apply_topic_channels(config, tmp_path).destinations
+    assert routed["it.misc"] == routed["misc.misc"] != routed["it.ai"]
+
+
+def test_a_shared_channel_reuses_the_topic_channel_that_already_exists(tmp_path):
+    old = Config(managed_topics={"misc.misc": "Misc.misc"}, output_folder="GleanerD")
+    client = FakeTelegram()
+    _ensure(client, tmp_path, config=old)
+    before = apply_topic_channels(old, tmp_path).destinations["misc.misc"]
+    shared = Config(
+        managed_topics={"it.misc": "misc", "misc.misc": "misc"},
+        output_folder="GleanerD",
+    )
+    client.requests.clear()
+
+    _ensure(client, tmp_path, config=shared)
+
+    assert not [r for r in client.requests if isinstance(r, CreateChannelRequest)]
+    routed = apply_topic_channels(shared, tmp_path).destinations
+    assert routed == {"it.misc": before, "misc.misc": before}

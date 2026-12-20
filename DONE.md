@@ -1,5 +1,17 @@
 # Completed tasks
 
+- [x] **L144 Sol | Give every input folder an output; share channels by title**
+
+  A folder with no regular output topic made the configuration fail
+  (`misc` had only its uncertain topic, so its posts were all rejected as
+  `No enabled topic`). Topics of different folders with the same `title` share
+  one channel, the first such topic that has one owns it, so `it.misc`,
+  `politics.misc` and `misc.misc` feed one `misc` channel and the new
+  `misc.society`, `misc.politics`, `misc.crime`, `misc.humor` join the
+  channels of their namesakes. Thumbs-up examples in a shared channel no
+  longer get lost (the topic map was inverted; the delivered-topic part of A09
+  stays open).
+
 - [x] **L143 Sol | Keep an edit that cannot be compared with its own story**
 
   After three invalid replies or timeouts, an edit of a post a story already

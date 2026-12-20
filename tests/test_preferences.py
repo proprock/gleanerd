@@ -647,6 +647,24 @@ def _liked_story(db, destination, reaction, *, topic="news.nature", name="s1"):
     return message
 
 
+def test_a_thumbs_up_in_a_shared_channel_becomes_the_example_of_its_story_topic(
+    tmp_path,
+):
+    from gleanerd.storage import refresh_reaction_examples, topic_example_vectors
+
+    channels = {"news.nature": -100, "news.science": -100}
+    with closing(open_database(tmp_path / "shared.db")) as db:
+        save_source(db, Source("news", "rss", "https://news.example.org/feed"))
+        _liked_story(db, -100, "👍", topic="news.science", name="liked")
+        refresh_reaction_examples(db, channels)
+
+        vectors = topic_example_vectors(
+            db, channels, "embed", lambda texts: [[1.0, 0.0] for _ in texts]
+        )
+
+    assert vectors == {"news.science": [[1.0, 0.0]]}
+
+
 def test_a_thumbs_up_in_the_topic_channel_becomes_its_example(tmp_path):
     from gleanerd.storage import refresh_reaction_examples, topic_example_vectors
 
