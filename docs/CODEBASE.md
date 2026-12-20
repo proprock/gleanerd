@@ -59,7 +59,8 @@ and owns its own polling and recovery rules.
    or another forward of it, and an original joins the story holding its
    forward, whatever the text (an edited original included). Each grouped
    publication records its wall time in `processing_times`.
-3. **Candidates.** Recent stories are shortlisted by shared links, names,
+3. **Candidates.** Recent stories are shortlisted by shared links (also the
+   targets of hidden Telegram text links, kept in `publications.links`), names,
    dates, identifiers and words (`processing.lookback_hours`,
    `processing.candidate_limit`; a zero lookback compares nothing with earlier
    stories). A story whose first report is a post of the same Telegram channel

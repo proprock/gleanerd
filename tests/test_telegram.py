@@ -9,6 +9,8 @@ from telethon.tl.types import (
     Channel,
     ChatPhotoEmpty,
     Message,
+    MessageEntityTextUrl,
+    MessageEntityUrl,
     MessageFwdHeader,
     MessageMediaDocument,
     MessageMediaPhoto,
@@ -60,6 +62,25 @@ def test_message_attachment_flag_ignores_link_previews(media, attached):
     publication = publication_from_message("private", channel, post, _RECEIVED)
     assert publication is not None
     assert publication.has_media is attached
+
+
+def test_hidden_link_targets_are_kept_and_visible_ones_are_not_repeated():
+    from gleanerd.sources.telegram import publication_from_message
+
+    channel = _channel(1234)
+    text = "Take it here, or here https://example.org/a"
+    entities = [
+        MessageEntityTextUrl(8, 4, "https://github.com/example/repo"),
+        MessageEntityTextUrl(16, 4, "https://github.com/example/repo"),
+        MessageEntityTextUrl(0, 4, "tg://resolve?domain=example"),
+        MessageEntityUrl(21, 21),
+    ]
+    post = Message(8, PeerChannel(channel.id), _PUBLISHED, text, entities=entities)
+
+    publication = publication_from_message("private", channel, post, _RECEIVED)
+
+    assert publication is not None
+    assert publication.links == ("https://github.com/example/repo",)
 
 
 def test_edited_private_caption_replaces_existing_publication(tmp_path):

@@ -24,3 +24,5 @@ class Publication:
     source_updated_at: datetime | None = None
     album: AlbumMember | None = None
     has_media: bool | None = None
+    # Targets of hidden text links, which the stored text does not show.
+    links: tuple[str, ...] = ()

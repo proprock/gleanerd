@@ -16,9 +16,12 @@ from gleanerd.storage import (
 _NOW = datetime(2026, 12, 10, 10, tzinfo=UTC)
 
 
-def _stored_story(db, key, text, *, fetched_at=None, url=None):
+def _stored_story(db, key, text, *, fetched_at=None, url=None, links=()):
     save_publication(
-        db, Publication("source", key, text, fetched_at or _NOW, original_url=url)
+        db,
+        Publication(
+            "source", key, text, fetched_at or _NOW, original_url=url, links=links
+        ),
     )
     (pending,) = pending_publications(db, limit=1)
     story = Story(key, text, "technology", 1.0, 1)
@@ -379,3 +382,33 @@ def test_explicit_origin_then_matching_notice_outrank_footer(tmp_path):
             db, incoming, now=_NOW, settings=ComparisonSettings(candidate_limit=2)
         )
         assert [c.story.id for c in matches] == ["source-report", "notice"]
+
+
+def test_a_hidden_link_shortlists_a_retelling_in_other_words(tmp_path):
+    from gleanerd.processing.candidates import find_candidates
+
+    config_file = tmp_path / "config.toml"
+    config_file.write_text("")
+    config = load_config(config_file)
+    repo = "https://github.com/example/repo-sync"
+
+    with closing(open_database(tmp_path / "stories.sqlite3")) as db:
+        save_source(db, Source("source", "rss", "https://news.example.org/feed.xml"))
+        _stored_story(
+            db,
+            "first",
+            "Removed apps return to phones with a permanent signature.",
+            links=(repo,),
+        )
+        incoming = Publication(
+            "source",
+            "second",
+            "A tool re-signs deleted store applications for good.",
+            _NOW,
+            links=(repo,),
+        )
+        save_publication(db, incoming)
+
+        matches = find_candidates(db, incoming, now=_NOW, settings=config.comparison)
+
+        assert [match.evidence.links for match in matches] == [(repo,)]

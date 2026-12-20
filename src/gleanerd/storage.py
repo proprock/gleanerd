@@ -16,7 +16,7 @@ from gleanerd.publications import Publication
 
 # Bump when the schema changes. During development an older database is
 # recreated rather than migrated (see AGENTS.md).
-SCHEMA_VERSION = 45
+SCHEMA_VERSION = 46
 DATABASE_BUSY_TIMEOUT = 5.0
 
 _TABLES = """
@@ -52,6 +52,7 @@ CREATE TABLE IF NOT EXISTS publications (
         CHECK (processing_state IN ('pending', 'processed')),
     has_media INTEGER CHECK (has_media IN (0, 1)),
     forward_title TEXT,
+    links TEXT,
     UNIQUE (source_id, native_id)
 );
 
@@ -889,6 +890,10 @@ _UNARCHIVED_SOURCE = """
 """
 
 
+def _links_json(links: tuple[str, ...]) -> str | None:
+    return json.dumps(list(links)) if links else None
+
+
 def save_publication(db: sqlite3.Connection, publication: Publication) -> bool:
     """Preserve the exact text of an exported source for future comparisons."""
     if publication.album is not None:
@@ -899,8 +904,8 @@ def save_publication(db: sqlite3.Connection, publication: Publication) -> bool:
         INSERT INTO publications (
             source_id, native_id, original_url, published_at, retrieved_at,
             text, text_hash, language, forward_reference, source_updated_at, has_media,
-            forward_title
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            forward_title, links
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT (source_id, native_id) DO UPDATE SET
             original_url = excluded.original_url,
             published_at = excluded.published_at,
@@ -910,6 +915,7 @@ def save_publication(db: sqlite3.Connection, publication: Publication) -> bool:
             language = excluded.language,
             forward_reference = excluded.forward_reference,
             forward_title = excluded.forward_title,
+            links = excluded.links,
             source_updated_at = excluded.source_updated_at,
             has_media = excluded.has_media,
             revision = publications.revision + 1,
@@ -933,8 +939,25 @@ def save_publication(db: sqlite3.Connection, publication: Publication) -> bool:
             updated_at,
             publication.has_media,
             publication.forward_title,
+            _links_json(publication.links),
         ),
     ).rowcount
+    if not written:
+        # A re-read of the same text fills in the links without a new revision.
+        db.execute(
+            f"""
+            UPDATE publications SET links = ?
+            WHERE source_id = ? AND native_id = ? AND text = ? AND links IS NOT ?
+              AND {_UNARCHIVED_SOURCE}
+            """,
+            (
+                links := _links_json(publication.links),
+                publication.source_id,
+                publication.native_id,
+                publication.text,
+                links,
+            ),
+        )
     if not written and updated_at is not None:
         db.execute(
             f"""
@@ -1059,6 +1082,7 @@ def _publication(row: sqlite3.Row) -> Publication:
         forward_title=row["forward_title"],
         source_updated_at=_parse_time(row["source_updated_at"]),
         has_media=None if row["has_media"] is None else bool(row["has_media"]),
+        links=tuple(json.loads(row["links"] or "[]")),
     )
 
 

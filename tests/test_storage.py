@@ -60,6 +60,33 @@ def test_identical_replay_preserves_processing_state(database_path):
         assert db.execute("SELECT COUNT(*) FROM publications").fetchone()[0] == 1
 
 
+def test_a_re_read_of_the_same_text_fills_hidden_links_without_a_new_revision(
+    database_path,
+):
+    from gleanerd.storage import (
+        open_database,
+        pending_publications,
+        save_processing_result,
+        save_publication,
+    )
+
+    link = "https://github.com/example/repo"
+    with closing(open_database(database_path)) as db:
+        save_publication(db, _publication("A study was published."))
+        (item,) = pending_publications(db, limit=1)
+        assert item.publication.links == ()
+        assert save_processing_result(db, item, _story(), contribution="original")
+
+        assert not save_publication(
+            db, replace(_publication("A study was published."), links=(link,))
+        )
+
+        assert pending_publications(db, limit=1) == []
+        row = db.execute("SELECT revision, links FROM publications").fetchone()
+        assert row[0] == 1
+        assert row[1] == f'["{link}"]'
+
+
 def test_edit_reopens_item_and_rejects_result_from_older_revision(database_path):
     from gleanerd.storage import (
         open_database,
@@ -346,3 +373,22 @@ def test_recent_story_lookup_uses_the_retrieval_time_index(database_path):
         plan = " ".join(row[3] for row in db.execute("EXPLAIN QUERY PLAN " + query))
 
     assert "INDEX publications_retrieved" in plan
+
+
+def test_migration_adds_the_links_column_to_a_schema_45_database(tmp_path):
+    import runpy
+    from pathlib import Path
+
+    from gleanerd.storage import open_database
+
+    path = tmp_path / "pilot.sqlite3"
+    with closing(open_database(path)) as db:
+        db.execute("ALTER TABLE publications DROP COLUMN links")
+        db.execute("PRAGMA user_version = 45")
+    script = Path(__file__).resolve().parents[1] / "scripts/migrate-45-46.py"
+
+    runpy.run_path(str(script))["main"](path)
+
+    with closing(sqlite3.connect(path)) as db:
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 46
+        assert "links" in [r[1] for r in db.execute("PRAGMA table_info(publications)")]

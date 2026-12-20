@@ -32,6 +32,7 @@ from telethon.tl.types import (
     InputDialogPeer,
     Message,
     MessageEmpty,
+    MessageEntityTextUrl,
     MessageMediaDocument,
     MessageMediaPhoto,
     MessageService,
@@ -241,6 +242,17 @@ async def resolve_channels(
     return selected
 
 
+def _hidden_links(message: Message) -> tuple[str, ...]:
+    """Targets of text links such as «here», which `message.message` lacks."""
+    found: dict[str, None] = {}
+    for entity in message.entities or ():
+        if isinstance(entity, MessageEntityTextUrl):
+            url = entity.url.strip()
+            if url.lower().startswith(("http://", "https://")):
+                found[url] = None
+    return tuple(found)
+
+
 def publication_from_message(
     source_id: str, channel: Channel, message: Message, retrieved_at: datetime
 ) -> Publication | None:
@@ -279,6 +291,7 @@ def publication_from_message(
 
     return Publication(
         source_id=source_id,
+        links=_hidden_links(message),
         native_id=str(message.id),
         text=text,
         retrieved_at=retrieved_at,

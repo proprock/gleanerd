@@ -190,6 +190,7 @@ def _publication(row: dict) -> Publication:
         forward_reference=row["forward_reference"],
         source_updated_at=_time(row["source_updated_at"]),
         has_media=row["has_media"],
+        links=tuple(json.loads(row.get("links") or "[]")),
     )
 
 
@@ -203,8 +204,8 @@ def _restore_publication(db: Connection, row: dict) -> None:
         """
         INSERT INTO publications (
             id, source_id, native_id, original_url, published_at, retrieved_at,
-            text, text_hash, language, forward_reference, source_updated_at, revision, has_media
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            text, text_hash, language, forward_reference, source_updated_at, revision, has_media, links
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             row["id"],
@@ -220,6 +221,7 @@ def _restore_publication(db: Connection, row: dict) -> None:
             row["source_updated_at"],
             row["revision"],
             row["has_media"],
+            row.get("links"),
         ),
     )
 

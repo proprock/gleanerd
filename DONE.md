@@ -7,6 +7,17 @@
   [A01–A23](TODO.md#audit-20261218) are open. No runtime, configuration,
   database, deployment or contributor-policy change was made.
 
+- [x] **L139 Terra | Keep hidden Telegram link addresses for candidate retrieval**
+
+  Evidence 2026-12-20: a news post from «Эксплойт» hid its repository link
+  behind the word «здесь», and the same news from another channel was not
+  shortlisted as a repeat. The reader now saves the target of each text-link
+  entity in `publications.links` (schema 46, a JSON list;
+  `scripts/migrate-45-46.py`), and candidate retrieval counts it as a shared
+  link. Text, comparison keys and excerpts are unchanged. A re-read of the
+  same text fills the column without a new revision; posts stored before the
+  change stay without links until they are re-read, and albums keep none.
+
 - [x] **L136 Terra | Add a 🥱 "routine" reaction to topic channels**
 
   Topic channels allow a fifth reaction, 🥱: right topic, but a routine post

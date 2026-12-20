@@ -118,6 +118,7 @@ class _Signals:
 def _signals(publication: Publication, channel_ids: dict[str, str]) -> _Signals:
     text = publication.text
     links = {link.rstrip(".,;:!?)]}") for link in _LINK.findall(text)}
+    links.update(link.rstrip(".,;:!?)]}") for link in publication.links)
     if publication.original_url:
         links.add(publication.original_url)
     if publication.forward_reference:
