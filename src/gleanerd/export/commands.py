@@ -271,19 +271,6 @@ def render_info(
 FORMER = "Former channels"
 
 
-def _reaction_cells(
-    tally: Counter[str | None], known: list[str], other: bool, agreed: int
-) -> list[int]:
-    """One row of counts: the known reactions, ``other`` if shown, then none."""
-    unknown = sum(
-        number
-        for symbol, number in tally.items()
-        if symbol is not None and symbol not in known
-    )
-    silent = max(tally[None] - agreed, 0)
-    return [*(tally[symbol] for symbol in known), *([unknown] if other else []), silent]
-
-
 def render_reactions(
     config: Config,
     counts: Mapping[str, Counter[str | None]],
@@ -292,18 +279,14 @@ def render_reactions(
 ) -> str:
     """The owner's reactions per output channel, the trash channel last.
 
-    ``agreed`` counts rejected posts deleted without a reaction; Telegram
-    reactions are read at an export or ``--sync-reactions``, at ``checked``.
+    Only reactions are counted: a column or a row without any is left out, and
+    so are posts without a reaction. ``agreed`` counts rejected posts deleted
+    without a reaction; Telegram reactions are read at an export or
+    ``--sync-reactions``, at ``checked``.
     """
     names = {str(key): name for key, name in channel_names(config).items()}
     trash = str(config.destinations.get(TRASH_TOPIC))
     known = list(REACTION_MEANINGS)
-    other = any(
-        symbol is not None and symbol not in known
-        for tally in counts.values()
-        for symbol in tally
-    )
-    heads = [*known, *(["other"] if other else []), "none"]
     # Channels that are no longer configured are one row: their reactions
     # still count.
     former: Counter[str | None] = Counter()
@@ -313,38 +296,48 @@ def render_reactions(
             tallies[destination] = tally
         else:
             former.update(tally)
-    rows = []
-    for destination, tally in tallies.items():
-        rows.append(
-            (
-                destination == trash,
-                names.get(destination, destination),
-                _reaction_cells(
-                    tally, known, other, agreed if destination == trash else 0
-                ),
-            )
-        )
-    rows.sort(key=lambda row: (row[0], row[1]))
+    entries = [
+        (destination == trash, names.get(destination, destination), tally)
+        for destination, tally in tallies.items()
+    ]
+    entries.sort(key=lambda entry: (entry[0], entry[1]))
     if former:
-        rows.insert(
-            -1 if trash in tallies else len(rows),
-            (False, FORMER, _reaction_cells(former, known, other, 0)),
-        )
+        entries.insert(len(entries) - (trash in tallies), (False, FORMER, former))
+    symbols = [
+        *known,
+        *sorted(
+            {
+                symbol
+                for _, _, tally in entries
+                for symbol in tally
+                if symbol is not None and symbol not in known
+            }
+        ),
+    ]
+    symbols = [
+        symbol for symbol in symbols if any(tally[symbol] for _, _, tally in entries)
+    ]
+    rows = [
+        (name, [tally[symbol] for symbol in symbols])
+        for _, name, tally in entries
+        if any(tally[symbol] for symbol in symbols)
+    ]
     if not rows:
         return "No reactions are recorded yet."
-    total = [sum(row[2][i] for row in rows) for i in range(len(heads))]
-    rows.append((False, "Total", total))
-    width = max(len(name) for _, name, _ in rows)
-    digits = max(3, max(len(str(number)) for _, _, cells in rows for number in cells))
-    lines = [f"{'':<{width}}  " + "  ".join(f"{head:>{digits}}" for head in heads)]
-    for _, name, cells in rows:
+    rows.append(
+        ("Total", [sum(cells[i] for _, cells in rows) for i in range(len(symbols))])
+    )
+    width = max(len(name) for name, _ in rows)
+    digits = max(3, max(len(str(number)) for _, cells in rows for number in cells))
+    lines = [f"{'':<{width}}  " + "  ".join(f"{s:>{digits}}" for s in symbols)]
+    for name, cells in rows:
         lines.append(f"{name:<{width}}  " + "  ".join(f"{n:>{digits}}" for n in cells))
     if trash in counts:
-        lines.append(
-            f"{names.get(trash, trash)}: 👍 right, 👎 false rejection, "
-            f"deleted unmarked {agreed} (right)"
-        )
-    lines.append(f"Last read: {checked or 'never'}")
+        lines += [
+            f"{names.get(trash, trash)}: 👍 right, 👎 false rejection",
+            f"Deleted unmarked: {agreed} (right)",
+        ]
+    lines += ["", f"Last read: {checked or 'never'}"]
     return f"<pre>{escape(chr(10).join(lines), quote=False)}</pre>"
 
 

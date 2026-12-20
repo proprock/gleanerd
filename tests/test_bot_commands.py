@@ -1,5 +1,6 @@
 import asyncio
 import json
+from collections import Counter
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -653,17 +654,31 @@ def test_reactions_reply_lists_channels_with_totals_and_trash_agreements(db):
     reply = asyncio.run(commands("reactions"))
 
     assert reply and reply.startswith("<pre>") and "Политота.Политика" in reply
-    rows = {line.split("  ")[0]: line.split()[-6:] for line in reply[5:-6].splitlines()}
-    # 👍 👎 🤔 ✍ 🥱 none, in that order
-    assert rows["Политота.Политика"] == ["0", "1", "0", "0", "1", "2"]
-    assert rows["Политота.Общество"] == ["0", "0", "0", "1", "0", "0"]
-    # one unmarked deletion is a right rejection, not a silent post
-    assert rows["SPAM"] == ["0", "1", "0", "0", "0", "1"]
+    lines = reply[5:-6].splitlines()
+    rows = {line.split("  ")[0]: line.split()[-4:] for line in lines[1:]}
+    # 🤔 was never used, so its column is left out
+    assert lines[0].split() == ["👍", "👎", "✍", "🥱"]
+    assert rows["Политота.Политика"] == ["0", "1", "0", "1"]
+    assert rows["Политота.Общество"] == ["0", "0", "1", "0"]
     # a channel that is no longer configured still counts, in one row
-    assert rows["Former channels"] == ["1", "0", "0", "0", "0", "0"]
-    assert rows["Total"] == ["1", "2", "0", "1", "1", "3"]
-    assert "deleted unmarked 1" in reply
-    assert "Last read: 2026-12-20T11:00:00+00:00" in reply
+    assert rows["Former channels"] == ["1", "0", "0", "0"]
+    assert rows["SPAM"] == ["0", "1", "0", "0"]
+    assert rows["Total"] == ["1", "2", "1", "1"]
+    assert "Deleted unmarked: 1 (right)" in reply
+    assert reply.endswith("\n\nLast read: 2026-12-20T11:00:00+00:00</pre>")
+
+
+def test_reactions_reply_leaves_out_posts_without_reaction_and_empty_rows():
+    counts: dict[str, Counter[str | None]] = {
+        str(_POLITICS): Counter({None: 5}),
+        str(_SOCIETY): Counter({"👍": 2, None: 1}),
+    }
+
+    reply = render_reactions(_CONFIG, counts, 0, None)
+
+    assert "Политота.Политика" not in reply and "none" not in reply
+    assert "👎" not in reply
+    assert "Политота.Общество" in reply and "Last read: never" in reply
 
 
 def test_reactions_reply_without_any_reaction_says_so(db):

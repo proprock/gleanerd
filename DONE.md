@@ -6,7 +6,8 @@
   database, over all time: the latest reaction on each post, test posts left
   out, posts of deleted exports included. The trash channel adds the posts
   deleted without a reaction, and the reply ends with the time of the last
-  reaction read.
+  reaction read. Posts without a reaction, and columns and rows without any
+  reaction, are left out.
 
 - [x] **L140 Sol | Add `/help` and a command menu to the bot**
 

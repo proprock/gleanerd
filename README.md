@@ -389,15 +389,15 @@ the owner only; other senders and other commands get no reply. Set
   yet reported, and the warnings and errors of the last 24 hours counted by
   stage from `.local/logs/*.log` (stages and counts only, no message text).
 - `/reactions` counts your reactions on the posts of each output channel, from
-  the database and over all time: one row per channel (channels no longer configured are summed in one
-  `Former channels` row), one column per reaction
-  (👍 👎 🤔 ✍ 🥱), `other` if any, and `none` for posts without one, then a
-  total. Only the latest reaction on a post counts, test posts are left out, and
-  posts of deleted exports count too: their reactions were read before the
-  deletion. The trash channel adds a line with the posts deleted without a
-  reaction, which count as right rejections. Nothing is requested from
-  Telegram; the last line shows when reactions were last read (an export or
-  `--sync-reactions`).
+  the database and over all time: one row per channel (channels no longer
+  configured are summed in one `Former channels` row), one column per reaction
+  (👍 👎 🤔 ✍ 🥱, `other` if any), then a total. Columns and rows without a
+  reaction are left out, and so are posts without one. Only the latest reaction
+  on a post counts, test posts are left out, and posts of deleted exports count
+  too: their reactions were read before the deletion. The trash channel adds
+  the number of posts deleted without a reaction, which count as right
+  rejections. Nothing is requested from Telegram; the last line shows when
+  reactions were last read (an export or `--sync-reactions`).
 - `/help` (and `/start`, which Telegram sends when the chat is first opened)
   lists the commands in English.
 
