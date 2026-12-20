@@ -1,5 +1,12 @@
 # Completed tasks
 
+- [x] **L140 Sol | Add `/help` and a command menu to the bot**
+
+  `/help` (and `/start`) answer the owner with the list of commands in
+  English. The listener sets the same list as the bot's command menu in
+  private chats at start; a refusal by Telegram is logged and does not stop
+  the commands.
+
 - [x] **2026-12-18 | Audit the project and prepare the next implementation queue**
 
   [Audit of `87185e4`](report-20261218.md) with synthetic reproductions,

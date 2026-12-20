@@ -262,19 +262,30 @@ async def serve_read_button(
     *,
     delete: bool = False,
     commands: Handler | None = None,
+    menu: Sequence[tuple[str, str]] = (),
     clock: Callable[[], float] = time.time,
     sleep: Sleep = asyncio.sleep,
 ) -> None:
     """Answer the summary buttons until cancelled; only the reader may press them.
 
     With ``commands`` the owner's slash commands in a private chat with the
-    bot are answered too.
+    bot are answered too. A non-empty ``menu`` is set as the bot's command menu
+    first; if Telegram refuses it, that is logged and the commands still work.
 
     Without ``delete`` a press marks the export read. With it the press asks
     for confirmation first: «Confirm delete» within the confirmation window
     marks the export read and deletes it, «Cancel» or a late confirmation
     restores the buttons.
     """
+    if menu:
+        try:
+            await asyncio.to_thread(bot.set_commands, menu)
+        except _BOT_ERRORS as error:
+            log(
+                "telegram_read",
+                f"Bot command menu not set; the commands still work: {describe(error)}",
+                level="WARN",
+            )
     offset: int | None = None
     while True:
         try:

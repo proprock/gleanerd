@@ -366,7 +366,7 @@ are untouched.
 
 ### Bot commands
 
-The listener answers two commands sent to the bot in its private chat, from
+The listener answers three commands sent to the bot in its private chat, from
 the owner only; other senders and other commands get no reply. Set
 `GLEANERD_TELEGRAM_BOT_TOKEN` and write to the bot once.
 
@@ -388,6 +388,12 @@ the owner only; other senders and other commands get no reply. Set
   hour), the model endpoint, failing sources, the delivery queue, problems not
   yet reported, and the warnings and errors of the last 24 hours counted by
   stage from `.local/logs/*.log` (stages and counts only, no message text).
+- `/help` (and `/start`, which Telegram sends when the chat is first opened)
+  lists the commands in English.
+
+At start the listener also sets these commands as the bot's menu in private
+chats (`setMyCommands`). If Telegram refuses, a warning is logged and the
+commands still work.
 
 Original albums and unprotected, non-expiring photos and documents are reused
 without downloading. The announcement and links become the caption (up to

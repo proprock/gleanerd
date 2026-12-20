@@ -1,8 +1,9 @@
-"""Owner commands of the bot: ``/info`` and ``/status``.
+"""Owner commands of the bot: ``/info``, ``/status`` and ``/help``.
 
 ``/info`` shows what still lies unread in each output channel, counted from
 the database and checked against Telegram. ``/status`` shows the services and
 the warnings and errors of the last day, counted from the log files.
+``/help`` (also ``/start``) lists the commands.
 Replies are monospace HTML so that columns line up.
 """
 
@@ -42,6 +43,14 @@ _MODEL_TIMEOUT = 3.0
 _LOG_LINE = re.compile(
     r"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d\d:\d\d) (INFO|WARN|ERROR) (\S+) "
 )
+
+# The bot's command menu in Telegram, and the text of ``/help``.
+MENU: tuple[tuple[str, str], ...] = (
+    ("info", "Unread messages per channel"),
+    ("status", "Listener, model, delivery and recent problems"),
+    ("help", "List the commands"),
+)
+HELP_TEXT = "Commands:\n" + "\n".join(f"/{name} - {text}" for name, text in MENU)
 
 Sleep = Callable[[float], Awaitable[None]]
 Handler = Callable[[str], Awaitable[str | None]]
@@ -370,7 +379,7 @@ def render_status(
 
 
 class OwnerCommands:
-    """Answers ``/info`` and ``/status``; other commands get no reply."""
+    """Answers ``/info``, ``/status`` and ``/help``; other commands get no reply."""
 
     def __init__(
         self,
@@ -396,12 +405,16 @@ class OwnerCommands:
         ) = None
 
     async def __call__(self, name: str) -> str | None:
-        if name not in {"info", "status"}:
+        if name == "start":
+            name = "help"
+        if name not in {"info", "status", "help"}:
             return None
         moment = self._clock()
         if moment - self._answered.get(name, -_COMMAND_GAP) < _COMMAND_GAP:
             return None
         self._answered[name] = moment
+        if name == "help":
+            return HELP_TEXT
         if name == "status":
             now = self._now()
             digest = await asyncio.to_thread(read_logs, self._log_dir, now)

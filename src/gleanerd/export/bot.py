@@ -1,5 +1,6 @@
 import json
 import re
+from collections.abc import Sequence
 from contextlib import closing
 from dataclasses import dataclass
 from http.client import HTTPException, HTTPSConnection
@@ -164,6 +165,18 @@ class BotSender:
         if not isinstance(name, str) or not name:
             raise UncertainDelivery("Telegram did not report the bot's username.")
         return name
+
+    def set_commands(self, commands: Sequence[tuple[str, str]]) -> None:
+        """Set the command menu shown in private chats with the bot."""
+        self._request(
+            "setMyCommands",
+            {
+                "commands": [
+                    {"command": name, "description": text} for name, text in commands
+                ],
+                "scope": {"type": "all_private_chats"},
+            },
+        )
 
     def button_presses(self, offset: int | None) -> list[ButtonPress | BotCommand]:
         """Wait up to a long poll for button presses and commands after ``offset``."""

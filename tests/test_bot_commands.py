@@ -2,6 +2,7 @@ import asyncio
 import json
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
+from sqlite3 import Connection
 from types import SimpleNamespace
 from typing import cast
 
@@ -12,6 +13,8 @@ from telethon.errors import FloodWaitError
 from gleanerd.config import Config
 from gleanerd.export.bot import BotCommand, BotSender, ButtonPress
 from gleanerd.export.commands import (
+    HELP_TEXT,
+    MENU,
     OwnerCommands,
     channel_stocks,
     count_in_telegram,
@@ -19,6 +22,7 @@ from gleanerd.export.commands import (
     render_info,
     render_status,
 )
+from gleanerd.export.telegram import RejectDelivery
 from gleanerd.sources.telegram_read import serve_read_button
 from gleanerd.storage import open_database
 
@@ -504,3 +508,65 @@ def test_the_unread_channel_created_service_message_is_not_counted(db):
     live = asyncio.run(count_in_telegram(reader, stocks, sleep=_no_sleep))
 
     assert live == {_POLITICS: 1, _SOCIETY: 1, _SPAM: 1}
+
+
+def test_help_and_start_answer_with_every_menu_command(db, tmp_path):
+    def commands():
+        return OwnerCommands(object(), db, _CONFIG, tmp_path, now=lambda: _NOW)
+
+    assert asyncio.run(commands()("help")) == HELP_TEXT
+    assert asyncio.run(commands()("start")) == HELP_TEXT
+    assert all(f"/{name} " in HELP_TEXT for name, _ in MENU)
+    assert {"info", "status", "help"} == {name for name, _ in MENU}
+
+
+def test_the_command_menu_is_set_before_polling_and_a_refusal_is_not_fatal():
+    class MenuBot(_CommandBot):
+        def __init__(self, error=None):
+            super().__init__([])
+            self.menus = []
+            self.error = error
+
+        def set_commands(self, commands):
+            self.menus.append(list(commands))
+            if self.error:
+                raise self.error
+
+    async def handler(name):
+        return None
+
+    for error in (None, RejectDelivery("Telegram refused setMyCommands.")):
+        bot = MenuBot(error)
+        with pytest.raises(asyncio.CancelledError):
+            asyncio.run(
+                serve_read_button(
+                    cast(TelegramClient, object()),
+                    cast(Connection, None),
+                    bot,
+                    42,
+                    commands=handler,
+                    menu=MENU,
+                )
+            )
+        assert bot.menus == [list(MENU)]
+
+
+def test_set_commands_sends_the_menu_for_private_chats(monkeypatch):
+    sent = []
+
+    def request(self, method, data, **kwargs):
+        sent.append((method, data))
+        return True
+
+    monkeypatch.setattr(BotSender, "_request", request)
+    BotSender(_TOKEN).set_commands([("info", "Unread")])
+
+    assert sent == [
+        (
+            "setMyCommands",
+            {
+                "commands": [{"command": "info", "description": "Unread"}],
+                "scope": {"type": "all_private_chats"},
+            },
+        )
+    ]
