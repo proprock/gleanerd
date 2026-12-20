@@ -84,7 +84,8 @@ and owns its own polling and recovery rules.
    a new story. An edit is compared with its current story first; when that
    story's first report is the same post, the reply may name the post twice,
    and a repeat leaves it the story's first report. Invalid replies and timeouts are counted per revision; after
-   three, the publication starts a separate story (`comparison_fallback`).
+   three, a new publication starts a separate story (`comparison_fallback`) and an
+   edit stays a repeat of the story that already holds the post.
    Other model errors leave the publication pending.
 6. **Announcement.** Each new version stores an announcement chosen by
    `processing.announcement_mode`: `lead` (first paragraph, or the second when the first only repeats the

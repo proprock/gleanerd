@@ -1,5 +1,13 @@
 # Completed tasks
 
+- [x] **L143 Sol | Keep an edit that cannot be compared with its own story**
+
+  After three invalid replies or timeouts, an edit of a post a story already
+  holds used to be added as a second version of that story, so the same news
+  went out twice. It now stays a repeat and adds no version. A new publication
+  still starts a separate story (`comparison_fallback`). Found on seven earlier
+  edits, all delivered twice. The cause of the invalid replies is still open.
+
 - [x] **L142 Sol | Break the `/reactions` trash verdicts down by reason**
 
   Under the trash channel's row `/reactions` adds a table of the owner's

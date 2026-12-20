@@ -443,7 +443,9 @@ def _compare(
             raise
         if record_comparison_failure(db, item, reason) < _COMPARISON_FAILURE_LIMIT:
             raise
-        return prior_story, "comparison_fallback"
+        # An edit stays with the story that already holds the post: a second
+        # version would repeat what was shown (L143).
+        return prior_story, "repeat" if prior_story else "comparison_fallback"
     if not decision.story_id:
         return None, decision.label
     match = next(

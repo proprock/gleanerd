@@ -556,8 +556,8 @@ Outcomes: `accepted` (selected for a topic), `rejected` (ignored story, no
 fitting topic or missing marker), `duplicate` (attached to another story), `skipped` (no
 text) and `pending`. The report also shows `comparison_failures` and
 `last_comparison_error`. After three invalid replies or timeouts on one
-revision, a publication becomes a separate story with contribution
-`comparison_fallback`. `--history` includes earlier decisions across edits;
+revision, a new publication becomes a separate story with contribution
+`comparison_fallback`; an edit of a post a story already holds adds no version. `--history` includes earlier decisions across edits;
 see [the decision journal](docs/CODEBASE.md#decision-journal).
 
 ### Reactions

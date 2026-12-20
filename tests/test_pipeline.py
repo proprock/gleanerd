@@ -255,7 +255,7 @@ def test_exact_batch_copy_retains_its_separate_prior_story_for_correction(tmp_pa
         assert correction.contribution == "correction"
 
 
-def test_edited_story_restarts_comparison_limit_and_retains_prior_version(tmp_path):
+def test_edit_that_cannot_be_compared_adds_no_second_version(tmp_path):
     from gleanerd.processing.pipeline import process_batch
     from gleanerd.storage import eligible_story_updates
 
@@ -283,10 +283,8 @@ def test_edited_story_restarts_comparison_limit_and_retains_prior_version(tmp_pa
                 assert run().deferred == 1
                 assert run().deferred == 1
         assert run().processed == 1
-        old, new = list(eligible_story_updates(db))
-        assert old.story_id == new.story_id
-        assert new.number == 2 and new.contribution == "comparison_fallback"
-        assert "3 stops" in new.excerpt
+        (only,) = eligible_story_updates(db)
+        assert only.number == 1 and "1 stops" in only.excerpt
 
 
 @pytest.mark.parametrize(
