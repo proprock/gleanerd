@@ -1,5 +1,13 @@
 # Completed tasks
 
+- [x] **L145 Opus | Add the `/delivery` bot command for an unscheduled export**
+
+  `/delivery` queues the `send_digest` request, the one `--send-digest` hands
+  to a running listener, so the export runs in the listener's request loop
+  under the export lock and never overlaps a scheduled one. A second
+  `/delivery` while that request waits or runs adds nothing and names the
+  queued request. The reply does not report the outcome (owner's choice).
+
 - [x] **L144 Sol | Give every input folder an output; share channels by title**
 
   A folder with no regular output topic made the configuration fail

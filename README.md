@@ -373,7 +373,7 @@ are untouched.
 
 ### Bot commands
 
-The listener answers four commands sent to the bot in its private chat, from
+The listener answers five commands sent to the bot in its private chat, from
 the owner only; other senders and other commands get no reply. Set
 `GLEANERD_TELEGRAM_BOT_TOKEN` and write to the bot once.
 
@@ -406,6 +406,11 @@ the owner only; other senders and other commands get no reply. Set
   rejection), `right` (👍, or deleted without a reaction) and `other`, sorted by
   `wrong`. Nothing is requested from Telegram; the last line shows when
   reactions were last read (an export or `--sync-reactions`).
+- `/delivery` queues an unscheduled export, the same request as
+  `--send-digest`: the listener runs it between its other work, under the
+  export lock, so it never overlaps a scheduled export. While one such request
+  waits or runs, the command adds no second one and says so. The reply only
+  confirms the queue; the outcome shows in the channels and in `/status`.
 - `/help` (and `/start`, which Telegram sends when the chat is first opened)
   lists the commands in English.
 

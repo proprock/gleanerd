@@ -1,10 +1,14 @@
-"""Owner commands of the bot: ``/info``, ``/status``, ``/reactions`` and ``/help``.
+"""Owner commands of the bot: ``/info``, ``/status``, ``/reactions``,
+``/delivery`` and ``/help``.
 
 ``/info`` shows what still lies unread in each output channel, counted from
 the database and checked against Telegram. ``/status`` shows the services and
 the warnings and errors of the last day, counted from the log files.
 ``/reactions`` counts the owner's reactions on the posts of each output
-channel, from the database. ``/help`` (also ``/start``) lists the commands.
+channel, from the database. ``/delivery`` queues an unscheduled export, the
+same request as ``--send-digest``, for the listener to run between its other
+work; it does not report the outcome. ``/help`` (also ``/start``) lists the
+commands.
 Replies are monospace HTML so that columns line up.
 """
 
@@ -28,6 +32,7 @@ from telethon.errors import FloodWaitError, RPCError
 from gleanerd.config import TRASH_TOPIC, Config
 from gleanerd.diagnostics import describe, log
 from gleanerd.export.delivery import delivery_status
+from gleanerd.listener_requests import submit_request
 from gleanerd.reactions import (
     REACTION_MEANINGS,
     last_reaction_check,
@@ -56,6 +61,7 @@ MENU: tuple[tuple[str, str], ...] = (
     ("info", "Unread messages per channel"),
     ("status", "Listener, model, delivery and recent problems"),
     ("reactions", "Your reactions per output channel"),
+    ("delivery", "Export the selected news now"),
     ("help", "List the commands"),
 )
 HELP_TEXT = "Commands:\n" + "\n".join(f"/{name} - {text}" for name, text in MENU)
@@ -474,8 +480,22 @@ def render_status(
     return f"<pre>{escape(chr(10).join(lines), quote=False)}</pre>"
 
 
+def queue_delivery(db: Connection) -> str:
+    """Queue an unscheduled export unless one is already waiting or running."""
+    row = db.execute(
+        """SELECT id FROM telegram_requests
+        WHERE command = 'send_digest' AND status IN ('pending', 'running')
+        ORDER BY id LIMIT 1"""
+    ).fetchone()
+    if row is not None:
+        return f"Export already queued (request {row[0]})."
+    request = submit_request(db, "send_digest", {})
+    log("bot_command", f"/delivery queued export request {request}.")
+    return f"Export queued (request {request})."
+
+
 class OwnerCommands:
-    """Answers ``/info``, ``/status`` and ``/help``; other commands get no reply."""
+    """Answers the commands of ``MENU``; other commands get no reply."""
 
     def __init__(
         self,
@@ -503,7 +523,7 @@ class OwnerCommands:
     async def __call__(self, name: str) -> str | None:
         if name == "start":
             name = "help"
-        if name not in {"info", "status", "reactions", "help"}:
+        if name not in {command for command, _ in MENU}:
             return None
         moment = self._clock()
         if moment - self._answered.get(name, -_COMMAND_GAP) < _COMMAND_GAP:
@@ -511,6 +531,8 @@ class OwnerCommands:
         self._answered[name] = moment
         if name == "help":
             return HELP_TEXT
+        if name == "delivery":
+            return queue_delivery(self._db)
         if name == "reactions":
             return render_reactions(
                 self._config,

@@ -530,7 +530,46 @@ def test_help_and_start_answer_with_every_menu_command(db, tmp_path):
     assert asyncio.run(commands()("help")) == HELP_TEXT
     assert asyncio.run(commands()("start")) == HELP_TEXT
     assert all(f"/{name} " in HELP_TEXT for name, _ in MENU)
-    assert {"info", "status", "reactions", "help"} == {name for name, _ in MENU}
+    assert {"info", "status", "reactions", "delivery", "help"} == {
+        name for name, _ in MENU
+    }
+
+
+def _requests(db):
+    return [
+        (row["command"], row["status"])
+        for row in db.execute(
+            "SELECT command, status FROM telegram_requests ORDER BY id"
+        )
+    ]
+
+
+def test_delivery_queues_the_send_digest_request_for_the_listener(db, tmp_path):
+    commands = OwnerCommands(object(), db, _CONFIG, tmp_path, now=lambda: _NOW)
+
+    reply = asyncio.run(commands("delivery"))
+
+    assert reply == "Export queued (request 1)."
+    assert _requests(db) == [("send_digest", "pending")]
+
+
+def test_delivery_adds_no_second_export_while_one_waits_or_runs(db, tmp_path):
+    clock = _Clock()
+    commands = OwnerCommands(
+        object(), db, _CONFIG, tmp_path, clock=clock, now=lambda: _NOW
+    )
+    asyncio.run(commands("delivery"))
+    db.execute("UPDATE telegram_requests SET status = 'running'")
+    clock.now += 10
+
+    running = asyncio.run(commands("delivery"))
+    db.execute("UPDATE telegram_requests SET status = 'done'")
+    clock.now += 10
+    after = asyncio.run(commands("delivery"))
+
+    assert running == "Export already queued (request 1)."
+    assert after == "Export queued (request 2)."
+    assert _requests(db) == [("send_digest", "done"), ("send_digest", "pending")]
 
 
 def test_the_command_menu_is_set_before_polling_and_a_refusal_is_not_fatal():
