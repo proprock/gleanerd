@@ -9,7 +9,7 @@
   The first version deleted the history up to a maximum ID and the live check
   on 2026-12-24 lost the whole chat, the answer included. Now the command's
   position is saved before the answer and older messages are deleted by ID.
-  Checked with offline fakes only, not yet against Telegram.
+  The owner confirmed it live on 2026-12-24.
 
 - [x] **L145 Opus | Add the `/delivery` bot command for an unscheduled export**
 
