@@ -27,7 +27,7 @@ model endpoint. Scheduled and operator-initiated runs use the same functions.
 | `export/mtproto.py` | Publishing through the reader's MTProto session |
 | `export/test_run.py`, `export/test_selection.py` | Reversible test exports |
 | `export/bot.py` | Bot API client reserved for service messages and the summary's read button |
-| `sources/telegram_read.py` | Read button: marks an export's originals read and may delete the export |
+| `sources/telegram_read.py` | Read button: marks an export's originals read and may delete the export; answers the owner's bot commands and clears the bot chat before each except `/start` |
 | `export/commands.py` | Owner bot commands `/info` (unread messages per channel, checked in Telegram), `/status`, `/reactions` (the owner's reactions per output channel), `/delivery` (queues an unscheduled export for the listener) and `/help` (also `/start`), and the bot's command menu |
 | `listener_requests.py` | Listener lock and Telegram commands handed to the running listener |
 | `reactions.py` | Reader reactions on delivered posts |

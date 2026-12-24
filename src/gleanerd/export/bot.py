@@ -309,8 +309,12 @@ def _bot_command(update: object) -> BotCommand | None:
         or not text.startswith("/")
     ):
         return None
-    name = text.split(maxsplit=1)[0][1:].split("@", 1)[0].casefold()
-    return BotCommand(update["update_id"], user_id, chat_id, name)
+    return BotCommand(update["update_id"], user_id, chat_id, command_name(text))
+
+
+def command_name(text: str) -> str:
+    """The name in a ``/name`` or ``/name@bot`` message, without arguments."""
+    return text.split(maxsplit=1)[0][1:].split("@", 1)[0].casefold()
 
 
 def _positive_message_id(result: object) -> int | None:

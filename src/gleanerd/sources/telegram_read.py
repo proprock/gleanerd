@@ -19,6 +19,7 @@ from telethon.errors import FloodWaitError, RPCError
 from telethon.hints import EntityLike
 from telethon.tl.custom import Message
 from telethon.tl.functions.channels import ReadHistoryRequest
+from telethon.tl.functions.messages import DeleteHistoryRequest
 from telethon.tl.types import (
     PageBlockList,
     PageBlockOrderedList,
@@ -41,6 +42,7 @@ from gleanerd.export.bot import (
     BotCommand,
     BotSender,
     ButtonPress,
+    command_name,
     submit_keyboard,
     summary_keyboard,
 )
@@ -87,6 +89,8 @@ _BOT_ERRORS = (
 CONFIRM_SECONDS = 30
 # Telegram deletes at most this many channel messages per request.
 _DELETE_CHUNK = 100
+# How many of the newest messages in the bot's chat are searched for a command.
+_COMMAND_LOOKBACK = 20
 
 
 Sleep = Callable[[float], Awaitable[None]]
@@ -269,7 +273,8 @@ async def serve_read_button(
     """Answer the summary buttons until cancelled; only the reader may press them.
 
     With ``commands`` the owner's slash commands in a private chat with the
-    bot are answered too. A non-empty ``menu`` is set as the bot's command menu
+    bot are answered too, and each answer except the one to ``/start`` clears
+    the chat before its command. A non-empty ``menu`` is set as the bot's command menu
     first; if Telegram refuses it, that is logged and the commands still work.
 
     Without ``delete`` a press marks the export read. With it the press asks
@@ -301,7 +306,7 @@ async def serve_read_button(
         for press in presses:
             offset = press.update_id + 1
             if isinstance(press, BotCommand):
-                await _answer_command(bot, owner_id, press, commands)
+                await _answer_command(client, bot, owner_id, press, commands, sleep)
             elif press.callback_id and _is_summary_button(press.data):
                 await _answer_press(
                     client, db, bot, owner_id, press, delete, clock, sleep
@@ -311,7 +316,12 @@ async def serve_read_button(
 
 
 async def _answer_command(
-    bot: BotSender, owner_id: int, command: BotCommand, handler: Handler | None
+    client: TelegramClient,
+    bot: BotSender,
+    owner_id: int,
+    command: BotCommand,
+    handler: Handler | None,
+    sleep: Sleep,
 ) -> None:
     if handler is None or command.user_id != owner_id:
         return
@@ -324,8 +334,76 @@ async def _answer_command(
             level="ERROR",
         )
         reply = f"/{command.name} failed. See the listener log."
-    if reply:
-        await _quietly(bot.send, command.chat_id, reply)
+    # Without a new answer the previous one stays in the chat.
+    if not reply or not await _quietly(bot.send, command.chat_id, reply):
+        return
+    if command.name == "start":
+        return
+    try:
+        await _clear_bot_chat(client, bot, command.name, sleep)
+    except Exception as error:  # noqa: BLE001 - a failed cleanup must not stop the buttons
+        log(
+            "bot_commands",
+            f"The bot chat was not cleared after /{command.name}; the next "
+            f"command clears it: {describe(error)}",
+            level="WARN",
+        )
+
+
+async def _clear_bot_chat(
+    client: TelegramClient, bot: BotSender, name: str, sleep: Sleep
+) -> None:
+    """Delete everything before the newest ``/name`` in the owner's bot chat.
+
+    The reader's session does it: the Bot API deletes nothing older than 48
+    hours. Private chats number messages separately for each side, so the
+    command is looked up here instead of using the ID the bot received.
+    """
+    username = await asyncio.to_thread(bot.username)
+    peer = await _patiently(
+        "looking up the bot chat",
+        lambda: client.get_input_entity(username),
+        sleep,
+        stage="bot_commands",
+    )
+    messages = await _patiently(
+        "reading the bot chat",
+        lambda: client.get_messages(peer, limit=_COMMAND_LOOKBACK),
+        sleep,
+        stage="bot_commands",
+    )
+    command_id = next(
+        (
+            message.id
+            for message in (messages if isinstance(messages, list) else [])
+            if message.out
+            and (text := message.message or "").startswith("/")
+            and command_name(text) == name
+        ),
+        None,
+    )
+    if command_id is None:
+        log(
+            "bot_commands",
+            f"The bot chat was not cleared: /{name} is not among its newest "
+            f"{_COMMAND_LOOKBACK} messages; the next command clears it.",
+            level="WARN",
+        )
+        return
+    # A maximum of 0 would mean the whole chat, the answer included.
+    if command_id <= 1:
+        return
+    request = DeleteHistoryRequest(peer, max_id=command_id - 1, revoke=True)
+    # Telegram deletes a long history in parts; a positive offset means more.
+    while True:
+        deleted = await _patiently(
+            "clearing the bot chat",
+            lambda: client(request),
+            sleep,
+            stage="bot_commands",
+        )
+        if deleted.offset <= 0:
+            return
 
 
 def _is_summary_button(data: str) -> bool:
@@ -661,9 +739,11 @@ async def _delete_all(
     )
 
 
-async def _quietly(call, *args) -> None:
+async def _quietly(call, *args) -> bool:
+    """Call the bot, logging a failure; returns whether it succeeded."""
     try:
         await asyncio.to_thread(call, *args)
+        return True
     except _BOT_ERRORS as error:
         log(
             "telegram_read",
@@ -672,3 +752,4 @@ async def _quietly(call, *args) -> None:
             f"{describe(error)}",
             level="WARN",
         )
+        return False

@@ -11,6 +11,7 @@ from typing import cast
 import pytest
 from telethon import TelegramClient
 from telethon.errors import FloodWaitError
+from telethon.tl.functions.messages import DeleteHistoryRequest
 
 from gleanerd.config import Config
 from gleanerd.export.bot import BotCommand, BotSender, ButtonPress
@@ -303,6 +304,9 @@ class _CommandBot(BotSender):
         self.updates = updates
         self.sent = []
 
+    def username(self):
+        return "fixture_bot"
+
     def button_presses(self, offset):
         if not self.updates:
             raise asyncio.CancelledError
@@ -313,12 +317,46 @@ class _CommandBot(BotSender):
         return 1
 
 
-def _serve(updates, handler):
-    bot = _CommandBot(updates)
+class _BotChat:
+    """The reader's side of the bot chat, newest message first."""
+
+    def __init__(self, *messages, offsets=(0,), error=None):
+        self.messages = [
+            SimpleNamespace(id=mid, out=out, message=text)
+            for mid, out, text in messages
+        ]
+        self.offsets = list(offsets)
+        self.error = error
+        self.deleted = []
+
+    async def get_input_entity(self, reference):
+        assert reference == "fixture_bot"
+        return "bot-peer"
+
+    async def get_messages(self, peer, *, limit):
+        assert peer == "bot-peer"
+        return self.messages[:limit]
+
+    async def __call__(self, request):
+        assert isinstance(request, DeleteHistoryRequest)
+        assert request.peer == "bot-peer"
+        assert request.revoke
+        if self.error:
+            raise self.error
+        self.deleted.append(request.max_id)
+        return SimpleNamespace(offset=self.offsets.pop(0))
+
+
+def _serve(updates, handler, client=None, bot=None):
+    bot = bot or _CommandBot(updates)
     with pytest.raises(asyncio.CancelledError):
         asyncio.run(
             serve_read_button(
-                cast(TelegramClient, object()), None, bot, 42, commands=handler
+                cast(TelegramClient, client or _BotChat()),
+                None,
+                bot,
+                42,
+                commands=handler,
             )  # type: ignore[arg-type]
         )
     return bot
@@ -355,6 +393,92 @@ def test_a_failing_command_is_answered_and_does_not_stop_polling():
 
     assert [chat for chat, _ in bot.sent] == [42, 42]
     assert "failed" in bot.sent[0][1]
+
+
+async def _reply(name):
+    return "answer"
+
+
+_INFO = BotCommand(1, 42, 42, "info")
+_CHAT = (
+    (905, False, "answer"),
+    (904, True, "/info"),
+    (903, False, "/info is an old answer"),
+    (900, True, "/info"),
+)
+
+
+def test_a_command_clears_the_chat_before_it_and_keeps_its_answer():
+    chat = _BotChat(*_CHAT)
+
+    bot = _serve([_INFO], _reply, chat)
+
+    assert bot.sent == [(42, "answer")]
+    assert chat.deleted == [903]
+
+
+def test_a_command_queued_later_is_not_deleted():
+    chat = _BotChat((906, False, "answer"), (905, True, "/status"), *_CHAT[1:])
+
+    _serve([_INFO], _reply, chat)
+
+    assert chat.deleted == [903]
+
+
+def test_a_long_history_is_deleted_until_telegram_reports_no_more():
+    chat = _BotChat(*_CHAT, offsets=(100, 0))
+
+    _serve([_INFO], _reply, chat)
+
+    assert chat.deleted == [903, 903]
+
+
+def test_start_answers_without_clearing_the_chat():
+    chat = _BotChat((904, True, "/start"), (903, False, "answer"))
+
+    bot = _serve([BotCommand(1, 42, 42, "start")], _reply, chat)
+
+    assert bot.sent == [(42, "answer")]
+    assert chat.deleted == []
+
+
+def test_a_command_without_an_answer_keeps_the_chat():
+    async def silent(name):
+        return None
+
+    chat = _BotChat(*_CHAT)
+
+    _serve([_INFO], silent, chat)
+
+    assert chat.deleted == []
+
+
+def test_an_undelivered_answer_keeps_the_chat():
+    class RefusingBot(_CommandBot):
+        def send(self, destination, html, /, *, reply_markup=None):
+            raise RejectDelivery("Telegram refused sendMessage.")
+
+    chat = _BotChat(*_CHAT)
+
+    _serve([], _reply, chat, RefusingBot([_INFO]))
+
+    assert chat.deleted == []
+
+
+def test_nothing_is_deleted_when_the_command_is_not_found():
+    chat = _BotChat((905, False, "/info"), (904, True, "/status"))
+
+    _serve([_INFO], _reply, chat)
+
+    assert chat.deleted == []
+
+
+def test_a_failed_cleanup_does_not_stop_polling():
+    chat = _BotChat(*_CHAT, error=ConnectionError("lost"))
+
+    bot = _serve([_INFO, BotCommand(2, 42, 42, "info")], _reply, chat)
+
+    assert len(bot.sent) == 2
 
 
 class _Updates(BotSender):

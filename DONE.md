@@ -1,5 +1,13 @@
 # Completed tasks
 
+- [x] **L146 Opus | Clear the bot chat on every command except `/start`**
+
+  Owner request (2026-12-24): after answering a command the listener deletes
+  the earlier messages of the owner's private chat with the bot, for both
+  sides, through the reader's session (the Bot API stops at 48 hours). The
+  command and its answer stay; a command without an answer deletes nothing.
+  Checked with offline fakes only, not yet against Telegram.
+
 - [x] **L145 Opus | Add the `/delivery` bot command for an unscheduled export**
 
   `/delivery` queues the `send_digest` request, the one `--send-digest` hands

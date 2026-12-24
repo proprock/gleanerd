@@ -414,6 +414,13 @@ the owner only; other senders and other commands get no reply. Set
 - `/help` (and `/start`, which Telegram sends when the chat is first opened)
   lists the commands in English.
 
+After answering any of these commands except `/start`, the listener deletes
+everything before that command from your private chat with the bot, for both
+sides and for good, through the reader's session. The command and its answer
+stay. A command that gets no answer (an unknown one, or a repeat within 5 s)
+deletes nothing. If the cleanup fails, a warning is logged and the next command
+clears the chat. Output channels are not affected.
+
 At start the listener also sets these commands as the bot's menu in private
 chats (`setMyCommands`). If Telegram refuses, a warning is logged and the
 commands still work.
