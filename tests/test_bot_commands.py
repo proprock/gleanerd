@@ -11,7 +11,6 @@ from typing import cast
 import pytest
 from telethon import TelegramClient
 from telethon.errors import FloodWaitError
-from telethon.tl.functions.messages import DeleteHistoryRequest
 
 from gleanerd.config import Config
 from gleanerd.export.bot import BotCommand, BotSender, ButtonPress
@@ -320,31 +319,32 @@ class _CommandBot(BotSender):
 class _BotChat:
     """The reader's side of the bot chat, newest message first."""
 
-    def __init__(self, *messages, offsets=(0,), error=None):
+    def __init__(self, *messages, error=None):
         self.messages = [
             SimpleNamespace(id=mid, out=out, message=text)
             for mid, out, text in messages
         ]
-        self.offsets = list(offsets)
         self.error = error
-        self.deleted = []
+
+    @property
+    def ids(self):
+        return [message.id for message in self.messages]
 
     async def get_input_entity(self, reference):
         assert reference == "fixture_bot"
         return "bot-peer"
 
-    async def get_messages(self, peer, *, limit):
+    async def get_messages(self, peer, *, limit, offset_id=0):
         assert peer == "bot-peer"
-        return self.messages[:limit]
+        return [m for m in self.messages if not offset_id or m.id < offset_id][:limit]
 
-    async def __call__(self, request):
-        assert isinstance(request, DeleteHistoryRequest)
-        assert request.peer == "bot-peer"
-        assert request.revoke
+    async def delete_messages(self, peer, message_ids, *, revoke):
+        assert peer == "bot-peer"
+        assert revoke
+        assert len(message_ids) <= 100
         if self.error:
             raise self.error
-        self.deleted.append(request.max_id)
-        return SimpleNamespace(offset=self.offsets.pop(0))
+        self.messages = [m for m in self.messages if m.id not in message_ids]
 
 
 def _serve(updates, handler, client=None, bot=None):
@@ -401,45 +401,78 @@ async def _reply(name):
 
 _INFO = BotCommand(1, 42, 42, "info")
 _CHAT = (
-    (905, False, "answer"),
     (904, True, "/info"),
     (903, False, "/info is an old answer"),
     (900, True, "/info"),
 )
+_CHAT_IDS = [904, 903, 900]
 
 
-def test_a_command_clears_the_chat_before_it_and_keeps_its_answer():
+class _ChattingBot(_CommandBot):
+    """Its answers appear in the reader's side of the chat."""
+
+    def __init__(self, updates, chat):
+        super().__init__(updates)
+        self.chat = chat
+
+    def send(self, destination, html, /, *, reply_markup=None):
+        newest = self.chat.ids[0]
+        self.chat.messages.insert(
+            0, SimpleNamespace(id=newest + 1, out=False, message=html)
+        )
+        return super().send(destination, html, reply_markup=reply_markup)
+
+
+def _chat_after(chat, *commands, handler=_reply):
+    return _serve([], handler, chat, _ChattingBot(list(commands), chat))
+
+
+def test_a_command_deletes_the_messages_before_it_and_keeps_its_answer():
     chat = _BotChat(*_CHAT)
 
-    bot = _serve([_INFO], _reply, chat)
+    _chat_after(chat, _INFO)
 
-    assert bot.sent == [(42, "answer")]
-    assert chat.deleted == [903]
+    assert chat.ids == [905, 904]
 
 
 def test_a_command_queued_later_is_not_deleted():
-    chat = _BotChat((906, False, "answer"), (905, True, "/status"), *_CHAT[1:])
+    chat = _BotChat((905, True, "/status"), *_CHAT)
 
-    _serve([_INFO], _reply, chat)
+    _chat_after(chat, _INFO)
 
-    assert chat.deleted == [903]
+    assert chat.ids == [906, 905, 904]
 
 
-def test_a_long_history_is_deleted_until_telegram_reports_no_more():
-    chat = _BotChat(*_CHAT, offsets=(100, 0))
+def test_a_repeat_sent_while_answering_does_not_move_the_saved_position():
+    chat = _BotChat(*_CHAT)
 
-    _serve([_INFO], _reply, chat)
+    class RepeatedDuringSend(_ChattingBot):
+        def send(self, destination, html, /, *, reply_markup=None):
+            result = super().send(destination, html, reply_markup=reply_markup)
+            chat.messages.insert(0, SimpleNamespace(id=906, out=True, message="/info"))
+            return result
 
-    assert chat.deleted == [903, 903]
+    _serve([], _reply, chat, RepeatedDuringSend([_INFO], chat))
+
+    assert chat.ids == [906, 905, 904]
+
+
+def test_a_long_history_is_deleted_in_chunks():
+    chat = _BotChat(
+        (904, True, "/info"), *((mid, False, "old") for mid in range(903, 600, -1))
+    )
+
+    _chat_after(chat, _INFO)
+
+    assert chat.ids == [905, 904]
 
 
 def test_start_answers_without_clearing_the_chat():
     chat = _BotChat((904, True, "/start"), (903, False, "answer"))
 
-    bot = _serve([BotCommand(1, 42, 42, "start")], _reply, chat)
+    _chat_after(chat, BotCommand(1, 42, 42, "start"))
 
-    assert bot.sent == [(42, "answer")]
-    assert chat.deleted == []
+    assert chat.ids == [905, 904, 903]
 
 
 def test_a_command_without_an_answer_keeps_the_chat():
@@ -448,9 +481,9 @@ def test_a_command_without_an_answer_keeps_the_chat():
 
     chat = _BotChat(*_CHAT)
 
-    _serve([_INFO], silent, chat)
+    _chat_after(chat, _INFO, handler=silent)
 
-    assert chat.deleted == []
+    assert chat.ids == _CHAT_IDS
 
 
 def test_an_undelivered_answer_keeps_the_chat():
@@ -462,21 +495,33 @@ def test_an_undelivered_answer_keeps_the_chat():
 
     _serve([], _reply, chat, RefusingBot([_INFO]))
 
-    assert chat.deleted == []
+    assert chat.ids == _CHAT_IDS
 
 
 def test_nothing_is_deleted_when_the_command_is_not_found():
-    chat = _BotChat((905, False, "/info"), (904, True, "/status"))
+    chat = _BotChat((904, False, "/info"), (903, True, "/status"))
 
-    _serve([_INFO], _reply, chat)
+    _chat_after(chat, _INFO)
 
-    assert chat.deleted == []
+    assert chat.ids == [905, 904, 903]
+
+
+def test_a_failed_position_lookup_still_answers():
+    class UnreadableChat(_BotChat):
+        async def get_messages(self, peer, *, limit, offset_id=0):
+            raise ConnectionError("lost")
+
+    chat = UnreadableChat(*_CHAT)
+
+    _chat_after(chat, _INFO)
+
+    assert chat.ids == [905, *_CHAT_IDS]
 
 
 def test_a_failed_cleanup_does_not_stop_polling():
     chat = _BotChat(*_CHAT, error=ConnectionError("lost"))
 
-    bot = _serve([_INFO, BotCommand(2, 42, 42, "info")], _reply, chat)
+    bot = _chat_after(chat, _INFO, BotCommand(2, 42, 42, "info"))
 
     assert len(bot.sent) == 2
 

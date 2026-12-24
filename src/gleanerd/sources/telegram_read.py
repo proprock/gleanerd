@@ -19,7 +19,6 @@ from telethon.errors import FloodWaitError, RPCError
 from telethon.hints import EntityLike
 from telethon.tl.custom import Message
 from telethon.tl.functions.channels import ReadHistoryRequest
-from telethon.tl.functions.messages import DeleteHistoryRequest
 from telethon.tl.types import (
     PageBlockList,
     PageBlockOrderedList,
@@ -87,7 +86,7 @@ _BOT_ERRORS = (
 )
 # How long a «Confirm delete» stays valid, in seconds.
 CONFIRM_SECONDS = 30
-# Telegram deletes at most this many channel messages per request.
+# Telegram deletes at most this many messages per request.
 _DELETE_CHUNK = 100
 # How many of the newest messages in the bot's chat are searched for a command.
 _COMMAND_LOOKBACK = 20
@@ -334,76 +333,100 @@ async def _answer_command(
             level="ERROR",
         )
         reply = f"/{command.name} failed. See the listener log."
+    if not reply:
+        return
+    # The position is saved before the answer, so the answer is never below it.
+    position = None
+    if command.name != "start":
+        position = await _command_position(client, bot, command.name, sleep)
     # Without a new answer the previous one stays in the chat.
-    if not reply or not await _quietly(bot.send, command.chat_id, reply):
+    if not await _quietly(bot.send, command.chat_id, reply) or position is None:
         return
-    if command.name == "start":
-        return
+    peer, command_id = position
     try:
-        await _clear_bot_chat(client, bot, command.name, sleep)
+        await _delete_before(client, peer, command_id, sleep)
     except Exception as error:  # noqa: BLE001 - a failed cleanup must not stop the buttons
-        log(
-            "bot_commands",
-            f"The bot chat was not cleared after /{command.name}; the next "
-            f"command clears it: {describe(error)}",
-            level="WARN",
-        )
+        _log_not_cleared(command.name, describe(error))
 
 
-async def _clear_bot_chat(
+def _log_not_cleared(name: str, reason: str) -> None:
+    log(
+        "bot_commands",
+        f"The bot chat was not fully cleared after /{name}; the next command "
+        f"clears it: {reason}",
+        level="WARN",
+    )
+
+
+async def _command_position(
     client: TelegramClient, bot: BotSender, name: str, sleep: Sleep
-) -> None:
-    """Delete everything before the newest ``/name`` in the owner's bot chat.
+) -> tuple[EntityLike, int] | None:
+    """The owner's bot chat and the ID of the newest ``/name`` in it.
 
-    The reader's session does it: the Bot API deletes nothing older than 48
-    hours. Private chats number messages separately for each side, so the
-    command is looked up here instead of using the ID the bot received.
+    Private chats number messages separately for each side, so the command is
+    looked up in the reader's session instead of using the ID the bot received.
     """
-    username = await asyncio.to_thread(bot.username)
-    peer = await _patiently(
-        "looking up the bot chat",
-        lambda: client.get_input_entity(username),
-        sleep,
-        stage="bot_commands",
-    )
-    messages = await _patiently(
-        "reading the bot chat",
-        lambda: client.get_messages(peer, limit=_COMMAND_LOOKBACK),
-        sleep,
-        stage="bot_commands",
-    )
-    command_id = next(
-        (
-            message.id
-            for message in (messages if isinstance(messages, list) else [])
-            if message.out
-            and (text := message.message or "").startswith("/")
-            and command_name(text) == name
-        ),
-        None,
-    )
-    if command_id is None:
-        log(
-            "bot_commands",
-            f"The bot chat was not cleared: /{name} is not among its newest "
-            f"{_COMMAND_LOOKBACK} messages; the next command clears it.",
-            level="WARN",
-        )
-        return
-    # A maximum of 0 would mean the whole chat, the answer included.
-    if command_id <= 1:
-        return
-    request = DeleteHistoryRequest(peer, max_id=command_id - 1, revoke=True)
-    # Telegram deletes a long history in parts; a positive offset means more.
-    while True:
-        deleted = await _patiently(
-            "clearing the bot chat",
-            lambda: client(request),
+    try:
+        username = await asyncio.to_thread(bot.username)
+        peer = await _patiently(
+            "looking up the bot chat",
+            lambda: client.get_input_entity(username),
             sleep,
             stage="bot_commands",
         )
-        if deleted.offset <= 0:
+        messages = await _patiently(
+            "reading the bot chat",
+            lambda: client.get_messages(peer, limit=_COMMAND_LOOKBACK),
+            sleep,
+            stage="bot_commands",
+        )
+    except Exception as error:  # noqa: BLE001 - the command is answered anyway
+        _log_not_cleared(name, describe(error))
+        return None
+    for message in messages if isinstance(messages, list) else []:
+        text = message.message or ""
+        if message.out and text.startswith("/") and command_name(text) == name:
+            return peer, message.id
+    _log_not_cleared(
+        name, f"the command is not among the newest {_COMMAND_LOOKBACK} messages."
+    )
+    return None
+
+
+async def _delete_before(
+    client: TelegramClient, peer: EntityLike, command_id: int, sleep: Sleep
+) -> None:
+    """Delete the chat's messages older than ``command_id`` for both sides.
+
+    Messages are deleted by ID: deleting the history up to a maximum ID removed
+    the whole chat, the command and its answer included. The reader's session
+    does it, as the Bot API deletes nothing older than 48 hours.
+    """
+    before = command_id
+    while True:
+        page = await _patiently(
+            "reading the bot chat",
+            lambda before=before: client.get_messages(
+                peer, limit=_DELETE_CHUNK, offset_id=before
+            ),
+            sleep,
+            stage="bot_commands",
+        )
+        ids = [
+            message.id
+            for message in (page if isinstance(page, list) else [])
+            if message.id < before
+        ]
+        if not ids:
             return
+        await _patiently(
+            f"deleting {len(ids)} messages of the bot chat",
+            lambda ids=ids: client.delete_messages(peer, ids, revoke=True),
+            sleep,
+            stage="bot_commands",
+        )
+        # Going down, not from the top again, passes undeletable messages.
+        before = min(ids)
 
 
 def _is_summary_button(data: str) -> bool:
