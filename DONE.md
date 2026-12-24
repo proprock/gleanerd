@@ -1,5 +1,13 @@
 # Completed tasks
 
+- [x] **L147 Opus | Point «⏫ Top» at the oldest message still in the channel**
+
+  Owner report (2026-12-24): «⏫ Top» did not work. It linked to message 1, the
+  channel-creation notice. It now links to the oldest news message of the
+  exports not deleted, from the database. Buttons already posted are not
+  updated after a deletion (owner's choice): the next export has a current
+  link. Offline tests cover the link across exports and a deletion.
+
 - [x] **L146 Opus | Clear the bot chat on every command except `/start`**
 
   Owner request (2026-12-24): after answering a command the listener deletes

@@ -23,7 +23,12 @@ from gleanerd.export.telegram import (
     TelegramAuthenticationError,
     UncertainDelivery,
 )
-from gleanerd.storage import claim_problems, export_message_ids, write_transaction
+from gleanerd.storage import (
+    claim_problems,
+    export_message_ids,
+    first_message_id,
+    write_transaction,
+)
 
 
 @runtime_checkable
@@ -47,13 +52,15 @@ def message_link(destination: Destination, message_id: int) -> str:
     return f"https://t.me/c/{channel}/{message_id}"
 
 
-def top_link(destination: Destination) -> str:
-    """A link to the top of a channel.
+def top_link(db: Connection, destination: int) -> str | None:
+    """A link to the oldest news message still in the channel, if there is one.
 
-    Message 1 is the channel-creation service message, which exports never
-    delete, so the link needs no update as exports are deleted.
+    Telegram does not open a link to message 1, the channel-creation notice.
+    Buttons already posted keep their link after its message is deleted; the
+    next export brings a current one.
     """
-    return message_link(destination, 1)
+    first = first_message_id(db, destination)
+    return None if first is None else message_link(destination, first)
 
 
 def summary_html(
@@ -353,7 +360,7 @@ def close_exports(
                 bot.set_keyboard(
                     int(destination),
                     anchor,
-                    summary_keyboard(top_link(destination), delete=delete),
+                    summary_keyboard(top_link(db, int(destination)), delete=delete),
                 )
             except (
                 RetryDelivery,
@@ -385,7 +392,9 @@ def close_exports(
                 bot.send(
                     int(destination),
                     html,
-                    reply_markup=summary_keyboard(top_link(destination), delete=delete),
+                    reply_markup=summary_keyboard(
+                        top_link(db, int(destination)), delete=delete
+                    ),
                 )
                 if isinstance(bot, BotSender)
                 else bot.send(int(destination), html)

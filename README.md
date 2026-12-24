@@ -344,8 +344,9 @@ because posts sent through the reader's own account do not raise its unread
 counter. Test exports use the same controls; `--undo-test-digest` also removes
 any separate summary.
 
-The export controls have two buttons: «⏫ Top» opens the top of the channel (its
-first message, the channel-creation notice that exports never delete), and
+The export controls have two buttons: «⏫ Top» opens the oldest news message
+among the exports of the channel that are not deleted, taken from the database
+when the buttons are made, and
 «✅ Mark read». The listener answers it (it
 holds the reader session, so it must be running): the reader's press marks
 each Telegram source of the news in that export read up to its newest original
@@ -369,7 +370,8 @@ review. If Telegram does not return the messages of an export, it is left
 in place and its saved reactions are retained. A Telegram limit or error stops it, the summary of
 the pressed export keeps its buttons, and the reply states how many exports
 were read and deleted and how many remain. Other channels and later exports
-are untouched.
+are untouched, so «⏫ Top» under a later export may point to a deleted message;
+the next export, or «Cancel» under a later one, has the current link.
 
 ### Bot commands
 

@@ -16,6 +16,7 @@ from gleanerd.publications import Publication
 from gleanerd.storage import (
     Source,
     Story,
+    mark_export_deleted,
     open_database,
     pending_publications,
     record_problem,
@@ -196,10 +197,9 @@ def test_disabled_summary_still_marks_channel_unread(tmp_path):
     _export(tmp_path, config, reader, bot)
     assert bot.sent == []
     from gleanerd.export.bot import summary_keyboard
-    from gleanerd.export.summary import top_link
 
     assert bot.keyboards == [
-        (DESTINATION, 102, summary_keyboard(top_link(DESTINATION)))
+        (DESTINATION, 102, summary_keyboard("https://t.me/c/1234567890/101"))
     ]
     assert reader.marked == [DESTINATION]
     with closing(open_database(tmp_path / "gleanerd.sqlite3")) as db:
@@ -209,6 +209,22 @@ def test_disabled_summary_still_marks_channel_unread(tmp_path):
         assert tuple(row) == (None, 102, "sent")
     _export(tmp_path, config, reader, bot)
     assert len(bot.keyboards) == 1
+
+
+def test_top_opens_the_oldest_message_of_the_exports_not_deleted(tmp_path):
+    config = _config(tmp_path, "summary = false")
+    reader, bot = Reader(), Bot()
+
+    def export(key):
+        _stage(tmp_path, key, [key])
+        _export(tmp_path, config, reader, bot)
+        return bot.keyboards[-1][2]["inline_keyboard"][0][0]["url"]
+
+    assert export("first") == "https://t.me/c/1234567890/101"
+    assert export("second") == "https://t.me/c/1234567890/101"
+    with closing(open_database(tmp_path / "gleanerd.sqlite3")) as db:
+        mark_export_deleted(db, DESTINATION, "first", (101,), NOW.isoformat())
+    assert export("third") == "https://t.me/c/1234567890/102"
 
 
 def test_problem_notice_not_duplicated_when_buttons_retry(tmp_path):

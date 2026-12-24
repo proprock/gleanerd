@@ -315,7 +315,7 @@ def test_only_the_owners_press_marks_its_export_read(db):
     ((chat, message, keyboard),) = bot.keyboards
     (row,) = keyboard["inline_keyboard"]
     assert (chat, message) == (_CHANNEL, 5)
-    assert row[0] == {"text": "⏫ Top", "url": "https://t.me/c/777/1"}
+    assert row[0] == {"text": "⏫ Top", "url": "https://t.me/c/777/1010"}
     assert row[1]["text"].startswith("✅ Read ") and "style" not in row[1]
     assert db.execute("SELECT read_at FROM channel_exports").fetchone()[0]
 
@@ -591,11 +591,13 @@ def test_a_bot_summary_carries_the_link_and_read_buttons(db, monkeypatch):
         def mark_unread(self, destination):
             raise AssertionError("The channel was already marked unread")
 
+    _post(db, "news", 10, sent_to=-100123, export="k")
+
     assert close_exports(db, Reader(), BotSender(_TOKEN), delete=True) == (7,)
     assert sent[0]["reply_markup"] == {
         "inline_keyboard": [
             [
-                {"text": "⏫ Top", "url": "https://t.me/c/123/1"},
+                {"text": "⏫ Top", "url": "https://t.me/c/123/1010"},
                 {
                     "text": "🗑 Read & delete all",
                     "callback_data": "read_all",
@@ -695,7 +697,12 @@ def test_all_stops_at_a_long_wait_and_keeps_the_rest(db):
     ]
     assert summary_export(db, _CHANNEL, 11) is None
     assert summary_export(db, _CHANNEL, 21) == "e2"
-    assert bot.keyboards[-1] == (_CHANNEL, 21, summary_keyboard(_TOP, delete=True))
+    # Message 1 went with the first export; Top opens the oldest one left.
+    assert bot.keyboards[-1] == (
+        _CHANNEL,
+        21,
+        summary_keyboard("https://t.me/c/777/12", delete=True),
+    )
 
 
 def test_a_late_confirmation_of_all_deletes_nothing(db):

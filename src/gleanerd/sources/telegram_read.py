@@ -460,7 +460,7 @@ async def _answer_press(
         await _quietly(bot.answer, press.callback_id, "Unknown export.")
         return
     export_key = found
-    top = top_link(chat)
+    top = top_link(db, chat)
     buttons = summary_keyboard(top, delete=delete)
     if press.data == CANCEL_CALLBACK:
         await _quietly(bot.set_keyboard, chat, message, buttons)
@@ -492,6 +492,8 @@ async def _answer_press(
     if press.data.startswith(CONFIRM_ALL_PREFIX):
         note, remain = await _delete_through(client, db, chat, message, sleep)
         if remain:
+            # Older exports may be gone, and the top message with them.
+            buttons = summary_keyboard(top_link(db, chat), delete=delete)
             await _quietly(bot.set_keyboard, chat, message, buttons)
         await _quietly(bot.answer, press.callback_id, note)
         return

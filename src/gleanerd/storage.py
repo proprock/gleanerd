@@ -1633,6 +1633,23 @@ def export_message_ids(
     return tuple(sorted(ids))
 
 
+def first_message_id(db: sqlite3.Connection, destination: int) -> int | None:
+    """The oldest news message in a channel's exports that are not deleted."""
+    exports = db.execute(
+        """SELECT export_key FROM channel_exports
+        WHERE destination = ? AND deleted_at IS NULL""",
+        (str(destination),),
+    ).fetchall()
+    return min(
+        (
+            message_id
+            for (export_key,) in exports
+            for message_id in export_message_ids(db, destination, export_key)
+        ),
+        default=None,
+    )
+
+
 def mark_export_deleted(
     db: sqlite3.Connection,
     destination: int,
