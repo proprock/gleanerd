@@ -7,6 +7,8 @@
   exports not deleted, from the database. Buttons already posted are not
   updated after a deletion (owner's choice): the next export has a current
   link. Offline tests cover the link across exports and a deletion.
+  The owner confirmed it live on 2026-12-24; «Read & delete all», then
+  «Cancel», refreshes the link of a button already posted.
 
 - [x] **L146 Opus | Clear the bot chat on every command except `/start`**
 
