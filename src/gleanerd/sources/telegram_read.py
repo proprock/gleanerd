@@ -425,6 +425,8 @@ async def _delete_before(
             sleep,
             stage="bot_commands",
         )
+        if len(ids) < _DELETE_CHUNK:
+            return
         # Going down, not from the top again, passes undeletable messages.
         before = min(ids)
 

@@ -325,6 +325,7 @@ class _BotChat:
             for mid, out, text in messages
         ]
         self.error = error
+        self.reads = 0
 
     @property
     def ids(self):
@@ -336,6 +337,7 @@ class _BotChat:
 
     async def get_messages(self, peer, *, limit, offset_id=0):
         assert peer == "bot-peer"
+        self.reads += 1
         return [m for m in self.messages if not offset_id or m.id < offset_id][:limit]
 
     async def delete_messages(self, peer, message_ids, *, revoke):
@@ -433,6 +435,8 @@ def test_a_command_deletes_the_messages_before_it_and_keeps_its_answer():
     _chat_after(chat, _INFO)
 
     assert chat.ids == [905, 904]
+    # The position, then the one short page of older messages.
+    assert chat.reads == 2
 
 
 def test_a_command_queued_later_is_not_deleted():
