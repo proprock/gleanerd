@@ -128,10 +128,12 @@ def test_info_lists_channels_by_messages_with_trash_last_in_columns(db):
     text = render_info(_CONFIG, stocks, live)
 
     lines = text.removeprefix("<pre>").split("</pre>")[0].splitlines()
-    assert lines[:3] == [
+    assert lines == [
         "Политота.Общество  12 (1)",
         "Политота.Политика   4 (2)",
         "SPAM               30 (1)",
+        "",
+        "Total              46 (4)",
     ]
 
 
@@ -143,7 +145,7 @@ def test_info_marks_a_channel_whose_telegram_count_differs(db):
     text = render_info(_CONFIG, stocks, {_POLITICS: 2, _SOCIETY: 1})
 
     assert "Политота.Политика  3 (1)  ⚠ Telegram: 2" in text
-    assert "Политота.Общество  1 (1)</pre>" in text
+    assert "Политота.Общество  1 (1)\n" in text
     assert "DB only" not in text
 
 
@@ -675,7 +677,7 @@ def test_info_marks_each_channel_that_was_not_checked(db):
 
     text = render_info(_CONFIG, stocks, {_POLITICS: 1, _SOCIETY: None})
 
-    assert "Политота.Политика  1 (1)</pre>" in text
+    assert "Политота.Политика  1 (1)\n" in text
     assert "Политота.Общество  1 (1)  · DB only" in text
 
 

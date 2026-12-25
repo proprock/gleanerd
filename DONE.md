@@ -1,5 +1,12 @@
 # Completed tasks
 
+- [x] **L148 Opus | Add the total to the `/info` bot command**
+
+  Owner request (2026-12-25): the reply ends with an empty line and
+  `Total N (M)`, the messages and batches of all listed channels, the trash
+  channel included, counted from the database like the rows. A reply with
+  nothing unread has no total.
+
 - [x] **L147 Opus | Point «⏫ Top» at the oldest message still in the channel**
 
   Owner report (2026-12-24): «⏫ Top» did not work. It linked to message 1, the

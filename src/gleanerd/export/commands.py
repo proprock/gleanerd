@@ -229,7 +229,8 @@ def render_info(
     stocks: Mapping[int, ChannelStock],
     live: Mapping[int, int | None] | None,
 ) -> str:
-    """Channels by unread messages, most first, the trash channel last.
+    """Channels by unread messages, most first, the trash channel last, then
+    the total of the listed messages and batches.
 
     ``live`` holds Telegram's counts; ``None`` means the check did not run.
     """
@@ -256,8 +257,10 @@ def render_info(
         rows.append(trash)
     if not rows:
         return "Nothing unread in any output channel."
-    width = max(len(names[destination]) for destination in rows)
-    digits = max(len(str(len(stocks[destination].message_ids))) for destination in rows)
+    total = sum(len(stocks[destination].message_ids) for destination in rows)
+    batches = sum(stocks[destination].batches for destination in rows)
+    width = max(len("Total"), *(len(names[destination]) for destination in rows))
+    digits = len(str(total))
     lines = []
     for destination in rows:
         stock = stocks[destination]
@@ -271,6 +274,7 @@ def render_info(
         elif count != len(stock.message_ids):
             line += f"  ⚠ Telegram: {count}"
         lines.append(line)
+    lines += ["", f"{'Total':<{width}}  {total:>{digits}} ({batches})"]
     return f"<pre>{escape(chr(10).join(lines), quote=False)}</pre>"
 
 

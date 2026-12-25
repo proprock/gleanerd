@@ -382,7 +382,8 @@ the owner only; other senders and other commands get no reply. Set
 - `/info` lists the output channels by the news messages still unread and
   undeleted, with the number of exports (batches) they come from, empty
   channels left out and the trash
-  channel last: `Политота.Политика  750 (15)`. The count comes from the
+  channel last: `Политота.Политика  750 (15)`. After an empty line, `Total N (M)`
+  sums the messages and batches of the listed channels. The count comes from the
   database. It is checked against Telegram with the unread count of each
   channel in the reader's dialog list (one to three requests for all
   channels), less the «Channel created» service message that Telegram counts as
